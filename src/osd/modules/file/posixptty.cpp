@@ -27,18 +27,8 @@
 #include <util.h>
 #elif defined(__linux__) || defined(__EMSCRIPTEN__)
 #include <pty.h>
-#include <sys/ioctl.h>
-#include <sys/uio.h>
 #elif defined(__HAIKU__)
 #include <bsd/pty.h>
-#endif
-
-// Linux keeps passing what the slave wrote to the master after the slave's own flow control
-// (IXON) stops its output, so a terminal's XOFF has no effect on data already queued.  Packet
-// mode reports the stop, so that data can be held back here.
-// FreeBSD and OpenBSD hold it back in the kernel, and OpenBSD doesn't report every restart.
-#if defined(__linux__) && defined(TIOCPKT)
-#define POSIX_PTTY_PACKET 1
 #endif
 
 
@@ -62,11 +52,6 @@ public:
 	posix_osd_ptty(int fd) noexcept : m_fd(fd)
 	{
 		assert(m_fd >= 0);
-#if defined(POSIX_PTTY_PACKET)
-		// carry on without packet mode if it can't be had
-		int const on = 1;
-		m_packet = ::ioctl(m_fd, TIOCPKT, &on) == 0;
-#endif
 	}
 
 	virtual ~posix_osd_ptty()
@@ -76,10 +61,13 @@ public:
 
 	virtual std::error_condition read(void *buffer, std::uint64_t offset, std::uint32_t count, std::uint32_t &actual) noexcept override
 	{
-#if defined(POSIX_PTTY_PACKET)
-		if (m_packet)
-			return read_packet(buffer, count, actual);
-#endif
+		if (m_stopped)
+			update_stopped(nullptr, 0);
+		if (m_stopped)
+		{
+			actual = 0;
+			return std::error_condition();
+		}
 
 		ssize_t const result = ::read(m_fd, buffer, count);
 		if (result < 0)
@@ -96,6 +84,7 @@ public:
 			return std::error_condition(errno, std::generic_category());
 
 		actual = std::uint32_t(size_t(result));
+		update_stopped(reinterpret_cast<std::uint8_t const *>(buffer), actual);
 		return std::error_condition();
 	}
 
@@ -112,47 +101,32 @@ public:
 	}
 
 private:
-#if defined(POSIX_PTTY_PACKET)
-	std::error_condition read_packet(void *buffer, std::uint32_t count, std::uint32_t &actual) noexcept
+	// What the slave wrote before its flow control (IXON) stopped its output can stay readable
+	// from the master, as on Linux, where a terminal's XOFF then has no effect on it.  So follow
+	// the stop here, from the characters on their way to the slave, and leave what was written
+	// queued until the restart.  IXON may have been turned off in the meantime.
+	void update_stopped(std::uint8_t const *data, std::uint32_t count) noexcept
 	{
-		// A read returns a status byte on its own, or a zero byte followed by data.  While
-		// stopped, read one byte: that takes a pending status, or only the zero byte, leaving
-		// the data queued (how Linux behaves; the man page doesn't promise it).  A status byte
-		// can carry several flags (START comes with NOSTOP when IXON is turned off while
-		// stopped); only STOP and START matter here.
-		actual = 0;
-		if (!count)
-			return std::error_condition();
-
-		std::uint8_t header;
-		iovec const iov[2] = { { &header, 1 }, { buffer, count } };
-		ssize_t const result = ::readv(m_fd, iov, m_stopped ? 1 : 2);
-		if (result < 0)
-			return std::error_condition(errno, std::generic_category());
-
-		if (!result)
-			return std::error_condition();
-		if (header == TIOCPKT_DATA)
-		{
-			actual = std::uint32_t(std::size_t(result) - 1);
-		}
-		else if (header & TIOCPKT_STOP)
-		{
-			m_stopped = true;
-		}
-		else if (header & TIOCPKT_START)
+		struct termios tios;
+		if ((::tcgetattr(m_fd, &tios) < 0) || !(tios.c_iflag & IXON))
 		{
 			m_stopped = false;
+			return;
 		}
-		return std::error_condition();
+
+		auto const is = [&tios] (std::uint8_t c, int index) { return (tios.c_cc[index] != _POSIX_VDISABLE) && (c == tios.c_cc[index]); };
+		for (std::uint32_t i = 0; count > i; ++i)
+		{
+			std::uint8_t const c = data[i];
+			if (is(c, VSTOP))
+				m_stopped = true;
+			else if (is(c, VSTART) || (tios.c_iflag & IXANY) || ((tios.c_lflag & ISIG) && (is(c, VINTR) || is(c, VQUIT) || is(c, VSUSP))))
+				m_stopped = false;
+		}
 	}
-#endif
 
 	int m_fd;
-#if defined(POSIX_PTTY_PACKET)
-	bool m_packet = false; // master is in packet mode
 	bool m_stopped = false; // slave output stopped by its flow control
-#endif
 };
 
 } // anonymous namespace
