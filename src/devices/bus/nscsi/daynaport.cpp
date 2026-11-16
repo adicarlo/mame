@@ -1,0 +1,458 @@
+// license:BSD-3-Clause
+// copyright-holders:Adam Di Carlo
+/*
+    DaynaPORT SCSI/Link: a SCSI-to-Ethernet adapter for the Macintosh
+
+    An external box on the SCSI bus, answering as a processor device.  The
+    host moves whole Ethernet frames with vendor READ(6) and WRITE(6)
+    commands; the box keeps received frames in about 6 KB of memory until
+    the host polls for them.  Built around a National DP83902A (ST-NIC).
+
+    The command set follows "DaynaPort SCSI/Link: SCSI Command Set" by Roger
+    Burrows, revision 1.20 (2005), which was worked out from the SCSI/Link-T
+    (DP0801) and SCSI/Link-3 (DP0802) with firmware 1.4a and 2.0f.  It
+    covers 03 REQUEST SENSE, 08 READ, 09 RETRIEVE STATISTICS, 0A WRITE,
+    0C SET INTERFACE MODE / SET MAC ADDRESS, 0E ENABLE and 12 INQUIRY.
+    0D SET MULTICAST is from later notes on the same command set.
+
+    This model behaves as firmware 2.0f: broadcasts are always received
+    while the interface is enabled, and SET INTERFACE MODE is accepted but
+    has no effect.  (1.4a receives broadcasts only after SET INTERFACE MODE
+    04, which Dayna's Macintosh driver never sends.)
+
+    TODO:
+    - INQUIRY vendor, product and revision strings have not been checked
+      against a real unit
+    - SET MULTICAST's payload layout (6-byte addresses) is inferred
+*/
+
+#include "emu.h"
+#include "daynaport.h"
+
+#include "multibyte.h"
+
+#define LOG_RX      (1U << 1)
+#define LOG_TX      (1U << 2)
+
+#define VERBOSE (LOG_GENERAL | LOG_RX | LOG_TX)
+#include "logmacro.h"
+
+#define LOGRX(...)  LOGMASKED(LOG_RX, __VA_ARGS__)
+#define LOGTX(...)  LOGMASKED(LOG_TX, __VA_ARGS__)
+
+DEFINE_DEVICE_TYPE(NSCSI_DAYNAPORT, nscsi_daynaport_device, "scsilink", "DaynaPORT SCSI/Link")
+
+namespace {
+
+// vendor commands; the rest are standard
+enum : u8 {
+	DC_READ             = 0x08,
+	DC_RETRIEVE_STATS   = 0x09,
+	DC_WRITE            = 0x0a,
+	DC_SET_MODE         = 0x0c,
+	DC_SET_MULTICAST    = 0x0d,
+	DC_ENABLE           = 0x0e
+};
+
+// READ header flags
+constexpr u32 RX_MORE = 0x00000010;
+constexpr u32 RX_DROPPED = 0xffffffff;
+
+// READ pauses, from BlueSCSI's emulation (timed by jcs on a SCSI bus
+// analyzer): after each frame header, and between chained frames.  The Mac
+// driver reads the header and the frame with separate SCSI Manager calls,
+// and without the first pause the frame's first byte is lost between them.
+constexpr attotime READ_HEADER_PAUSE = attotime::from_usec(75);
+constexpr attotime READ_FRAME_PAUSE = attotime::from_usec(300);
+
+} // anonymous namespace
+
+nscsi_daynaport_device::nscsi_daynaport_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
+	: nscsi_full_device(mconfig, NSCSI_DAYNAPORT, tag, owner, clock)
+	, device_network_interface(mconfig, *this, 10)
+{
+}
+
+void nscsi_daynaport_device::device_start()
+{
+	nscsi_full_device::device_start();
+
+	// Dayna's OUI; the driver expects it (a different MAC can be set in the
+	// network devices menu)
+	static const u8 default_mac[6] = { 0x00, 0x80, 0x19, 0x00, 0x00, 0x01 };
+	set_mac(default_mac);
+
+	save_item(NAME(m_rx_buf));
+	save_item(NAME(m_rx_len));
+	save_item(NAME(m_rx_head));
+	save_item(NAME(m_rx_count));
+	save_item(NAME(m_rx_bytes));
+	save_item(NAME(m_dropped));
+	save_item(NAME(m_enabled));
+	save_item(NAME(m_mac_override));
+	save_item(NAME(m_override_mac));
+	save_item(NAME(m_multicast));
+	save_item(NAME(m_multicast_count));
+	m_read_timer = timer_alloc(FUNC(nscsi_daynaport_device::read_next), this);
+
+	save_item(NAME(m_read_start));
+	save_item(NAME(m_read_size));
+	save_item(NAME(m_read_end));
+	save_item(NAME(m_read_header));
+	save_item(NAME(m_out_command));
+	save_item(NAME(m_out_format));
+	save_item(NAME(m_out_size));
+	save_item(NAME(m_out_buf));
+}
+
+void nscsi_daynaport_device::device_reset()
+{
+	nscsi_full_device::device_reset();
+
+	m_multicast_count = 0;
+	m_read_timer->adjust(attotime::never);
+	m_read_start = m_read_size = m_read_end = 0;
+	m_read_header = false;
+	m_out_command = 0;
+	m_out_format = 0;
+	m_out_size = 0;
+	set_enabled(false);
+}
+
+void nscsi_daynaport_device::flush_rx()
+{
+	m_rx_head = 0;
+	m_rx_count = 0;
+	m_rx_bytes = 0;
+	m_dropped = false;
+}
+
+// Enabling and disabling both empty the receive buffer.  Disabling also
+// restores the built-in MAC address.
+void nscsi_daynaport_device::set_enabled(bool enabled)
+{
+	LOG("interface %s\n", enabled ? "enabled" : "disabled");
+	m_enabled = enabled;
+	flush_rx();
+	if (!enabled)
+		m_mac_override = false;
+}
+
+bool nscsi_daynaport_device::accept(const u8 *dest)
+{
+	if (std::equal(dest, dest + 6, current_mac()))
+		return true;
+
+	static const u8 broadcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	if (std::equal(dest, dest + 6, broadcast))
+		return true;
+
+	if (dest[0] & 1)
+		for (unsigned i = 0; i < m_multicast_count; i++)
+			if (std::equal(dest, dest + 6, m_multicast[i]))
+				return true;
+
+	return false;
+}
+
+void nscsi_daynaport_device::recv_cb(u8 *buf, int len)
+{
+	if (!m_enabled || len < 14 || !accept(buf))
+		return;
+
+	if (len > RX_SLOT_SIZE || m_rx_count == RX_SLOTS || m_rx_bytes + len > RX_BUFFER_BYTES)
+	{
+		LOGRX("receive buffer full, frame of %d bytes dropped\n", len);
+		m_dropped = true;
+		return;
+	}
+
+	unsigned const slot = (m_rx_head + m_rx_count) % RX_SLOTS;
+	std::copy_n(buf, len, m_rx_buf[slot]);
+	m_rx_len[slot] = len;
+	m_rx_count++;
+	m_rx_bytes += len;
+	LOGRX("received %d bytes, %d frames buffered\n", len, m_rx_count);
+}
+
+// 08 00 00 LL LL XX: one frame per command when XX is 80, as many as fit
+// in LLLL when XX is c0.  Each frame is preceded by its length (FCS
+// included) and a flag word: 10 when more frames are waiting, 0 for the
+// last.  With nothing waiting the header alone goes out, length 0, or
+// after an overflow length 4000 with flags FFFFFFFF until the host
+// disables and re-enables the interface.
+void nscsi_daynaport_device::command_read()
+{
+	unsigned const alloc = get_u16be(&m_scsi_cmdbuf[3]);
+	u8 const mode = m_scsi_cmdbuf[5];
+	bool const multiple = mode & 0x40;
+
+	// the driver probes with a one-byte READ at startup and expects CHECK
+	// CONDITION
+	if (alloc < 6)
+	{
+		LOG("READ alloc %u, check condition\n", alloc);
+		scsi_status_complete(SS_CHECK_CONDITION);
+		sense(false, SK_ILLEGAL_REQUEST, SK_ASC_INVALID_FIELD_IN_CDB);
+		return;
+	}
+
+	unsigned pos = 0;
+	while (m_rx_count)
+	{
+		unsigned const len = m_rx_len[m_rx_head];
+		if (pos + 6 + len > std::min<unsigned>(alloc, sizeof(m_scsi_cmdbuf)))
+			break;
+
+		std::copy_n(m_rx_buf[m_rx_head], len, &m_scsi_cmdbuf[pos + 6]);
+		m_rx_head = (m_rx_head + 1) % RX_SLOTS;
+		m_rx_count--;
+		m_rx_bytes -= len;
+
+		// in multiple-frame mode the flag says whether another frame follows
+		// in this transfer
+		bool more = m_rx_count != 0;
+		if (more && multiple)
+			more = pos + 6 + len + 6 + m_rx_len[m_rx_head] <= std::min<unsigned>(alloc, sizeof(m_scsi_cmdbuf));
+		put_u16be(&m_scsi_cmdbuf[pos], len);
+		put_u32be(&m_scsi_cmdbuf[pos + 2], more ? RX_MORE : 0);
+		pos += 6 + len;
+
+		if (!multiple || !more)
+			break;
+	}
+
+	if (!pos)
+	{
+		put_u16be(&m_scsi_cmdbuf[0], m_dropped ? 0x4000 : 0);
+		put_u32be(&m_scsi_cmdbuf[2], m_dropped ? RX_DROPPED : 0);
+		pos = 6;
+	}
+
+	LOGRX("READ alloc %u mode %02x: %u bytes\n", alloc, mode, pos);
+	m_read_end = pos;
+	read_segment(0, 6, true);
+}
+
+// Queue one header or frame of the READ reply.  When its last byte has gone
+// out, scsi_get_data() starts the pause before the next one, or the status
+// follows if there is nothing more.
+void nscsi_daynaport_device::read_segment(unsigned start, unsigned size, bool header)
+{
+	m_read_start = start;
+	m_read_size = size;
+	m_read_header = header;
+	scsi_data_in(SBUF_RX, size);
+}
+
+TIMER_CALLBACK_MEMBER(nscsi_daynaport_device::read_next)
+{
+	unsigned const next = m_read_start + m_read_size;
+	if (m_read_header)
+		read_segment(next, get_u16be(&m_scsi_cmdbuf[m_read_start]), false);
+	else
+		read_segment(next, 6, true);
+}
+
+u8 nscsi_daynaport_device::scsi_get_data(int id, int pos)
+{
+	if (id != SBUF_RX)
+		return nscsi_full_device::scsi_get_data(id, pos);
+
+	u8 const data = m_scsi_cmdbuf[m_read_start + pos];
+	if (pos == m_read_size - 1)
+	{
+		unsigned const next = m_read_start + m_read_size;
+		if (next >= m_read_end)
+			scsi_status_complete(SS_GOOD);
+		else
+			m_read_timer->adjust(m_read_header ? READ_HEADER_PAUSE : READ_FRAME_PAUSE);
+	}
+	return data;
+}
+
+// 0A 00 00 LL LL XX: with XX 00 the data is the bare frame, LLLL bytes;
+// with XX 80 it is PP PP 00 00, the frame, then 00 00 00 00 -- LLLL + 8
+// bytes in all, LLLL being the frame length.
+void nscsi_daynaport_device::command_write()
+{
+	unsigned const len = get_u16be(&m_scsi_cmdbuf[3]);
+	u8 const format = m_scsi_cmdbuf[5];
+	unsigned const size = (format == 0x80) ? len + 8 : len;
+
+	if ((format != 0x00 && format != 0x80) || !len || size > sizeof(m_out_buf))
+	{
+		LOG("WRITE length %u format %02x rejected\n", len, format);
+		scsi_status_complete(SS_CHECK_CONDITION);
+		sense(false, SK_ILLEGAL_REQUEST, SK_ASC_INVALID_FIELD_IN_CDB);
+		return;
+	}
+
+	m_out_command = DC_WRITE;
+	m_out_format = format;
+	m_out_size = size;
+	scsi_data_out(SBUF_OUT, size);
+	scsi_status_complete(SS_GOOD);
+}
+
+void nscsi_daynaport_device::scsi_put_data(int id, int pos, u8 data)
+{
+	if (id != SBUF_OUT)
+		return nscsi_full_device::scsi_put_data(id, pos, data);
+
+	m_out_buf[pos] = data;
+	if (pos == m_out_size - 1)
+		data_out_done();
+}
+
+void nscsi_daynaport_device::data_out_done()
+{
+	switch (m_out_command)
+	{
+	case DC_WRITE:
+		if (!m_enabled)
+		{
+			LOGTX("WRITE while disabled, frame discarded\n");
+		}
+		else if (m_out_format == 0x00)
+		{
+			LOGTX("transmit %u bytes\n", m_out_size);
+			send(m_out_buf, m_out_size);
+		}
+		else
+		{
+			// length-prefixed frames up to a zero length
+			unsigned pos = 0;
+			while (pos + 4 <= m_out_size)
+			{
+				unsigned const len = get_u16be(&m_out_buf[pos]);
+				if (!len || pos + 4 + len > m_out_size)
+					break;
+				LOGTX("transmit %u bytes\n", len);
+				send(&m_out_buf[pos + 4], len);
+				pos += 4 + len;
+			}
+		}
+		break;
+
+	case DC_SET_MODE:
+		std::copy_n(m_out_buf, 6, m_override_mac);
+		m_mac_override = true;
+		LOG("MAC address set to %02x:%02x:%02x:%02x:%02x:%02x\n",
+				m_override_mac[0], m_override_mac[1], m_override_mac[2],
+				m_override_mac[3], m_override_mac[4], m_override_mac[5]);
+		break;
+
+	case DC_SET_MULTICAST:
+		for (unsigned pos = 0; pos + 6 <= m_out_size; pos += 6)
+		{
+			if (m_multicast_count == MAX_MULTICAST)
+				break;
+			std::copy_n(&m_out_buf[pos], 6, m_multicast[m_multicast_count]);
+			LOG("multicast %02x:%02x:%02x:%02x:%02x:%02x added\n",
+					m_out_buf[pos], m_out_buf[pos + 1], m_out_buf[pos + 2],
+					m_out_buf[pos + 3], m_out_buf[pos + 4], m_out_buf[pos + 5]);
+			m_multicast_count++;
+		}
+		break;
+	}
+	m_out_command = 0;
+}
+
+void nscsi_daynaport_device::scsi_command()
+{
+	if (m_scsi_cmdbuf[0] != DC_READ)
+		LOG("command %02x %02x %02x %02x %02x %02x\n", m_scsi_cmdbuf[0], m_scsi_cmdbuf[1], m_scsi_cmdbuf[2], m_scsi_cmdbuf[3], m_scsi_cmdbuf[4], m_scsi_cmdbuf[5]);
+
+	switch (m_scsi_cmdbuf[0])
+	{
+	case SC_TEST_UNIT_READY:
+		scsi_status_complete(SS_GOOD);
+		break;
+
+	case SC_REQUEST_SENSE:
+		// always 9 bytes, whatever the allocation length
+		scsi_data_in(SBUF_SENSE, 9);
+		scsi_status_complete(SS_GOOD);
+		break;
+
+	case SC_INQUIRY:
+	{
+		int const lun = get_lun(m_scsi_cmdbuf[1] >> 5);
+		int const alloc = m_scsi_cmdbuf[4];
+		std::fill_n(m_scsi_cmdbuf, 37, 0);
+		m_scsi_cmdbuf[0] = lun ? 0x7f : 0x03; // processor device
+		m_scsi_cmdbuf[2] = 0x02;              // SCSI-2
+		m_scsi_cmdbuf[3] = 0x02;              // response data format
+		m_scsi_cmdbuf[4] = 37 - 5;            // additional length
+		std::copy_n("Dayna   SCSI/Link       2.0f", 28, &m_scsi_cmdbuf[8]);
+		scsi_data_in(SBUF_MAIN, std::min(37, alloc));
+		scsi_status_complete(SS_GOOD);
+		break;
+	}
+
+	case DC_READ:
+		command_read();
+		break;
+
+	case DC_RETRIEVE_STATS:
+	{
+		// MAC address, then three counters that real units leave at zero
+		unsigned const alloc = get_u16be(&m_scsi_cmdbuf[3]);
+		std::fill_n(m_scsi_cmdbuf, 18, 0);
+		std::copy_n(current_mac(), 6, m_scsi_cmdbuf);
+		scsi_data_in(SBUF_MAIN, std::min(18U, alloc));
+		scsi_status_complete(SS_GOOD);
+		break;
+	}
+
+	case DC_WRITE:
+		command_write();
+		break;
+
+	case DC_SET_MODE:
+		if (m_scsi_cmdbuf[5] == 0x80)
+		{
+			// 04 asks for broadcasts, which 2.0f always receives; 08 is undocumented
+			LOG("set interface mode %02x\n", m_scsi_cmdbuf[4]);
+			scsi_status_complete(SS_GOOD);
+		}
+		else if (m_scsi_cmdbuf[5] == 0x40)
+		{
+			m_out_command = DC_SET_MODE;
+			m_out_size = 6;
+			scsi_data_out(SBUF_OUT, 6);
+			scsi_status_complete(SS_GOOD);
+		}
+		else
+		{
+			scsi_status_complete(SS_CHECK_CONDITION);
+			sense(false, SK_ILLEGAL_REQUEST, SK_ASC_INVALID_FIELD_IN_CDB);
+		}
+		break;
+
+	case DC_SET_MULTICAST:
+		if (m_scsi_cmdbuf[4])
+		{
+			m_out_command = DC_SET_MULTICAST;
+			m_out_size = m_scsi_cmdbuf[4];
+			scsi_data_out(SBUF_OUT, m_out_size);
+			scsi_status_complete(SS_GOOD);
+		}
+		else
+		{
+			scsi_status_complete(SS_CHECK_CONDITION);
+			sense(false, SK_ILLEGAL_REQUEST, SK_ASC_INVALID_FIELD_IN_CDB);
+		}
+		break;
+
+	case DC_ENABLE:
+		set_enabled(m_scsi_cmdbuf[5] & 0x80);
+		scsi_status_complete(SS_GOOD);
+		break;
+
+	default:
+		nscsi_full_device::scsi_command();
+		break;
+	}
+}
