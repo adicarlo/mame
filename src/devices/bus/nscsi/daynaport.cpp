@@ -476,18 +476,15 @@ void nscsi_daynaport_device::scsi_command()
 		break;
 
 	case DC_SET_MULTICAST:
+		// a zero length transfers nothing and is not an error, as for a
+		// SCSI parameter list length of zero (inferred: no document covers it)
 		if (m_scsi_cmdbuf[4])
 		{
 			m_out_command = DC_SET_MULTICAST;
 			m_out_size = m_scsi_cmdbuf[4];
 			scsi_data_out(SBUF_OUT, m_out_size);
-			scsi_status_complete(SS_GOOD);
 		}
-		else
-		{
-			scsi_status_complete(SS_CHECK_CONDITION);
-			sense(false, SK_ILLEGAL_REQUEST, SK_ASC_INVALID_FIELD_IN_CDB);
-		}
+		scsi_status_complete(SS_GOOD);
 		break;
 
 	case DC_ENABLE:
