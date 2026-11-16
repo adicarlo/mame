@@ -34,7 +34,7 @@
 #define LOG_RX      (1U << 1)
 #define LOG_TX      (1U << 2)
 
-#define VERBOSE (LOG_GENERAL | LOG_RX | LOG_TX)
+//#define VERBOSE (LOG_GENERAL | LOG_RX | LOG_TX)
 #include "logmacro.h"
 
 #define LOGRX(...)  LOGMASKED(LOG_RX, __VA_ARGS__)
@@ -57,6 +57,8 @@ enum : u8 {
 // READ header flags
 constexpr u32 RX_MORE = 0x00000010;
 constexpr u32 RX_DROPPED = 0xffffffff;
+
+constexpr u8 ASC_INVALID_FIELD_IN_PARAMETER_LIST = 0x26;
 
 // READ pauses, from BlueSCSI's emulation (timed by jcs on a SCSI bus
 // analyzer): after each frame header, and between chained frames.  The Mac
@@ -102,6 +104,7 @@ void nscsi_daynaport_device::device_start()
 	save_item(NAME(m_out_command));
 	save_item(NAME(m_out_format));
 	save_item(NAME(m_out_size));
+	save_item(NAME(m_out_header));
 	save_item(NAME(m_out_buf));
 }
 
@@ -116,6 +119,7 @@ void nscsi_daynaport_device::device_reset()
 	m_out_command = 0;
 	m_out_format = 0;
 	m_out_size = 0;
+	m_out_header = false;
 	set_enabled(false);
 }
 
@@ -271,16 +275,19 @@ u8 nscsi_daynaport_device::scsi_get_data(int id, int pos)
 	return data;
 }
 
-// 0A 00 00 LL LL XX: with XX 00 the data is the bare frame, LLLL bytes;
-// with XX 80 it is PP PP 00 00, the frame, then 00 00 00 00 -- LLLL + 8
-// bytes in all, LLLL being the frame length.
+// 0A 00 00 LL LL XX: with XX 00 the data is the bare frame, LLLL bytes.
+// With XX 80 it is a chain of PP PP 00 00 headers, each followed by a
+// frame of PPPP bytes, ended by a zero-length header (00 00 00 00); LLLL
+// is the first frame's length.  Dayna's Macintosh driver chains frames
+// this way: a write issued while one is still in its data phase (e.g. by
+// a protocol's completion routine) skips selection and appends its header
+// and frame, and the zero header follows the last one.
 void nscsi_daynaport_device::command_write()
 {
 	unsigned const len = get_u16be(&m_scsi_cmdbuf[3]);
 	u8 const format = m_scsi_cmdbuf[5];
-	unsigned const size = (format == 0x80) ? len + 8 : len;
 
-	if ((format != 0x00 && format != 0x80) || !len || size > sizeof(m_out_buf))
+	if ((format != 0x00 && format != 0x80) || !len || len > sizeof(m_out_buf) - 4)
 	{
 		LOG("WRITE length %u format %02x rejected\n", len, format);
 		scsi_status_complete(SS_CHECK_CONDITION);
@@ -290,9 +297,37 @@ void nscsi_daynaport_device::command_write()
 
 	m_out_command = DC_WRITE;
 	m_out_format = format;
+	if (format == 0x80)
+	{
+		write_segment(4, true);
+	}
+	else
+	{
+		m_out_size = len;
+		scsi_data_out(SBUF_OUT, len);
+		scsi_status_complete(SS_GOOD);
+	}
+}
+
+void nscsi_daynaport_device::transmit(u8 *buf, unsigned len)
+{
+	if (m_enabled)
+	{
+		LOGTX("transmit %u bytes\n", len);
+		send(buf, len);
+	}
+	else
+	{
+		LOGTX("WRITE while disabled, frame discarded\n");
+	}
+}
+
+// format 80: read the next header (into m_out_buf[0..3]) or frame (from m_out_buf[4])
+void nscsi_daynaport_device::write_segment(unsigned size, bool header)
+{
 	m_out_size = size;
+	m_out_header = header;
 	scsi_data_out(SBUF_OUT, size);
-	scsi_status_complete(SS_GOOD);
 }
 
 void nscsi_daynaport_device::scsi_put_data(int id, int pos, u8 data)
@@ -300,9 +335,43 @@ void nscsi_daynaport_device::scsi_put_data(int id, int pos, u8 data)
 	if (id != SBUF_OUT)
 		return nscsi_full_device::scsi_put_data(id, pos, data);
 
-	m_out_buf[pos] = data;
-	if (pos == m_out_size - 1)
+	bool const chained = m_out_command == DC_WRITE && m_out_format == 0x80;
+	m_out_buf[(chained && !m_out_header) ? 4 + pos : pos] = data;
+	if (pos != m_out_size - 1)
+		return;
+	if (chained)
+		write_chain_next();
+	else
 		data_out_done();
+}
+
+void nscsi_daynaport_device::write_chain_next()
+{
+	if (m_out_header)
+	{
+		unsigned const len = get_u16be(&m_out_buf[0]);
+		if (!len)
+		{
+			m_out_command = 0;
+			scsi_status_complete(SS_GOOD);
+		}
+		else if (len > sizeof(m_out_buf) - 4)
+		{
+			LOG("WRITE chained frame length %u rejected\n", len);
+			m_out_command = 0;
+			scsi_status_complete(SS_CHECK_CONDITION);
+			sense(false, SK_ILLEGAL_REQUEST, ASC_INVALID_FIELD_IN_PARAMETER_LIST);
+		}
+		else
+		{
+			write_segment(len, false);
+		}
+	}
+	else
+	{
+		transmit(&m_out_buf[4], m_out_size);
+		write_segment(4, true);
+	}
 }
 
 void nscsi_daynaport_device::data_out_done()
@@ -310,29 +379,7 @@ void nscsi_daynaport_device::data_out_done()
 	switch (m_out_command)
 	{
 	case DC_WRITE:
-		if (!m_enabled)
-		{
-			LOGTX("WRITE while disabled, frame discarded\n");
-		}
-		else if (m_out_format == 0x00)
-		{
-			LOGTX("transmit %u bytes\n", m_out_size);
-			send(m_out_buf, m_out_size);
-		}
-		else
-		{
-			// length-prefixed frames up to a zero length
-			unsigned pos = 0;
-			while (pos + 4 <= m_out_size)
-			{
-				unsigned const len = get_u16be(&m_out_buf[pos]);
-				if (!len || pos + 4 + len > m_out_size)
-					break;
-				LOGTX("transmit %u bytes\n", len);
-				send(&m_out_buf[pos + 4], len);
-				pos += 4 + len;
-			}
-		}
+		transmit(m_out_buf, m_out_size);
 		break;
 
 	case DC_SET_MODE:

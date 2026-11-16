@@ -46,6 +46,9 @@ private:
 	TIMER_CALLBACK_MEMBER(read_next);
 	void command_write();
 	void data_out_done();
+	void transmit(u8 *buf, unsigned len);
+	void write_segment(unsigned size, bool header);
+	void write_chain_next();
 
 	u8 m_rx_buf[RX_SLOTS][RX_SLOT_SIZE];
 	u16 m_rx_len[RX_SLOTS];
@@ -70,6 +73,7 @@ private:
 	u8 m_out_command;
 	u8 m_out_format;
 	u16 m_out_size;
+	bool m_out_header;
 	u8 m_out_buf[4096];
 };
 
