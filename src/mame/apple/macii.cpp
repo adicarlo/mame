@@ -51,6 +51,8 @@
 
 #include "endianness.h"
 
+//#define VERBOSE 1
+#include "logmacro.h"
 
 namespace {
 
@@ -170,6 +172,7 @@ private:
 	void via2_out_a(u8 data);
 	void via2_out_b(u8 data);
 	void hmmu_via2_out_b(u8 data);
+	void cpu_reset_w(int state);
 	void state_load();
 	void via_irq(int state);
 	void via2_irq(int state);
@@ -726,6 +729,29 @@ void macii_state::machine_reset()
 	m_last_taken_interrupt = 0;
 }
 
+// The RESET instruction drives the CPU's RESET pin, which is the board's
+// /RESET: it brings "all of the internal devices" to their initial state
+// (Guide to the Macintosh Family Hardware, 2nd ed., p. 244).  On the Mac II
+// logic board (820-0228) the 68020's RESET shares a net with both VIAs, the
+// IWM and the 5380, reset here, and with the ASC, the ADB microcontroller and
+// the 68851, which are not; the later machines are assumed to match.  The SCC
+// has no reset input.
+void macii_state::cpu_reset_w(int state)
+{
+	if (!state)
+		return;
+
+	LOG("RESET from CPU\n");
+
+	// VIA1 first: its PA4 going high brings back the ROM overlay (p. 244), so
+	// VIA2's RAM-size outputs then leave the RAM map alone
+	m_via1->reset();
+	m_via2->reset();
+	m_fdc->reset();
+	m_ncr5380->reset();
+	m_scsihelp->reset();
+}
+
 void macii_state::state_load()
 {
 	int overlay = m_overlay;
@@ -878,6 +904,7 @@ void macii_state::macse30_map(address_map &map)
 void macii_state::macii(machine_config &config)
 {
 	M68020PMMU(config, m_maincpu, C15M);
+	m_maincpu->reset_cb().set(FUNC(macii_state::cpu_reset_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &macii_state::macii_map);
 	m_maincpu->set_dasm_override(std::function(&mac68k_dasm_override), "mac68k_dasm_override");
 
@@ -901,6 +928,10 @@ void macii_state::macii(machine_config &config)
 	m_scc->out_int_callback().set(FUNC(macii_state::set_scc_interrupt));
 	m_scc->out_txda_callback().set("modem", FUNC(rs232_port_device::write_txd));
 	m_scc->out_txdb_callback().set("printer", FUNC(rs232_port_device::write_txd));
+	// mini-DIN-8 serial ports: HSKo (pin 1) is driven from the SCC's /DTR
+	// through a 26LS30 line driver; GPi (pin 7) reaches /DCD
+	m_scc->out_dtra_callback().set("modem", FUNC(rs232_port_device::write_dtr));
+	m_scc->out_dtrb_callback().set("printer", FUNC(rs232_port_device::write_dtr));
 
 	rs232_port_device &rs232a(RS232_PORT(config, "modem", default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(m_scc, FUNC(z80scc_device::rxa_w));
@@ -997,6 +1028,7 @@ void macii_state::maciihmu(machine_config &config)
 	macii(config);
 
 	M68020HMMU(config.replace(), m_maincpu, C15M);
+	m_maincpu->reset_cb().set(FUNC(macii_state::cpu_reset_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &macii_state::macii_map);
 	m_maincpu->set_dasm_override(std::function(&mac68k_dasm_override), "mac68k_dasm_override");
 
@@ -1027,6 +1059,7 @@ void macii_state::maciix(machine_config &config)
 
 	// IIx = Mac II FDHD with a 68030 instead of the 020
 	M68030(config.replace(), m_maincpu, C15M);
+	m_maincpu->reset_cb().set(FUNC(macii_state::cpu_reset_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &macii_state::macii_map);
 	m_maincpu->set_dasm_override(std::function(&mac68k_dasm_override), "mac68k_dasm_override");
 
