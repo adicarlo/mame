@@ -238,18 +238,15 @@ void nscsi_daynaport_device::command_read()
 	read_segment(0, 6, true);
 }
 
-// Queue one header or frame of the READ reply, and the status after the last
-// one.  When the last byte of an earlier segment goes out, scsi_get_data()
-// starts the pause before the next.  The status can't be queued from there:
-// the byte is not on the bus yet, and the queued status would replace it.
+// Queue one header or frame of the READ reply.  When its last byte has gone
+// out, scsi_get_data() starts the pause before the next one, or the status
+// follows if there is nothing more.
 void nscsi_daynaport_device::read_segment(unsigned start, unsigned size, bool header)
 {
 	m_read_start = start;
 	m_read_size = size;
 	m_read_header = header;
 	scsi_data_in(SBUF_RX, size);
-	if (start + size >= m_read_end)
-		scsi_status_complete(SS_GOOD);
 }
 
 TIMER_CALLBACK_MEMBER(nscsi_daynaport_device::read_next)
@@ -267,8 +264,14 @@ u8 nscsi_daynaport_device::scsi_get_data(int id, int pos)
 		return nscsi_full_device::scsi_get_data(id, pos);
 
 	u8 const data = m_scsi_cmdbuf[m_read_start + pos];
-	if (pos == m_read_size - 1 && m_read_start + m_read_size < m_read_end)
-		m_read_timer->adjust(m_read_header ? READ_HEADER_PAUSE : READ_FRAME_PAUSE);
+	if (pos == m_read_size - 1)
+	{
+		unsigned const next = m_read_start + m_read_size;
+		if (next >= m_read_end)
+			scsi_status_complete(SS_GOOD);
+		else
+			m_read_timer->adjust(m_read_header ? READ_HEADER_PAUSE : READ_FRAME_PAUSE);
+	}
 	return data;
 }
 
