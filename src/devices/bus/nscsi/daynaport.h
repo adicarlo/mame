@@ -16,7 +16,7 @@ public:
 	nscsi_daynaport_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
 	// device_network_interface
-	virtual void recv_cb(u8 *buf, int len) override;
+	virtual int recv_start_cb(u8 *buf, int len) override;
 
 protected:
 	// device_t

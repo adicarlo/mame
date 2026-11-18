@@ -172,16 +172,18 @@ u8 nscsi_daynaport_device::multicast_hash(const u8 *address)
 	return bitswap<6>(~util::crc32_creator::simple(address, 6), 0, 1, 2, 3, 4, 5);
 }
 
-void nscsi_daynaport_device::recv_cb(u8 *buf, int len)
+// Returning the length holds off the next frame for this one's time on the
+// wire, so a burst from the host arrives at 10 Mbit/s rather than at once.
+int nscsi_daynaport_device::recv_start_cb(u8 *buf, int len)
 {
 	if (!m_enabled || len < 14 || !accept(buf))
-		return;
+		return len;
 
 	if (len > RX_SLOT_SIZE || m_rx_pages + rx_pages(len) > RX_PAGES)
 	{
 		LOGRX("receive buffer full, frame of %d bytes dropped\n", len);
 		m_dropped = true;
-		return;
+		return len;
 	}
 
 	unsigned const slot = (m_rx_head + m_rx_count) % RX_SLOTS;
@@ -190,6 +192,7 @@ void nscsi_daynaport_device::recv_cb(u8 *buf, int len)
 	m_rx_count++;
 	m_rx_pages += rx_pages(len);
 	LOGRX("received %d bytes, %d frames buffered\n", len, m_rx_count);
+	return len;
 }
 
 // 08 00 00 LL LL XX: one frame per command when XX is 80, as many as fit
