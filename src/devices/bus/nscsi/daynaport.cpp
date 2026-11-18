@@ -29,6 +29,7 @@
 #include "emu.h"
 #include "daynaport.h"
 
+#include "hashing.h"
 #include "multibyte.h"
 
 #define LOG_RX      (1U << 1)
@@ -93,8 +94,7 @@ void nscsi_daynaport_device::device_start()
 	save_item(NAME(m_enabled));
 	save_item(NAME(m_mac_override));
 	save_item(NAME(m_override_mac));
-	save_item(NAME(m_multicast));
-	save_item(NAME(m_multicast_count));
+	save_item(NAME(m_mar));
 	m_read_timer = timer_alloc(FUNC(nscsi_daynaport_device::read_next), this);
 
 	save_item(NAME(m_read_start));
@@ -112,7 +112,7 @@ void nscsi_daynaport_device::device_reset()
 {
 	nscsi_full_device::device_reset();
 
-	m_multicast_count = 0;
+	std::fill(std::begin(m_mar), std::end(m_mar), 0);
 	m_read_timer->adjust(attotime::never);
 	m_read_start = m_read_size = m_read_end = 0;
 	m_read_header = false;
@@ -152,11 +152,18 @@ bool nscsi_daynaport_device::accept(const u8 *dest)
 		return true;
 
 	if (dest[0] & 1)
-		for (unsigned i = 0; i < m_multicast_count; i++)
-			if (std::equal(dest, dest + 6, m_multicast[i]))
-				return true;
+	{
+		u8 const bit = multicast_hash(dest);
+		return BIT(m_mar[bit >> 3], bit & 7);
+	}
 
 	return false;
+}
+
+// the DP8390 family's multicast filter bit: six bits of the address's CRC
+u8 nscsi_daynaport_device::multicast_hash(const u8 *address)
+{
+	return bitswap<6>(~util::crc32_creator::simple(address, 6), 0, 1, 2, 3, 4, 5);
 }
 
 void nscsi_daynaport_device::recv_cb(u8 *buf, int len)
@@ -391,15 +398,15 @@ void nscsi_daynaport_device::data_out_done()
 		break;
 
 	case DC_SET_MULTICAST:
+		// the driver sends its whole list each time; addresses are only ever
+		// added to the hash filter, as the real unit does (BlueSCSI's notes)
 		for (unsigned pos = 0; pos + 6 <= m_out_size; pos += 6)
 		{
-			if (m_multicast_count == MAX_MULTICAST)
-				break;
-			std::copy_n(&m_out_buf[pos], 6, m_multicast[m_multicast_count]);
-			LOG("multicast %02x:%02x:%02x:%02x:%02x:%02x added\n",
+			u8 const bit = multicast_hash(&m_out_buf[pos]);
+			m_mar[bit >> 3] |= 1 << (bit & 7);
+			LOG("multicast %02x:%02x:%02x:%02x:%02x:%02x added, hash bit %u\n",
 					m_out_buf[pos], m_out_buf[pos + 1], m_out_buf[pos + 2],
-					m_out_buf[pos + 3], m_out_buf[pos + 4], m_out_buf[pos + 5]);
-			m_multicast_count++;
+					m_out_buf[pos + 3], m_out_buf[pos + 4], m_out_buf[pos + 5], bit);
 		}
 		break;
 	}

@@ -35,11 +35,11 @@ private:
 	static constexpr unsigned RX_SLOTS = 16;
 	static constexpr unsigned RX_SLOT_SIZE = 1518;
 	static constexpr unsigned RX_BUFFER_BYTES = 6144;
-	static constexpr unsigned MAX_MULTICAST = 8;
 
 	void set_enabled(bool enabled);
 	void flush_rx();
 	bool accept(const u8 *dest);
+	static u8 multicast_hash(const u8 *address);
 	const u8 *current_mac() { return m_mac_override ? m_override_mac : &get_mac()[0]; }
 	void command_read();
 	void read_segment(unsigned start, unsigned size, bool header);
@@ -60,8 +60,7 @@ private:
 	bool m_enabled;
 	bool m_mac_override;
 	u8 m_override_mac[6];
-	u8 m_multicast[MAX_MULTICAST][6];
-	u8 m_multicast_count;
+	u8 m_mar[8]; // multicast hash filter
 
 	// READ reply, sent from m_scsi_cmdbuf a header or a frame at a time
 	emu_timer *m_read_timer;
