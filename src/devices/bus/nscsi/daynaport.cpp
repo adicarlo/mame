@@ -195,9 +195,13 @@ int nscsi_daynaport_device::recv_start_cb(u8 *buf, int len)
 	return len;
 }
 
-// 08 00 00 LL LL XX: one frame per command when XX is 80, as many as fit
-// in LLLL when XX is c0.  Each frame is preceded by its length (FCS
-// included) and a flag word: 10 when more frames are waiting, 0 for the
+// 08 00 00 LL LL XX: one frame per command when XX is 80.  With XX c0 more
+// frames follow in the same transfer while LLLL still has room for a
+// full-size one after them; Dayna's driver asks for exactly one full-size
+// frame (LLLL 1524) and keeps only the last of several shorter frames packed
+// into it (inferred from the driver and BlueSCSI's emulation, which chains on
+// the same rule).  Each frame is preceded by its length (FCS included) and a
+// flag word: 10 when another frame follows in this transfer, 0 for the
 // last.  With nothing waiting the header alone goes out, length 0, or
 // after an overflow length 4000 with flags FFFFFFFF until the host
 // disables and re-enables the interface.
@@ -233,7 +237,7 @@ void nscsi_daynaport_device::command_read()
 		// in this transfer
 		bool more = m_rx_count != 0;
 		if (more && multiple)
-			more = pos + 6 + len + 6 + m_rx_len[m_rx_head] <= std::min<unsigned>(alloc, sizeof(m_scsi_cmdbuf));
+			more = pos + 6 + len + 6 + RX_SLOT_SIZE <= std::min<unsigned>(alloc, sizeof(m_scsi_cmdbuf));
 		put_u16be(&m_scsi_cmdbuf[pos], len);
 		put_u32be(&m_scsi_cmdbuf[pos + 2], more ? RX_MORE : 0);
 		pos += 6 + len;
