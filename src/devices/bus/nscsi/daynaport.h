@@ -31,10 +31,13 @@ protected:
 private:
 	enum : int { SBUF_OUT = 2, SBUF_RX = 3 };
 
-	// receive buffer: frames as delivered, FCS included
-	static constexpr unsigned RX_SLOTS = 16;
+	// receive buffer: frames as delivered, FCS included, counted as the
+	// DP8390 family stores them -- a 4-byte header and the frame in 256-byte
+	// pages -- in about 6 KB (SLINKCMD; the ring's real size is unknown)
+	static constexpr unsigned RX_PAGES = 24;
+	static constexpr unsigned RX_SLOTS = RX_PAGES; // a frame takes at least one page
 	static constexpr unsigned RX_SLOT_SIZE = 1518;
-	static constexpr unsigned RX_BUFFER_BYTES = 6144;
+	static constexpr unsigned rx_pages(unsigned len) { return (4 + len + 255) / 256; }
 
 	void set_enabled(bool enabled);
 	void flush_rx();
@@ -54,7 +57,7 @@ private:
 	u16 m_rx_len[RX_SLOTS];
 	u8 m_rx_head;
 	u8 m_rx_count;
-	u16 m_rx_bytes;
+	u8 m_rx_pages;
 	bool m_dropped;
 
 	bool m_enabled;

@@ -73,6 +73,12 @@ constexpr attotime READ_FRAME_PAUSE = attotime::from_usec(300);
 nscsi_daynaport_device::nscsi_daynaport_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: nscsi_full_device(mconfig, NSCSI_DAYNAPORT, tag, owner, clock)
 	, device_network_interface(mconfig, *this, 10)
+	, m_rx_head(0)
+	, m_rx_count(0)
+	, m_rx_pages(0)
+	, m_dropped(false)
+	, m_enabled(false)
+	, m_mac_override(false)
 {
 }
 
@@ -89,7 +95,7 @@ void nscsi_daynaport_device::device_start()
 	save_item(NAME(m_rx_len));
 	save_item(NAME(m_rx_head));
 	save_item(NAME(m_rx_count));
-	save_item(NAME(m_rx_bytes));
+	save_item(NAME(m_rx_pages));
 	save_item(NAME(m_dropped));
 	save_item(NAME(m_enabled));
 	save_item(NAME(m_mac_override));
@@ -127,7 +133,7 @@ void nscsi_daynaport_device::flush_rx()
 {
 	m_rx_head = 0;
 	m_rx_count = 0;
-	m_rx_bytes = 0;
+	m_rx_pages = 0;
 	m_dropped = false;
 }
 
@@ -171,7 +177,7 @@ void nscsi_daynaport_device::recv_cb(u8 *buf, int len)
 	if (!m_enabled || len < 14 || !accept(buf))
 		return;
 
-	if (len > RX_SLOT_SIZE || m_rx_count == RX_SLOTS || m_rx_bytes + len > RX_BUFFER_BYTES)
+	if (len > RX_SLOT_SIZE || m_rx_pages + rx_pages(len) > RX_PAGES)
 	{
 		LOGRX("receive buffer full, frame of %d bytes dropped\n", len);
 		m_dropped = true;
@@ -182,7 +188,7 @@ void nscsi_daynaport_device::recv_cb(u8 *buf, int len)
 	std::copy_n(buf, len, m_rx_buf[slot]);
 	m_rx_len[slot] = len;
 	m_rx_count++;
-	m_rx_bytes += len;
+	m_rx_pages += rx_pages(len);
 	LOGRX("received %d bytes, %d frames buffered\n", len, m_rx_count);
 }
 
@@ -218,7 +224,7 @@ void nscsi_daynaport_device::command_read()
 		std::copy_n(m_rx_buf[m_rx_head], len, &m_scsi_cmdbuf[pos + 6]);
 		m_rx_head = (m_rx_head + 1) % RX_SLOTS;
 		m_rx_count--;
-		m_rx_bytes -= len;
+		m_rx_pages -= rx_pages(len);
 
 		// in multiple-frame mode the flag says whether another frame follows
 		// in this transfer
