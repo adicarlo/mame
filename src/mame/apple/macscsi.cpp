@@ -26,10 +26,12 @@
     transfer four bytes at a time. On the MC68020/030 a long access to
     the 8-bit port is four bus cycles, each waiting for DRQ; MAME
     performs it as a single access. A pseudo-DMA access that finds no
-    DRQ for one of its bytes therefore halts the CPU and has the access
-    (MC68000) or instruction (MC68020/030) retried when DRQ comes,
-    keeping the bytes already transferred for the retry. No byte is
-    transferred ahead of the access that wants it.
+    DRQ for one of its bytes therefore suspends the CPU and has the
+    access (MC68000) or instruction (MC68020/030) retried when DRQ
+    comes, keeping the bytes already transferred for the retry. The
+    helper moves no byte ahead of the access that wants it; the 5380
+    itself, in DMA mode, latches and acknowledges one on REQ (NCR
+    SP-1051, sec. 6.1.3 and 11.6).
 
 **********************************************************************/
 
@@ -38,11 +40,12 @@
 
 #include "cpu/m68000/m68kmusashi.h"
 
-#define VERBOSE 0
-#include "logmacro.h"
-
+static constexpr u8 BAD_BYTE = 0xbb;
 static constexpr u8 READ_ERROR = 1;
 static constexpr u8 WRITE_ERROR = 0;
+
+// resumes the CPU suspended in wait()
+static constexpr int WAKE_TRIGGER = 1;
 
 // device type definition
 DEFINE_DEVICE_TYPE(MAC_SCSI_HELPER, mac_scsi_helper_device, "scsipdma", "Mac 5380 SCSI helper")
@@ -50,17 +53,18 @@ DEFINE_DEVICE_TYPE(MAC_SCSI_HELPER, mac_scsi_helper_device, "scsipdma", "Mac 538
 mac_scsi_helper_device::mac_scsi_helper_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, MAC_SCSI_HELPER, tag, owner, clock)
 	, m_maincpu(*this, finder_base::DUMMY_TAG)
-	, m_scsi_read_callback(*this, 0xff)
+	, m_scsi_read_callback(*this, BAD_BYTE)
 	, m_scsi_write_callback(*this)
-	, m_scsi_dma_read_callback(*this, 0xff)
+	, m_scsi_dma_read_callback(*this, BAD_BYTE)
 	, m_scsi_dma_write_callback(*this)
 	, m_timeout_error_callback(*this)
 	// the SE's BBU times out any access after 265 ms (Guide to the Macintosh
-	// Family Hardware, 2nd ed., p. 126); no figure found for other models
+	// Family Hardware, 2nd ed., p. 126); other models' figures are unknown
 	, m_timeout(attotime::from_msec(265))
 	, m_timeout_timer(nullptr)
 	, m_drq(false)
 	, m_waiting(false)
+	, m_woken(false)
 	, m_timed_out(false)
 	, m_count(0)
 	, m_data(0)
@@ -72,13 +76,15 @@ void mac_scsi_helper_device::device_start()
 	m_timeout_timer = timer_alloc(FUNC(mac_scsi_helper_device::timeout), this);
 
 	// wait() restarts the access on a 68020/030, which Musashi only honours
-	// with instruction restart on; that is otherwise on only while the PMMU is
-	// enabled, so not on a II with the HMMU (as scsidma.cpp does)
+	// with instruction restart on; that is otherwise on only while a PMMU is
+	// enabled, so not on a 68020/030 without one, such as the HMMU II (as
+	// scsidma.cpp does)
 	if (!m_maincpu->cpu_is_interruptible())
 		downcast<m68000_musashi_device &>(*m_maincpu).set_emmu_enable(true);
 
 	save_item(NAME(m_drq));
 	save_item(NAME(m_waiting));
+	save_item(NAME(m_woken));
 	save_item(NAME(m_timed_out));
 	save_item(NAME(m_count));
 	save_item(NAME(m_data));
@@ -88,25 +94,42 @@ void mac_scsi_helper_device::device_reset()
 {
 	m_timeout_timer->enable(false);
 	if (m_waiting)
-		m_maincpu->set_input_line(INPUT_LINE_HALT, CLEAR_LINE);
-	m_waiting = false;
+		m_maincpu->trigger(WAKE_TRIGGER);
 	m_timed_out = false;
-	m_count = 0;
-	m_data = 0;
+	done();
 }
 
 void mac_scsi_helper_device::drq_w(int state)
 {
 	m_drq = state;
 	if (state && m_waiting)
-		m_maincpu->set_input_line(INPUT_LINE_HALT, CLEAR_LINE);
+		wake();
+}
+
+// a CPU reset meanwhile (no longer suspended here, or held in reset) isn't
+// counted as woken
+void mac_scsi_helper_device::wake()
+{
+	if (m_maincpu->suspended(SUSPEND_REASON_TRIGGER) && !m_maincpu->suspended(SUSPEND_REASON_RESET))
+		m_woken = true;
+	m_maincpu->trigger(WAKE_TRIGGER);
 }
 
 TIMER_CALLBACK_MEMBER(mac_scsi_helper_device::timeout)
 {
-	LOG("pseudo-DMA access timed out\n");
-	m_timed_out = true;
-	m_maincpu->set_input_line(INPUT_LINE_HALT, CLEAR_LINE);
+	// the CPU alone was reset while waiting (Egret, Cuda or the PMU): it is
+	// held in reset, or the reset resumed it without a wake from here; the
+	// access is gone
+	if (m_maincpu->suspended(SUSPEND_REASON_RESET) || (!m_woken && !m_maincpu->suspended(SUSPEND_REASON_TRIGGER)))
+	{
+		done();
+		return;
+	}
+
+	// DRQ at the same instant: the retry finds it
+	if (!m_drq)
+		m_timed_out = true;
+	wake();
 }
 
 // the retried access after a timeout ends in a bus error; bytes already
@@ -118,29 +141,25 @@ bool mac_scsi_helper_device::timed_out(u8 error)
 
 	logerror("%s: SCSI pseudo-DMA %s timed out after %d byte(s)\n", machine().describe_context(), error == READ_ERROR ? "read" : "write", m_count);
 	m_timed_out = false;
-	m_waiting = false;
-	m_count = 0;
-	m_data = 0;
+	done();
 	m_timeout_error_callback(error);
 	return true;
 }
 
-// hold the CPU until DRQ, then have it retry the access; the timeout runs
+// suspend the CPU until DRQ, then have it retry the access; the timeout runs
 // from the last byte transferred
 void mac_scsi_helper_device::wait(bool progress)
 {
-	if (!m_waiting || progress)
+	if (!m_waiting || progress || !m_timeout_timer->enabled())
 		m_timeout_timer->adjust(m_timeout);
 	m_waiting = true;
+	m_woken = false;
 
 	if (m_maincpu->cpu_is_interruptible())
 		m_maincpu->retry_access();
 	else
-	{
 		downcast<m68000_musashi_device &>(*m_maincpu).restart_this_instruction();
-		m_maincpu->abort_timeslice();
-	}
-	m_maincpu->set_input_line(INPUT_LINE_HALT, ASSERT_LINE);
+	m_maincpu->suspend_until_trigger(WAKE_TRIGGER, true);
 }
 
 void mac_scsi_helper_device::done()
@@ -148,22 +167,24 @@ void mac_scsi_helper_device::done()
 	if (m_waiting)
 		m_timeout_timer->enable(false);
 	m_waiting = false;
+	m_woken = false;
 	m_count = 0;
 	m_data = 0;
 }
 
 // read the given number of bytes, returned in the low bits
-u32 mac_scsi_helper_device::dma_read(unsigned bytes)
+u32 mac_scsi_helper_device::dma_read(u8 bytes)
 {
-	if (machine().side_effects_disabled())
+	if (machine().side_effects_disabled() || timed_out(READ_ERROR))
 		return ~u32(0);
-	if (timed_out(READ_ERROR))
-		return ~u32(0);
+	if (m_count >= bytes)
+		done(); // left over from an access that never finished
 
+	// reading the data clears DRQ until the next byte is latched, so at most
+	// one byte per pass
 	bool const progress = m_drq;
-	while (m_count < bytes && m_drq)
+	if (m_drq)
 	{
-		// reading the data clears DRQ until the next byte is latched
 		m_data = (m_data << 8) | m_scsi_dma_read_callback(6);
 		m_count++;
 	}
@@ -179,15 +200,18 @@ u32 mac_scsi_helper_device::dma_read(unsigned bytes)
 }
 
 // write the given number of bytes from the low bits
-void mac_scsi_helper_device::dma_write(u32 data, unsigned bytes)
+void mac_scsi_helper_device::dma_write(u32 data, u8 bytes)
 {
-	if (timed_out(WRITE_ERROR))
+	if (machine().side_effects_disabled() || timed_out(WRITE_ERROR))
 		return;
+	if (m_count >= bytes)
+		done(); // left over from an access that never finished
 
+	// writing the data clears DRQ until the byte has gone out, so at most one
+	// byte per pass
 	bool const progress = m_drq;
-	while (m_count < bytes && m_drq)
+	if (m_drq)
 	{
-		// writing the data clears DRQ until the byte has gone out
 		m_scsi_dma_write_callback(0, BIT(data, (bytes - 1 - m_count) * 8, 8));
 		m_count++;
 	}
@@ -226,7 +250,7 @@ u32 mac_scsi_helper_device::pseudo_dma_r(offs_t offset, u32 mem_mask)
 		return dma_read(4);
 
 	default:
-		logerror("pseudo_dma_r: unknown mem_mask %08x\n", mem_mask);
+		logerror("%s: pseudo_dma_r: unknown mem_mask %08x\n", machine().describe_context(), mem_mask);
 		return 0;
 	}
 }
@@ -248,7 +272,7 @@ void mac_scsi_helper_device::pseudo_dma_w(offs_t offset, u32 data, u32 mem_mask)
 		break;
 
 	default:
-		logerror("pseudo_dma_w: unknown mem_mask %08x\n", mem_mask);
+		logerror("%s: pseudo_dma_w: unknown mem_mask %08x\n", machine().describe_context(), mem_mask);
 		break;
 	}
 }
