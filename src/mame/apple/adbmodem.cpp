@@ -170,9 +170,13 @@ void adbmodem_device::device_reset()
 	m_last_via_clock = 1;
 }
 
+// Every PIC1654S I/O line has a pull-up, so a pin nothing outside drives low
+// reads high (PIC Series Microcomputer Data Manual, 1983, 2.1.9).  The PIC
+// combines this with its own output latches.
+
 u8 adbmodem_device::porta_r()
 {
-	return (m_via_state & 3) | (m_adb_in << 3);
+	return (m_via_state & 3) | 0x04 | (m_adb_in << 3);
 }
 
 void adbmodem_device::porta_w(u8 data)
@@ -182,7 +186,9 @@ void adbmodem_device::porta_w(u8 data)
 
 u8 adbmodem_device::portb_r()
 {
-	return (m_via_data << 3);
+	// only CB2 can be pulled low from outside; RB0 and RB1 are unconnected, and
+	// the firmware asserts the interrupt after an auto-poll only if they read high
+	return 0xf7 | (m_via_data << 3);
 }
 
 void adbmodem_device::portb_w(u8 data)
