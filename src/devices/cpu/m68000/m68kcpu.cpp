@@ -802,8 +802,16 @@ bool m68000_musashi_device::memory_translate(int spacenum, int intention, offs_t
 		/* 68040 needs to call the MMU even when disabled so transparent translation works */
 		if ((spacenum == AS_PROGRAM) && ((m_pmmu_enabled) || (CPU_TYPE_IS_040_PLUS())))
 		{
-			// FIXME: m_mmu_tmp_sr will be overwritten in pmmu_translate_addr_with_fc
-			u16 temp_mmu_tmp_sr = m_mmu_tmp_sr;
+			// A translation for the debugger or a log message (describe_context)
+			// must leave the machine as it was: no ATC fills, descriptor U/M
+			// updates or bus errors.  It also keeps the table walk from logging
+			// an unmapped descriptor read, as that log would translate the PC
+			// again and recurse.  The walk's scratch state is saved for the same
+			// reason: this can run in the middle of the CPU's own walk.
+			auto const suppressor(machine().disable_side_effects());
+			u16 const temp_mmu_tmp_sr = m_mmu_tmp_sr;
+			u32 const temp_mmu_last_logical_addr = m_mmu_last_logical_addr;
+			bool const temp_mmu_tablewalk = m_mmu_tablewalk;
 			int mode = m_s_flag ? FUNCTION_CODE_SUPERVISOR_PROGRAM : FUNCTION_CODE_USER_PROGRAM;
 //          u32 va=address;
 
@@ -825,6 +833,8 @@ bool m68000_musashi_device::memory_translate(int spacenum, int intention, offs_t
 			}
 
 			m_mmu_tmp_sr = temp_mmu_tmp_sr;
+			m_mmu_last_logical_addr = temp_mmu_last_logical_addr;
+			m_mmu_tablewalk = temp_mmu_tablewalk;
 		}
 	}
 	return true;
