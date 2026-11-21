@@ -1172,7 +1172,8 @@ void z80scc_channel::device_reset()
 	m_rr1  |= RR1_ALL_SENT; // It is a don't care in the SCC user manual but drivers hangs without it set
 	m_rr10 &= 0x40;
 
-	// reset external lines
+	// reset external lines; a channel or hardware reset forces TxD marking
+	out_txd_cb(1);
 	out_rts_cb(m_rts = m_wr5 & WR5_RTS ? 0 : 1);
 	out_dtr_cb(m_dtr = m_wr14 & WR14_DTR_REQ_FUNC ? 0 : (m_wr5 & WR5_DTR ? 0 : 1));
 	// reset interrupts
@@ -2059,6 +2060,11 @@ void z80scc_channel::do_sccreg_wr5(uint8_t data)
 			update_serial();
 			safe_transmit_register_reset();
 		}
+		// with the transmitter disabled and nothing left to shift out, TxD
+		// sends continuous 1s; otherwise it would keep the last bit sent,
+		// which after an SDLC frame (LocalTalk) can be a 0
+		if ((changed & WR5_TX_ENABLE) && !(data & (WR5_TX_ENABLE | WR5_SEND_BREAK)) && is_transmit_register_empty())
+			out_txd_cb(1);
 		if (changed & WR5_SEND_BREAK)
 		{
 			out_txd_cb((data & WR5_SEND_BREAK) ? 0 : 1);
