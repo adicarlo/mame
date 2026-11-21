@@ -2097,15 +2097,6 @@ void floppy_image_format_t::build_apple_16sect_track_gcr(int track, int head, fl
 
 void floppy_image_format_t::build_mac_track_gcr(int track, int head, floppy_image &image, const desc_gcr_sector *sects)
 {
-	// 30318342 = 60.0 / 1.979e-6
-	static const uint32_t cells_per_speed_zone[5] = {
-		30318342 / 394,
-		30318342 / 429,
-		30318342 / 472,
-		30318342 / 525,
-		30318342 / 590
-	};
-
 	static const std::array<uint8_t, 12> notag{};
 
 	uint32_t speed_zone = track/16;
@@ -2113,7 +2104,7 @@ void floppy_image_format_t::build_mac_track_gcr(int track, int head, floppy_imag
 		speed_zone = 4;
 
 	uint32_t sectors = 12 - speed_zone;
-	uint32_t pregap = cells_per_speed_zone[speed_zone] - 6208 * sectors;
+	uint32_t pregap = mac_gcr_cells_per_minute / mac_gcr_rpm[speed_zone] - 6208 * sectors;
 
 	std::vector<uint32_t> buffer;
 
@@ -2285,15 +2276,6 @@ std::vector<std::vector<uint8_t>> floppy_image_format_t::extract_sectors_from_tr
 
 std::vector<std::vector<uint8_t>> floppy_image_format_t::extract_sectors_from_track_mac_gcr6(int head, int track, const floppy_image &image)
 {
-	// 200000000 / 60.0 * 1.979e-6 ~= 6.5967
-	static const int cell_size_per_speed_zone[5] = {
-		394 * 65967 / 10000,
-		429 * 65967 / 10000,
-		472 * 65967 / 10000,
-		525 * 65967 / 10000,
-		590 * 65967 / 10000
-	};
-
 	uint32_t speed_zone = track/16;
 	if(speed_zone > 4)
 		speed_zone = 4;
@@ -2302,7 +2284,7 @@ std::vector<std::vector<uint8_t>> floppy_image_format_t::extract_sectors_from_tr
 
 	std::vector<std::vector<uint8_t>> sector_data(sectors);
 
-	auto buf = generate_bitstream_from_track(track, head, cell_size_per_speed_zone[speed_zone], image);
+	auto buf = generate_bitstream_from_track(track, head, mac_gcr_cell_size(speed_zone), image);
 	auto nib = generate_nibbles_from_bitstream(buf);
 
 	if(nib.size() < 300)

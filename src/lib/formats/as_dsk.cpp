@@ -104,13 +104,12 @@ void as_format::load_flux_track(const uint8_t *img, floppy_image &image, int hea
 
 as_format::tdata as_format::analyze_for_save(const floppy_image &image, int head, int track, int subtrack, int speed_zone)
 {
-	// 200000000 / 60.0 * 1.979e-6 ~= 6.5967
 	static const int cell_size_per_speed_zone[7] = {
-		394 * 65967 / 10000,
-		429 * 65967 / 10000,
-		472 * 65967 / 10000,
-		525 * 65967 / 10000,
-		590 * 65967 / 10000,
+		mac_gcr_cell_size(0),
+		mac_gcr_cell_size(1),
+		mac_gcr_cell_size(2),
+		mac_gcr_cell_size(3),
+		mac_gcr_cell_size(4),
 
 		3915,
 		1000
