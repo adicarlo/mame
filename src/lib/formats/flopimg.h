@@ -351,6 +351,15 @@ protected:
 	static void build_apple_16sect_track_gcr(int track, int head, floppy_image &image, const desc_gcr_sector *sects);
 	static void build_mac_track_gcr(int track, int head, floppy_image &image, const desc_gcr_sector *sects);
 
+	// Apple 3.5" GCR: the drive turns at 394/429/472/525/590 rpm for tracks 0-15/16-31/32-47/48-63/64-79,
+	// and data goes at 489.6 kbit/s in every zone (Sony 800K drive ERS 699-0321, 2.3.2), so a cell is
+	// 16 clocks of 7.8336 MHz, 2.0425 us.
+	static constexpr int mac_gcr_rpm[5] = { 394, 429, 472, 525, 590 };
+	static constexpr uint32_t mac_gcr_cells_per_minute = 60 * 489'600;
+
+	// Mac GCR cell size for generate_bitstream_from_track, in 1/200000000ths of a revolution
+	static constexpr int mac_gcr_cell_size(int speed_zone) { return int(uint64_t(200'000'000) * mac_gcr_rpm[speed_zone] / mac_gcr_cells_per_minute); }
+
 	//! @brief Extract standard sectors from a regenerated bitstream.
 	//! Returns a vector of the vector contents, indexed by the sector id.  Missing sectors have size zero.
 
