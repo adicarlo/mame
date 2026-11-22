@@ -202,6 +202,7 @@ public:
 		m_pmu_to_via(0),
 		m_pmu_ack(0),
 		m_pmu_req(0),
+		m_pmu_req_pmu(0),
 		m_pangola_data(0x1e),
 		m_ponti_modem_ctl(0),
 		m_ponti_snd_ctl(0),
@@ -258,7 +259,7 @@ private:
 	int m_hdsel;
 
 	bool m_pmu_blank_display;
-	u8 m_pmu_from_via, m_pmu_to_via, m_pmu_ack, m_pmu_req;
+	u8 m_pmu_from_via, m_pmu_to_via, m_pmu_ack, m_pmu_req, m_pmu_req_pmu;
 
 	u16 m_pangola_data;
 
@@ -286,9 +287,12 @@ private:
 	u8 via2_in_b();
 	void via2_out_a(u8 data);
 	void via2_out_b(u8 data);
+	void handshake_boost();
 	void via2_irq_w(int state);
 	TIMER_CALLBACK_MEMBER(mac_6015_tick);
 	TIMER_CALLBACK_MEMBER(mac_6015_untick);
+	TIMER_CALLBACK_MEMBER(pmu_data_sync);
+	TIMER_CALLBACK_MEMBER(pmu_req_sync);
 
 	u32 rom_switch_r(offs_t offset);
 	u16 scsi_r(offs_t offset, u16 mem_mask);
@@ -377,6 +381,7 @@ void macpb030_state::machine_start()
 	save_item(NAME(m_pmu_to_via));
 	save_item(NAME(m_pmu_ack));
 	save_item(NAME(m_pmu_req));
+	save_item(NAME(m_pmu_req_pmu));
 	save_item(NAME(m_pangola_data));
 	save_item(NAME(m_ponti_modem_ctl));
 	save_item(NAME(m_ponti_snd_ctl));
@@ -720,7 +725,7 @@ void macpb030_state::pmu_data_w(u8 data)
 
 u8 macpb030_state::pmu_comms_r()
 {
-	return (m_pmu_req << 7);
+	return (m_pmu_req_pmu << 7);
 }
 
 void macpb030_state::pmu_comms_w(u8 data)
@@ -744,7 +749,7 @@ void macpb030_state::pmu_comms_w(u8 data)
 	if (m_pmu_ack != BIT(data, 6))
 	{
 		m_pmu_ack = BIT(data, 6);
-		machine().scheduler().synchronize();
+		handshake_boost();
 	}
 }
 
@@ -1160,9 +1165,29 @@ u8 macpb030_state::via2_in_b()
 	return ((m_pmu_ack & 1) << 1) | (m_pmu_req << 2);
 }
 
+// The 68k runs ahead of the PMU in its timeslice, so its writes reach the PMU through
+// synchronize: the PMU sees them only once it has caught up to when they happened.
 void macpb030_state::via2_out_a(u8 data)
 {
-	m_pmu_from_via = data;
+	machine().scheduler().synchronize(timer_expired_delegate(FUNC(macpb030_state::pmu_data_sync), this), data);
+}
+
+TIMER_CALLBACK_MEMBER(macpb030_state::pmu_data_sync)
+{
+	m_pmu_from_via = param;
+}
+
+TIMER_CALLBACK_MEMBER(macpb030_state::pmu_req_sync)
+{
+	m_pmu_req_pmu = param;
+}
+
+// Between reply bytes the PMU gives the 68k about 24 us after raising ACK to raise REQ again,
+// or it drops the whole reply (pmuv2 $ea41, pmuv3 $ea67).  Keep the 68k close to the PMU while they talk,
+// or it sees ACK a timeslice late and misses that window.
+void macpb030_state::handshake_boost()
+{
+	machine().scheduler().perfect_quantum(attotime::from_usec(200));
 }
 
 void macpb030_state::via2_out_b(u8 data)
@@ -1170,7 +1195,8 @@ void macpb030_state::via2_out_b(u8 data)
 	if (m_pmu_req != BIT(data, 2))
 	{
 		m_pmu_req = BIT(data, 2);
-		machine().scheduler().synchronize();
+		machine().scheduler().synchronize(timer_expired_delegate(FUNC(macpb030_state::pmu_req_sync), this), m_pmu_req);
+		handshake_boost();
 	}
 
 	m_dfac->data_write(BIT(data, 3));
