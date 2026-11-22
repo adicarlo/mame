@@ -84,7 +84,6 @@ public:
 		m_ram_ptr(nullptr), m_rom_ptr(nullptr),
 		m_ram_mask(0), m_ram_size(0), m_rom_size(0),
 		m_overlay(0),
-		m_via2_ca1_hack(0),
 		m_nubus_irq_state(0),
 		m_via_interrupt(0), m_via2_interrupt(0), m_scc_interrupt(0), m_last_taken_interrupt(0)
 	{
@@ -154,7 +153,7 @@ private:
 	void devsel_w(u8 devsel);
 	u8 mac_prom(offs_t index) const;
 
-	int m_via2_ca1_hack, m_nubus_irq_state;
+	int m_nubus_irq_state;
 	int m_via_interrupt, m_via2_interrupt, m_scc_interrupt, m_last_taken_interrupt;
 };
 
@@ -271,7 +270,6 @@ void quadrax00_state::machine_start()
 	m_via_interrupt = m_via2_interrupt = m_scc_interrupt = 0;
 	m_last_taken_interrupt = -1;
 
-	save_item(NAME(m_via2_ca1_hack));
 	save_item(NAME(m_nubus_irq_state));
 	save_item(NAME(m_adb_irq_pending));
 	save_item(NAME(m_hdsel));
@@ -285,7 +283,6 @@ void quadrax00_state::machine_start()
 void quadrax00_state::machine_reset()
 {
 	m_nubus_irq_state = 0xff;
-	m_via2_ca1_hack = 1;
 	m_via2->write_ca1(1);
 	m_via2->write_cb1(1);
 	m_overlay = true;
@@ -334,21 +331,8 @@ void quadrax00_state::nubus_slot_interrupt(u8 slot, u32 state)
 		m_nubus_irq_state |= masks[slot];
 	}
 
-	if ((m_nubus_irq_state & mask) != mask)
-	{
-		// HACK: sometimes we miss an ack (possible misbehavior in the VIA?)
-		if (m_via2_ca1_hack == 0)
-		{
-			m_via2->write_ca1(1);
-		}
-		m_via2_ca1_hack = 0;
-		m_via2->write_ca1(0);
-	}
-	else
-	{
-		m_via2_ca1_hack = 1;
-		m_via2->write_ca1(1);
-	}
+	// CA1 is low while any slot interrupt is asserted
+	m_via2->write_ca1(((m_nubus_irq_state & mask) != mask) ? 0 : 1);
 }
 
 void quadrax00_state::nubus_irq_9_w(int state) { nubus_slot_interrupt(9, state); }

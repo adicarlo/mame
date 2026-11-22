@@ -102,7 +102,6 @@ public:
 		m_via2_interrupt(false),
 		m_scsi_interrupt(false),
 		m_last_taken_interrupt(0),
-		m_via2_ca1_hack(0),
 		m_rom_size(0),
 		m_rom_ptr(nullptr),
 		m_scanline_timer(nullptr),
@@ -208,7 +207,6 @@ private:
 	// interrupts
 	int m_scc_interrupt, m_via_interrupt, m_via2_interrupt, m_scsi_interrupt, m_last_taken_interrupt;
 
-	int m_via2_ca1_hack;
 	u32 m_rom_size;
 	u32 *m_rom_ptr;
 
@@ -697,7 +695,6 @@ void macii_state::machine_start()
 	save_item(NAME(m_via2_interrupt));
 	save_item(NAME(m_scsi_interrupt));
 	save_item(NAME(m_last_taken_interrupt));
-	save_item(NAME(m_via2_ca1_hack));
 
 	address_space &space = m_maincpu->space(AS_PROGRAM);
 	const u32 rom_id = space.read_dword(0);
@@ -719,7 +716,6 @@ void macii_state::machine_reset()
 	/* setup videoram */
 	this->m_screen_buffer = 1;
 
-	m_via2_ca1_hack = 1;
 	m_via2->write_ca1(1);
 	m_via2->write_cb1(1);
 
@@ -800,21 +796,8 @@ void macii_state::nubus_slot_interrupt(u8 slot, u32 state)
 		m_nubus_irq_state |= masks[slot];
 	}
 
-	if ((m_nubus_irq_state & mask) != mask)
-	{
-		// HACK: sometimes we miss an ack (possible misbehavior in the VIA?)
-		if (m_via2_ca1_hack == 0)
-		{
-			m_via2->write_ca1(1);
-		}
-		m_via2_ca1_hack = 0;
-		m_via2->write_ca1(0);
-	}
-	else
-	{
-		m_via2_ca1_hack = 1;
-		m_via2->write_ca1(1);
-	}
+	// CA1 is low while any slot interrupt is asserted
+	m_via2->write_ca1(((m_nubus_irq_state & mask) != mask) ? 0 : 1);
 }
 
 void macii_state::vblank_irq()
