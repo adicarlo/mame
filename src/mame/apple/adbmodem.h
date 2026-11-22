@@ -79,7 +79,6 @@ private:
 	bool m_adb_in;
 	int m_reset_line;
 	int m_adb_dtime;
-	int m_last_via_clock;
 
 	#if USE_BUS_ADB
 	optional_device <adb_connector> m_adb_connector[2];

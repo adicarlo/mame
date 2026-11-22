@@ -7,6 +7,10 @@
     This is a PIC1654S that converts ADB bit serial to and from bit serial
     for the VIA shifter.
 
+    Thanks to Tashtari for his extensively commented disassembly and port of this PIC
+    program to the modern PIC16F87 and PIC16F88, which are pin-compatible with the
+    PIC1654S originally used.  https://github.com/lampmerchant/macseadb88
+
     Connections:
     Pin 1 - RA2 - ADB out (inverted)
     Pin 2 - RA3 - ADB in
@@ -111,8 +115,7 @@ adbmodem_device::adbmodem_device(const machine_config &mconfig, const char *tag,
 	m_last_adb_time(0),
 	m_adb_in(false),
 	m_reset_line(0),
-	m_adb_dtime(0),
-	m_last_via_clock(1)
+	m_adb_dtime(0)
 #if USE_BUS_ADB
 	, m_adb_connector{{*this, "adb1"}, {*this, finder_base::DUMMY_TAG}}
 #endif
@@ -168,7 +171,6 @@ void adbmodem_device::device_reset()
 	m_via_clock = 0;
 	m_last_adb_time = m_maincpu->total_cycles();
 	m_last_adb = 0;
-	m_last_via_clock = 1;
 }
 
 // Every PIC1654S I/O line has a pull-up, so a pin nothing outside drives low
@@ -194,7 +196,6 @@ u8 adbmodem_device::portb_r()
 
 void adbmodem_device::portb_w(u8 data)
 {
-	m_last_via_clock = BIT(data, 2);
 	write_via_data(BIT(data, 3));
 	write_via_clock(BIT(data, 2));
 	write_irq(BIT(data, 4) ^ 1);
@@ -210,25 +211,5 @@ void adbmodem_device::set_via_data(u8 dat)
 
 void adbmodem_device::via_data_sync(s32 param)
 {
-	u8 const dat = param;
-	/*
-	    There is a race condition we sometimes lose on fast CPUs like the IIci where
-	    the final bit shifts out of the VIA and the 68k writes the VIA ACR (causing the
-	    data line to go high) before the PIC has sampled it to get the final bit state.
-	    This manifested as ADB TALK mouse commands going to register 1 instead of 0, which
-	    due to implementation details of macadb returned 00 00 for no mouse data available
-	    instead of 80 80, and therefore the mouse button state in MacOS went nuts.
-
-	    We solve this by only accepting ADB data line state changes when the last VIA clock
-	    we wrote was 0; the VIA is configured with this device to transmit on the falling
-	    edge of the clock.
-
-	    Thanks to Tashtari for his extensively commmented disassembly and port of this PIC
-	    program to the modern PIC16F87 and PIC16F88, which are pin-compatible with the
-	    PIC1654S originally used.  https://github.com/lampmerchant/macseadb88
-	*/
-	if (!m_last_via_clock)
-	{
-		m_via_data = dat;
-	}
+	m_via_data = param;
 }
