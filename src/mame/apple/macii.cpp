@@ -934,19 +934,21 @@ void macii_state::macii(machine_config &config)
 	m_scc->out_txda_callback().set("modem", FUNC(rs232_port_device::write_txd));
 	m_scc->out_txdb_callback().set("printer", FUNC(rs232_port_device::write_txd));
 	// mini-DIN-8 serial ports: HSKo (pin 1) is driven from the SCC's /DTR
-	// through a 26LS30 line driver; GPi (pin 7) reaches /DCD
+	// through a 26LS30 line driver; GPi (pin 7) reaches /DCD; HSKi (pin 2) reaches
+	// /CTS uninverted, so an asserted HSKi reads as CTS off in RR0 (Guide to the
+	// Macintosh Family Hardware 2nd ed. Table 10-1)
 	m_scc->out_dtra_callback().set("modem", FUNC(rs232_port_device::write_dtr));
 	m_scc->out_dtrb_callback().set("printer", FUNC(rs232_port_device::write_dtr));
 
 	rs232_port_device &rs232a(RS232_PORT(config, "modem", default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(m_scc, FUNC(z80scc_device::rxa_w));
 	rs232a.dcd_handler().set(m_scc, FUNC(z80scc_device::dcda_w));
-	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w));
+	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w)).invert();
 
 	rs232_port_device &rs232b(RS232_PORT(config, "printer", default_rs232_devices, nullptr));
 	rs232b.rxd_handler().set(m_scc, FUNC(z80scc_device::rxb_w));
 	rs232b.dcd_handler().set(m_scc, FUNC(z80scc_device::dcdb_w));
-	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w));
+	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w)).invert();
 
 	auto &scsi(NSCSI_BUS(config, "scsi"));
 	NSCSI_CONNECTOR(config, "scsi:0", mac_scsi_devices, "harddisk");
