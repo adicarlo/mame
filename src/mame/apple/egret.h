@@ -31,10 +31,10 @@ public:
 
 	// interface routines
 	u8 get_xcvr_session() { return m_xcvr_session; }
-	void set_via_full(u8 val) { m_via_full = val; }
-	void set_sys_session(u8 val) { m_sys_session = val; }
+	void set_via_full(u8 val) { sync_host_line(HOST_VIA_FULL, val); }
+	void set_sys_session(u8 val) { sync_host_line(HOST_SYS_SESSION, val); }
 	u8 get_via_data() { return m_via_data; }
-	void set_via_data(u8 dat) { m_via_data = dat; }
+	void set_via_data(u8 dat) { sync_host_line(HOST_VIA_DATA, dat); }
 	u8 get_via_clock() { return m_via_clock; }
 	void set_adb_line(int linestate) { m_adb_in = (linestate == ASSERT_LINE) ? true : false; }
 
@@ -60,6 +60,10 @@ protected:
 	virtual const tiny_rom_entry *device_rom_region() const override ATTR_COLD;
 
 private:
+	enum : int { HOST_VIA_FULL, HOST_SYS_SESSION, HOST_VIA_DATA };
+	void sync_host_line(int line, u8 val);
+	void host_line_w(s32 param);
+
 	u8 m_xcvr_session;
 	u8 m_via_full;
 	u8 m_sys_session;
