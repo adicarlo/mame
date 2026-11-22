@@ -202,6 +202,15 @@ void adbmodem_device::portb_w(u8 data)
 
 void adbmodem_device::set_via_data(u8 dat)
 {
+	// CB2 changes when the 68k writes the VIA, and the 68k can be several microseconds
+	// ahead of the PIC in its timeslice.  Let the PIC catch up first, or the change lands
+	// before the PIC's earlier sample of the last command bit, which then reads wrong.
+	machine().scheduler().synchronize(timer_expired_delegate(FUNC(adbmodem_device::via_data_sync), this), dat);
+}
+
+void adbmodem_device::via_data_sync(s32 param)
+{
+	u8 const dat = param;
 	/*
 	    There is a race condition we sometimes lose on fast CPUs like the IIci where
 	    the final bit shifts out of the VIA and the 68k writes the VIA ACR (causing the
