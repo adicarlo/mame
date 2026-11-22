@@ -252,7 +252,7 @@ void quadra800_state::macqd800(machine_config &config)
 	NUBUS_SLOT(config, "nbd", "nubus", mac_nubus_cards, nullptr);
 	NUBUS_SLOT(config, "nbe", "nubus", mac_nubus_cards, nullptr);
 
-	ADBMODEM(config, m_adbmodem, C7M);
+	ADBMODEM(config, m_adbmodem, 3.6864_MHz_XTAL);
 	m_adbmodem->via_clock_callback().set(m_iosb, FUNC(iosb_device::cb1_w));
 	m_adbmodem->via_data_callback().set(m_iosb, FUNC(iosb_device::cb2_w));
 	m_adbmodem->linechange_callback().set(m_adbbus, FUNC(adb_bus_device::adb_host_line_w));

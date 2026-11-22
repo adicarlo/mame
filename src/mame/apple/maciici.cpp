@@ -49,6 +49,8 @@ namespace {
 
 static constexpr XTAL C15M = 31.3344_MHz_XTAL / 2;
 static constexpr XTAL C7M = 31.3344_MHz_XTAL / 4;
+// 3.672 MHz from the RBV for the ADB transceiver and the SCC's baud rates (Guide to the Macintosh Family Hardware 2nd ed. p. 116)
+static constexpr XTAL C3_7M = C15M * 15 / 64;
 
 class maciici_state : public driver_device
 {
@@ -591,7 +593,7 @@ void maciici_state::maciici(machine_config &config)
 {
 	maciixi_base(config);
 
-	ADBMODEM(config, m_adbmodem, C7M);
+	ADBMODEM(config, m_adbmodem, C3_7M);
 	m_adbmodem->via_clock_callback().set(m_via1, FUNC(via6522_device::write_cb1));
 	m_adbmodem->via_data_callback().set(m_via1, FUNC(via6522_device::write_cb2));
 	m_adbmodem->linechange_callback().set(m_adbbus, FUNC(adb_bus_device::adb_host_line_w));

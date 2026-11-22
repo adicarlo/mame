@@ -58,6 +58,8 @@ namespace {
 
 #define C15M (15.6672_MHz_XTAL)
 #define C7M  (C15M/2)
+// 3.672 MHz from the GLUE for the ADB transceiver and the SCC's baud rates (Guide to the Macintosh Family Hardware 2nd ed. p. 113)
+#define C3_7M (C15M*15/64)
 
 // video parameters for classic Macs
 constexpr int MAC_H_VIS   = 512;
@@ -1002,7 +1004,7 @@ void macii_state::macii(machine_config &config)
 	m_via2->writepb_handler().set(FUNC(macii_state::via2_out_b));
 	m_via2->irq_handler().set(FUNC(macii_state::via2_irq));
 
-	ADBMODEM(config, m_adbmodem, C7M);
+	ADBMODEM(config, m_adbmodem, C3_7M);
 	m_adbmodem->via_clock_callback().set(m_via1, FUNC(via6522_device::write_cb1));
 	m_adbmodem->via_data_callback().set(m_via1, FUNC(via6522_device::write_cb2));
 	m_adbmodem->linechange_callback().set(m_adbbus, FUNC(adb_bus_device::adb_host_line_w));

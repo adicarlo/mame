@@ -835,7 +835,7 @@ void eclipse_state::via2_out_b_q900(u8 data)
 		RTC3430042(config, m_rtc, XTAL(32'768));
 		m_rtc->cko_cb().set(m_via1, FUNC(via6522_device::write_ca2));
 
-		ADBMODEM(config, m_adbmodem, C7M);
+		ADBMODEM(config, m_adbmodem, 3.6864_MHz_XTAL);
 		m_adbmodem->via_clock_callback().set(m_via1, FUNC(via6522_device::write_cb1));
 		m_adbmodem->via_data_callback().set(m_via1, FUNC(via6522_device::write_cb2));
 		m_adbmodem->linechange_callback().set(m_adbbus, FUNC(adb_bus_device::adb_host_line_w));

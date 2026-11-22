@@ -1388,7 +1388,7 @@ void mac128_state::macse(machine_config &config)
 	m_ncr5380->irq_handler().set(DEVICE_SELF, FUNC(mac128_state::scsi_irq_w));
 	m_ncr5380->drq_handler().set(m_scsihelp, FUNC(mac_scsi_helper_device::drq_w));
 
-	ADBMODEM(config, m_adbmodem, C7M);
+	ADBMODEM(config, m_adbmodem, C3_7M);
 	m_adbmodem->via_clock_callback().set(m_via, FUNC(via6522_device::write_cb1));
 	m_adbmodem->via_data_callback().set(m_via, FUNC(via6522_device::write_cb2));
 	m_adbmodem->linechange_callback().set(m_adbbus, FUNC(adb_bus_device::adb_host_line_w));
