@@ -21,8 +21,6 @@
     04, which Dayna's Macintosh driver never sends.)
 
     TODO:
-    - INQUIRY vendor, product and revision strings have not been checked
-      against a real unit
     - SET MULTICAST's payload layout (6-byte addresses) is inferred
 */
 
@@ -448,11 +446,13 @@ void nscsi_daynaport_device::scsi_command()
 		int const lun = get_lun(m_scsi_cmdbuf[1] >> 5);
 		int const alloc = m_scsi_cmdbuf[4];
 		std::fill_n(m_scsi_cmdbuf, 37, 0);
+		// as a firmware 2.0f SCSI/Link-3 answers (bitsavers DP0802_2.0_inq.png): SCSI-1 CCS
+		// header, and an additional length of 1e that ends a byte short of the revision's
+		// last character; a '0' follows the revision
 		m_scsi_cmdbuf[0] = lun ? 0x7f : 0x03; // processor device
-		m_scsi_cmdbuf[2] = 0x02;              // SCSI-2
-		m_scsi_cmdbuf[3] = 0x02;              // response data format
-		m_scsi_cmdbuf[4] = 37 - 5;            // additional length
-		std::copy_n("Dayna   SCSI/Link       2.0f", 28, &m_scsi_cmdbuf[8]);
+		m_scsi_cmdbuf[2] = 0x01;              // SCSI-1
+		m_scsi_cmdbuf[4] = 0x1e;              // additional length
+		std::copy_n("Dayna   SCSI/Link       2.0f0", 29, &m_scsi_cmdbuf[8]);
 		scsi_data_in(SBUF_MAIN, std::min(37, alloc));
 		scsi_status_complete(SS_GOOD);
 		break;
