@@ -2104,7 +2104,10 @@ void floppy_image_format_t::build_mac_track_gcr(int track, int head, floppy_imag
 		speed_zone = 4;
 
 	uint32_t sectors = 12 - speed_zone;
-	uint32_t pregap = mac_gcr_cells_per_minute / mac_gcr_rpm[speed_zone] - 6208 * sectors;
+	// 6208 cells per sector leave 62 to 187 cells of the revolution for the pregap
+	uint32_t const cells = MAC_GCR_CELLS_PER_MINUTE / MAC_GCR_RPM[speed_zone];
+	assert(cells >= 6208 * sectors);
+	uint32_t pregap = cells - 6208 * sectors;
 
 	std::vector<uint32_t> buffer;
 
