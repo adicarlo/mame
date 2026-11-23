@@ -1238,11 +1238,11 @@ void mac128_state::mac512ke(machine_config &config)
 	// interrupts, not connected to the ports.
 	rs232_port_device &rs232a(RS232_PORT(config, "modem", default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(m_scc, FUNC(z80scc_device::rxa_w));
-	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w));
+	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w)).invert(); // HSKi reaches /CTS uninverted (Guide to the Macintosh Family Hardware 2nd ed. Table 10-1)
 
 	rs232_port_device &rs232b(RS232_PORT(config, "printer", default_rs232_devices, nullptr));
 	rs232b.rxd_handler().set(m_scc, FUNC(z80scc_device::rxb_w));
-	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w));
+	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w)).invert();
 
 	MOS6522(config, m_via, C7M/10);
 	m_via->readpa_handler().set(FUNC(mac128_state::mac_via_in_a));

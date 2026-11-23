@@ -346,11 +346,11 @@ void maclc_state::maclc_base(machine_config &config)
 	// Color Classic and Mac TV.
 	rs232_port_device &rs232a(RS232_PORT(config, "modem", default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(m_scc, FUNC(z80scc_device::rxa_w));
-	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w));
+	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w)).invert(); // HSKi reaches /CTS uninverted (Guide to the Macintosh Family Hardware 2nd ed. Table 10-1)
 
 	rs232_port_device &rs232b(RS232_PORT(config, "printer", default_rs232_devices, nullptr));
 	rs232b.rxd_handler().set(m_scc, FUNC(z80scc_device::rxb_w));
-	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w));
+	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w)).invert();
 
 	SPEAKER(config, "speaker", 2).front();
 
