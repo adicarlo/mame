@@ -116,11 +116,11 @@ as_format::tdata as_format::analyze_for_save(const floppy_image &image, int head
 	};
 
 	static constexpr int ticks_per_speed_zone[7] = {
-		60*8000000 / MAC_GCR_RPM[0],
-		60*8000000 / MAC_GCR_RPM[1],
-		60*8000000 / MAC_GCR_RPM[2],
-		60*8000000 / MAC_GCR_RPM[3],
-		60*8000000 / MAC_GCR_RPM[4],
+		60 * 8'000'000 / MAC_GCR_RPM[0],
+		60 * 8'000'000 / MAC_GCR_RPM[1],
+		60 * 8'000'000 / MAC_GCR_RPM[2],
+		60 * 8'000'000 / MAC_GCR_RPM[3],
+		60 * 8'000'000 / MAC_GCR_RPM[4],
 
 		1333333,
 		1600000
