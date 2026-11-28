@@ -64,9 +64,13 @@ DEFINE_DEVICE_TYPE(F8, f8_cpu_device, "f8", "Fairchild F8")
 
 
 f8_cpu_device::f8_cpu_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock) :
-	cpu_device(mconfig, F8, tag, owner, clock),
-	m_program_config("program", ENDIANNESS_BIG, 8, 16, 0),
+	f8_cpu_device(mconfig, F8, tag, owner, clock)
+{ }
+
+f8_cpu_device::f8_cpu_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock) :
+	cpu_device(mconfig, type, tag, owner, clock),
 	m_regs_config("register", ENDIANNESS_BIG, 8, 6, 0, address_map_constructor(FUNC(f8_cpu_device::regs_map), this)),
+	m_program_config("program", ENDIANNESS_BIG, 8, 16, 0),
 	m_io_config("io", ENDIANNESS_BIG, 8, 8, 0),
 	m_romc08_callback(*this, 0),
 	m_int_cycle(*this, 0)

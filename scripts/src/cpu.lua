@@ -655,6 +655,8 @@ end
 
 if CPUS["F8"] then
 	files {
+		MAME_DIR .. "src/devices/cpu/f8/f3870.cpp",
+		MAME_DIR .. "src/devices/cpu/f8/f3870.h",
 		MAME_DIR .. "src/devices/cpu/f8/f8.cpp",
 		MAME_DIR .. "src/devices/cpu/f8/f8.h",
 	}
