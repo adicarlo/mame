@@ -56,6 +56,7 @@ private:
 	void iocs6_w(u8 data);
 	void iocs7_w(u8 data);
 	void ksi_w(int state);
+	void dsr_w(int state);
 
 	void mem_map(address_map &map) ATTR_COLD;
 	void io_map(address_map &map) ATTR_COLD;
@@ -86,6 +87,7 @@ private:
 	u8 m_frame = 0;
 	bool m_vsyn = false;
 	bool m_ksi = false; // PIO port B bit 7: keyboard P47 pin level
+	bool m_dsr = false; // PIO port B bit 6: modem DSR
 };
 
 
@@ -200,6 +202,7 @@ void adm36_state::machine_start()
 	save_item(NAME(m_frame));
 	save_item(NAME(m_vsyn));
 	save_item(NAME(m_ksi));
+	save_item(NAME(m_dsr));
 }
 
 void adm36_state::machine_reset()
@@ -223,7 +226,7 @@ void adm36_state::pio_pa_w(u8 data)
 
 u8 adm36_state::pio_pb_r()
 {
-	return (m_earom->data_r() ? 0 : 1) | (m_vsyn ? 0x20 : 0) | (m_ksi ? 0x80 : 0);
+	return (m_earom->data_r() ? 0 : 1) | (m_vsyn ? 0x20 : 0) | (m_dsr ? 0x40 : 0) | (m_ksi ? 0x80 : 0);
 }
 
 void adm36_state::pio_pb_w(u8 data)
@@ -319,6 +322,13 @@ void adm36_state::ksi_w(int state)
 	m_pio->pb7_w(m_ksi ? 1 : 0);
 }
 
+void adm36_state::dsr_w(int state)
+{
+	// Modem DSR reaches port B bit 6 (the firmware never reads it)
+	m_dsr = bool(state);
+	m_pio->pb6_w(state);
+}
+
 void adm36_state::mem_map(address_map &map)
 {
 	map(0x0000, 0x2fff).rom().region("maincpu", 0);
@@ -404,12 +414,12 @@ void adm36_state::adm36(machine_config &config)
 	modem.rxd_handler().set("sio", FUNC(z80sio_device::rxa_w));
 	modem.cts_handler().set("sio", FUNC(z80sio_device::ctsa_w));
 	modem.dcd_handler().set("sio", FUNC(z80sio_device::dcda_w));
-	modem.dsr_handler().set("pio", FUNC(z80pio_device::pb6_w));
+	modem.dsr_handler().set(FUNC(adm36_state::dsr_w));
 
 	rs232_port_device &printer(RS232_PORT(config, "printer", default_rs232_devices, nullptr));
 	printer.rxd_handler().set("sio", FUNC(z80sio_device::rxb_w));
-	printer.cts_handler().set("sio", FUNC(z80sio_device::ctsa_w));
-	printer.dcd_handler().set("sio", FUNC(z80sio_device::dcda_w));
+	printer.cts_handler().set("sio", FUNC(z80sio_device::ctsb_w));
+	printer.dcd_handler().set("sio", FUNC(z80sio_device::dcdb_w));
 }
 
 
