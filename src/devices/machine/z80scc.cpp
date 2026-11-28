@@ -1892,6 +1892,15 @@ void z80scc_channel::do_sccreg_wr0(uint8_t data)
 			{
 				m_uart->m_int_state[rx] &= ~Z80_DAISY_INT;
 				m_uart->m_chanA->m_rr3 &= ~rx_ip;
+				// The error bits travel with the character at the top of the
+				// FIFO, and Error Reset resets them too: framing "is reset by
+				// issuing an Error Reset command" (Z8530 Technical Manual, RR1
+				// bit 6).  Where the FIFO isn't held, the character stays to be
+				// read as an ordinary one; leaving its bits set would raise the
+				// special condition again at once, and a driver that answers it
+				// with Error Reset alone would never get to the data.
+				if ((m_rx_fifo_wp != m_rx_fifo_rp) && !rx_holds_special_condition())
+					m_rx_error_fifo[m_rx_fifo_rp] &= ~(RR1_CRC_FRAMING_ERROR | RR1_RX_OVERRUN_ERROR | RR1_PARITY_ERROR);
 			}
 		}
 		if ((m_rx_fifo_wp != m_rx_fifo_rp) && rx_holds_special_condition()
