@@ -332,7 +332,12 @@ void adm36_state::dsr_w(int state)
 void adm36_state::mem_map(address_map &map)
 {
 	map(0x0000, 0x2fff).rom().region("maincpu", 0);
-	map(0x6000, 0x67ff).ram(); // MK4802J-3 (U76)
+	// U76 (MK4802J-3, 2K) is chosen by a 4K block select: U58/U78 decode A12-A15 into MCS0-MCS5
+	// (DP 132772 sheet 2) and sheet 6A feeds MCS5 to U76 alone; A11 goes only to a socket jumper
+	// (E4-E9) that 2K parts use, and the 4802 has no A11 pin.  So the RAM repeats at 0x6800.
+	// V1.60 puts its stack at 0x7000 (RAM at 0x6800-0x6FFF); this mirror is what lets it run.
+	// The mirror's use by the V1.60 board is inferred (jumper position not legible in the drawing).
+	map(0x6000, 0x67ff).mirror(0x0800).ram(); // MK4802J-3 (U76)
 	map(0xe000, 0xefff).ram().share("vram0"); // 4x MK4118AN-1 (U66-U69)
 	map(0xf000, 0xffff).ram().share("vram1"); // 4x MK4118AN-1 (U81-U84)
 }
@@ -425,9 +430,17 @@ void adm36_state::adm36(machine_config &config)
 
 ROM_START(adm36)
 	ROM_REGION(0x3000, "maincpu", 0)
-	ROM_LOAD("u71_136261-012.bin", 0x0000, 0x2000, CRC(f08315c7) SHA1(3943a5fc587e690df81aa9694e6e452673ec5513))
-	ROM_LOAD("u72_131671-015.bin", 0x2000, 0x1000, CRC(c397f4e2) SHA1(21513472fe4237bda8448a2ad85496757d4ece12))
-	// U73-U75 are empty sockets
+	ROM_DEFAULT_BIOS("v170")
+	ROM_SYSTEM_BIOS(0, "v170", "V1.70")
+	ROMX_LOAD("u71_136261-012.bin", 0x0000, 0x2000, CRC(f08315c7) SHA1(3943a5fc587e690df81aa9694e6e452673ec5513), ROM_BIOS(0))
+	ROMX_LOAD("u72_131671-015.bin", 0x2000, 0x1000, CRC(c397f4e2) SHA1(21513472fe4237bda8448a2ad85496757d4ece12), ROM_BIOS(0))
+	// V1.70: U73-U75 are empty sockets
+	ROM_SYSTEM_BIOS(1, "v160", "V1.60")
+	ROMX_LOAD("u71_v1.60.bin", 0x0000, 0x0800, CRC(367082a7) SHA1(6d1df8115ec88bb349914b951ccfa9d5063529dd), ROM_BIOS(1))
+	ROMX_LOAD("u72_v1.60.bin", 0x0800, 0x0800, CRC(d52396b1) SHA1(c30a811f7fa93fb4b001e5525228ac6709740746), ROM_BIOS(1))
+	ROMX_LOAD("u73_v1.60.bin", 0x1000, 0x0800, CRC(4e8e3fe4) SHA1(1099ce00e16cad92fc9bf6601f1d43f4a446b970), ROM_BIOS(1))
+	ROMX_LOAD("u74_v1.60.bin", 0x1800, 0x0800, CRC(78fd7bf3) SHA1(7a01ce8eab01187b067c440fee8e1433113c93a8), ROM_BIOS(1))
+	ROMX_LOAD("u75_v1.60.bin", 0x2000, 0x0800, CRC(1b0098ee) SHA1(84cf87e5f0d70be62c98fc81d93fbb72ec9f0a5b), ROM_BIOS(1))
 
 	ROM_REGION(0x1000, "chargen", 0)
 	ROM_LOAD("u56.bin", 0x0000, 0x1000, CRC(70e46897) SHA1(85b4360912fc05243b3b2df29bde5a3def94086b))
