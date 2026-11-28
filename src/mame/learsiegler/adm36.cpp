@@ -71,7 +71,7 @@ private:
 	required_shared_ptr_array<u8, 2> m_vram;
 
 	u8 m_pa = 0;
-	u8 m_u28 = 0;
+	u8 m_u28 = 0; // 74LS273 U28 (IOCS5): bit 0 PGSEL, bit 1 FLREV, bit 3 C2, bit 4 C1, bit 6 unused HSYN-side output
 
 	// Row sequencer, schematic sheet 2
 	u8 m_u62 = 0; // 74LS273 first stage, loaded by IOCS7: DHT, /DWD, count inhibit, row slot
@@ -84,7 +84,6 @@ private:
 	// bits 5-8 raster line within the character row, bit 9 double-wide, bit 10 double-high,
 	// bit 11 valid
 	u16 m_line[512] = { };
-	u8 m_frame = 0;
 	bool m_vsyn = false;
 	bool m_ksi = false; // PIO port B bit 7: keyboard P47 pin level
 	bool m_dsr = false; // PIO port B bit 6: modem DSR
@@ -93,15 +92,21 @@ private:
 
 u32 adm36_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
-	// Grey levels (luminance only: dim < normal < bold)
-	static constexpr rgb_t DIM(0x70, 0x70, 0x70);
-	static constexpr rgb_t NORMAL(0xb0, 0xb0, 0xb0);
+	// Video output stage, schematic sheet 5: two open-collector gates of U21 (pins 8 and 11) pull
+	// the base of PNP Q5 down through different resistors, so "reduced", "normal" and "bold"
+	// are three current levels: gate A alone (R18 1K + CR11), gate B alone (R17 680 + CR12),
+	// and both together.  The Q5 stage is fed from the BRI filter (PIO A1 pulse width, two
+	// 56K/2.2uF poles into a x2.5 amplifier), so the absolute levels follow the SET-UP A
+	// brightness setting.  The ratios below come from a model of that stage at the firmware's
+	// default brightness (BRI high 57% of the time, emitter node about 5.3 V): the collector
+	// level for A : B : A+B is roughly 0.53 : 0.70 : 1.  The model assumes ideal 0.65 V
+	// junctions and beta 100 and ignores the monitor's own transfer curve, so the ratios are
+	// approximate.
+	static constexpr rgb_t DIM(0x88, 0x88, 0x88);
+	static constexpr rgb_t NORMAL(0xb2, 0xb2, 0xb2);
 	static constexpr rgb_t BOLD(0xff, 0xff, 0xff);
 
-	// Whole-screen reverse (ESC [ ? 5 h): the firmware sets bit 1 of latch U28 (inferred
-	// from observing the port writes; the schematic's FLREV output is another bit)
-	const bool screen_reverse = BIT(m_u28, 1);
-	bitmap.fill(screen_reverse ? NORMAL : rgb_t::black(), cliprect);
+	bitmap.fill(rgb_t::black(), cliprect);
 	if (m_vtac->screen_reset())
 		return 0;
 
@@ -110,9 +115,14 @@ u32 adm36_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, cons
 
 	rectangle cursor;
 	const bool have_cursor = m_vtac->cursor_bounds(cursor);
-	const bool blink_phase = BIT(m_frame, 4); // field and cursor blink rate: inferred, about 1.9 Hz at 60 Hz
-	const bool cursor_on = have_cursor && (!BIT(m_pa, 2) || blink_phase); // PIO A2: cursor blink (polarity inferred)
-	const bool cursor_block = !BIT(m_pa, 5); // PIO A5: block/underline cursor (polarity inferred)
+	// PIO A bit 2 (CRBK) gates the cursor through U54 and bit 3 (FDBK) is the field blink
+	// phase seen by U55.  Both are square waves that the firmware generates itself from its
+	// 1 kHz tick (see pio_pa_w), not from the video timing.  CRBK high shows the cursor
+	// (inferred from the schematic gate structure, and it is high for 75% of the cycle).
+	const bool cursor_on = have_cursor && BIT(m_pa, 2);
+	const bool cursor_block = !BIT(m_pa, 5); // PIO A5 (CURMD): set for the underline cursor (from SET-UP B)
+	const bool fdbk = BIT(m_pa, 3);
+	const bool flrev = BIT(m_u28, 1); // U28 Q5 (FLREV): SET-UP B background light, ESC [ ? 5 h
 	const int cursor_col = cursor.min_x / 9;
 
 	// Every scan line is drawn from the row state that hsyn_w latched for it, the way the
@@ -141,13 +151,25 @@ u32 adm36_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, cons
 
 			// Attribute bits 0-3 are active low: the firmware writes 0x0f for plain text
 			// and clears bit 0 for underline, bit 1 for reverse, bit 2 for blink and
-			// bit 3 for bold (found by sending SGR sequences).  Bit 5 is dim.
+			// bit 3 for bold; bit 5 set is reduced intensity (all found by sending SGR
+			// sequences).  U70 latches them as VD8-VD13 and sheet 5 combines them:
+			//   X = VD13 | (!FDBK & !VD10)   reduced, or blink in its off phase
+			//   Y = FLREV ^ VD9              0 when the cell is displayed reversed
+			//   inverted when X = Y = 0 (U53 OR into U23/U22 2Q)
+			//   gate A on when VD11 ^ X ^ Y, gate B on when !(VD11 & (X ^ Y))   (U23, U20, U12, U9)
+			// So a reduced cell is never inverted, bold plus reduced is normal intensity,
+			// a reversed cell is lit one step lower than the same cell unreversed (plain text
+			// reversed is lit at reduced intensity, bold text reversed at normal), and a
+			// blinking cell alternates between normal and reduced.  Inferred: the idle level of
+			// the cursor term U21 pin 6 (taken as high).
 			const bool underline = !BIT(a, 0);
-			const bool reverse = !BIT(a, 1);
-			const bool blink = !BIT(a, 2) && blink_phase;
-			const bool bold = !BIT(a, 3);
-			const bool dim = BIT(a, 5);
-			const rgb_t fg = dim ? DIM : bold ? BOLD : NORMAL;
+			const bool x_term = BIT(a, 5) || (!fdbk && BIT(a, 2) == 0);
+			const bool y_term = flrev != bool(BIT(a, 1));
+			const bool w_term = x_term != y_term;
+			const bool gate_a = bool(BIT(a, 3)) != w_term;
+			const bool gate_b = !(BIT(a, 3) && !w_term);
+			const rgb_t fg = (gate_a && gate_b) ? BOLD : gate_b ? NORMAL : DIM;
+			const bool reverse = !(x_term || y_term);
 
 			// Character generator address.  R0 is inverted, and in the descender scans
 			// (8-9) the two high character bits move down into A1/A2.
@@ -158,27 +180,22 @@ u32 adm36_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, cons
 				ca = 0x800 | ((c & 0x3f) << 3) | (BIT(~c, 7) << 2) | (BIT(~c, 6) << 1) | BIT(~r, 0);
 			const u8 d = m_chargen[ca];
 
-			// Nine dots: D7..D1, with the outer two stretched when D0 is set
-			// (line-drawing continuation; inferred)
+			// Nine dots from U47 (74LS166): the first is H = D7 & D0 (U54), then D7..D1,
+			// and the ninth is the shifted-in SER = D1 & D0 latched by U10.  D0 only
+			// extends the outer dots, which joins line-drawing characters across cells.
 			u16 dots = (d & 0xfe) | (BIT(d, 7) && BIT(d, 0) ? 0x100 : 0) | (BIT(d, 1) && BIT(d, 0) ? 1 : 0);
-			if (blink)
-				dots = 0;
 			if (underline && r == 9)
-				dots = 0x1ff;
+				dots = 0x1ff; // inferred; the underline path is on sheet 4
 
-			const bool at_cursor = in_cursor_row && col == cursor_col;
-			if (at_cursor && !cursor_block && r >= 8)
-				dots = 0x1ff;
+			// The cursor inverts the dot stream (U21 pin 6 into U23).  The block covers the
+			// cell; the underline mode is limited to scans 8-9 (R3 into U12).
+			const bool at_cursor = in_cursor_row && col == cursor_col && (cursor_block || r >= 8);
 
 			const int width = double_wide ? 18 : 9;
 			for (int x = 0; x < width; x++)
 			{
-				bool on = BIT(dots, 8 - (double_wide ? x / 2 : x));
-				if (reverse)
-					on = !on;
-				if (at_cursor && cursor_block)
-					on = !on;
-				p[col * 9 + x] = (on != screen_reverse) ? fg : rgb_t::black();
+				const bool on = BIT(dots, 8 - (double_wide ? x / 2 : x)) != (reverse != at_cursor);
+				p[col * 9 + x] = on ? fg : rgb_t::black();
 			}
 		}
 	}
@@ -199,7 +216,6 @@ void adm36_state::machine_start()
 	save_item(NAME(m_rclken));
 	save_item(NAME(m_rc_low));
 	save_item(NAME(m_line));
-	save_item(NAME(m_frame));
 	save_item(NAME(m_vsyn));
 	save_item(NAME(m_ksi));
 	save_item(NAME(m_dsr));
@@ -211,6 +227,11 @@ void adm36_state::machine_reset()
 
 void adm36_state::pio_pa_w(u8 data)
 {
+	// Port A (schematic sheet 3): bit 0 EADI, 1 BRI (brightness, pulse width), 2 CRBK (cursor
+	// blink), 3 FDBK (field blink), 4 BEL, 5 CURMD (underline cursor), 6 COLMD, 7 KSO.  The
+	// firmware (V1.70, handler at 0x2581) drives BRI, CRBK and FDBK from its 1 kHz tick: CRBK
+	// is high for 36 and low for 12 counts of 20 ticks (0.72 s / 0.24 s), FDBK toggles every
+	// 36 counts (0.72 s each phase).
 	// COLMD: the firmware sets this bit when it programs 132 columns (172 character times per
 	// line, 9 dots each), which only gives a ~15.7 kHz line rate at the 24.3 MHz oscillator;
 	// 80 columns use the 14.728 MHz one.  The VTAC runs at the dot clock divided by 9.
@@ -240,8 +261,6 @@ void adm36_state::pio_pb_w(u8 data)
 void adm36_state::vsyn_w(int state)
 {
 	m_vsyn = bool(state);
-	if (state)
-		m_frame++;
 	m_pio->pb5_w(state); // port B interrupts are generated from the pin level changes
 }
 
@@ -310,8 +329,9 @@ void adm36_state::iocs7_w(u8 data)
 
 void adm36_state::u28_w(u8 data)
 {
-	// 74LS273 U28 (clocked by IOCS5).  Outputs include PGSEL, FLREV, C1 and C2 (bit order not
-	// traced).  The firmware sets bit 1 for reverse screen.
+	// 74LS273 U28 (clocked by IOCS5), data bits traced on sheet 2: bit 0 PGSEL (to sheet 4),
+	// bit 1 FLREV (to sheet 5, whole-screen reverse), bit 3 C2 and bit 4 C1 (to sheet 3A, the
+	// modem connector), bit 6 through U25/U51 to J5 pin 5 (HSYN); bits 2, 5 and 7 go nowhere.
 	m_u28 = data;
 }
 
