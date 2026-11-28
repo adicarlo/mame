@@ -4,11 +4,12 @@
 
     Skeleton driver for ADM 36 Video Display Terminal.
 
-    The detachable keyboard has not been dumped. It is controlled serially through the PIO.
+    The detachable keyboard (adm36_kbd.cpp) is controlled serially through the PIO.
 
 ************************************************************************************************************/
 
 #include "emu.h"
+#include "adm36_kbd.h"
 #include "bus/rs232/rs232.h"
 #include "cpu/z80/z80.h"
 #include "machine/er1400.h"
@@ -28,6 +29,8 @@ public:
 		: driver_device(mconfig, type, tag)
 		, m_maincpu(*this, "maincpu")
 		, m_earom(*this, "earom")
+		, m_pio(*this, "pio")
+		, m_kbd(*this, "kbd")
 		, m_vtac(*this, "vtac")
 		, m_chargen(*this, "chargen")
 		, m_vram(*this, "vram%u", 0U)
@@ -47,17 +50,21 @@ private:
 	u8 pio_pb_r();
 	void pio_pb_w(u8 data);
 	void vsyn_w(int state);
+	void ksi_w(int state);
 
 	void mem_map(address_map &map) ATTR_COLD;
 	void io_map(address_map &map) ATTR_COLD;
 
 	required_device<z80_device> m_maincpu;
 	required_device<er1400_device> m_earom;
+	required_device<z80pio_device> m_pio;
+	required_device<adm36_keyboard_device> m_kbd;
 	required_device<crt5037_device> m_vtac;
 	required_region_ptr<u8> m_chargen;
 	required_shared_ptr_array<u8, 2> m_vram;
 
 	bool m_vsyn = false;
+	bool m_ksi = false; // PIO port B bit 7: keyboard P47 pin level
 };
 
 
@@ -69,8 +76,10 @@ u32 adm36_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, cons
 void adm36_state::machine_start()
 {
 	m_vsyn = false;
+	m_ksi = true; // P47 idles high
 
 	save_item(NAME(m_vsyn));
+	save_item(NAME(m_ksi));
 }
 
 void adm36_state::machine_reset()
@@ -80,11 +89,14 @@ void adm36_state::machine_reset()
 void adm36_state::pio_pa_w(u8 data)
 {
 	m_earom->data_w(BIT(data, 0));
+
+	// KSO: U32 (74LS14) inverts port A bit 7 onto the keyboard cable
+	m_kbd->data_in_w(BIT(data, 7) ? 0 : 1);
 }
 
 u8 adm36_state::pio_pb_r()
 {
-	return (m_earom->data_r() ? 0 : 1) | (m_vsyn ? 0x20 : 0);
+	return (m_earom->data_r() ? 0 : 1) | (m_vsyn ? 0x20 : 0) | (m_ksi ? 0x80 : 0);
 }
 
 void adm36_state::pio_pb_w(u8 data)
@@ -98,6 +110,14 @@ void adm36_state::pio_pb_w(u8 data)
 void adm36_state::vsyn_w(int state)
 {
 	m_vsyn = bool(state);
+	m_pio->pb5_w(state); // port B interrupts are generated from the pin level changes
+}
+
+void adm36_state::ksi_w(int state)
+{
+	// U17 (74LS14) inverts the KSI cable wire into port B bit 7
+	m_ksi = !state;
+	m_pio->pb7_w(m_ksi ? 1 : 0);
 }
 
 void adm36_state::mem_map(address_map &map)
@@ -137,15 +157,16 @@ void adm36_state::adm36(machine_config &config)
 	m_maincpu->set_addrmap(AS_IO, &adm36_state::io_map);
 	m_maincpu->set_daisy_config(daisy_chain);
 
-	z80pio_device &pio(Z80PIO(config, "pio", 14.728_MHz_XTAL / 6));
-	pio.out_int_callback().set_inputline(m_maincpu, INPUT_LINE_IRQ0);
-	pio.out_pa_callback().set(FUNC(adm36_state::pio_pa_w));
-	pio.in_pb_callback().set(FUNC(adm36_state::pio_pb_r));
-	pio.out_pb_callback().set(FUNC(adm36_state::pio_pb_w));
+	Z80PIO(config, m_pio, 14.728_MHz_XTAL / 6);
+	m_pio->out_int_callback().set_inputline(m_maincpu, INPUT_LINE_IRQ0);
+	m_pio->out_pa_callback().set(FUNC(adm36_state::pio_pa_w));
+	m_pio->in_pb_callback().set(FUNC(adm36_state::pio_pb_r));
+	m_pio->out_pb_callback().set(FUNC(adm36_state::pio_pb_w));
 
 	ER1400(config, m_earom);
 
-	//F3870(config, "keybcpu", 3.579545_MHz_XTAL);
+	ADM36_KEYBOARD(config, m_kbd);
+	m_kbd->data_out_callback().set(FUNC(adm36_state::ksi_w));
 
 	z80ctc_device &ctc(Z80CTC(config, "ctc", 14.728_MHz_XTAL / 6));
 	ctc.intr_callback().set_inputline(m_maincpu, INPUT_LINE_IRQ0);
@@ -202,4 +223,4 @@ ROM_END
 } // anonymous namespace
 
 
-COMP(1981, adm36, 0, 0, adm36, adm36, adm36_state, empty_init, "Lear Siegler", "ADM 36 Video Display Terminal", MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
+COMP(1981, adm36, 0, 0, adm36, adm36, adm36_state, empty_init, "Lear Siegler", "ADM 36 Video Display Terminal", MACHINE_NOT_WORKING)
