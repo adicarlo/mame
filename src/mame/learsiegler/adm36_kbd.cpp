@@ -21,14 +21,25 @@
     matrix.
 
     P40-P44 and P46 drive six LEDs with their anodes on +5V (390 ohms), so
-    a low pin lights one.  The order of the four user LEDs (P42, P43, P44,
-    P46 = L1-L4) is INFERRED from the printed legends on the user manual's
-    keyboard figure.
+    a low pin lights one.  The firmware (and the main firmware's DECLL,
+    KAM and LINE/LOCAL handling, checked by running them) uses
+    P40-P43 = L1-L4, P44 = KBD LOCKED, P46 = ON LINE.  That matches the
+    reference designators CR4-CR7 (P40-P43), CR3 (P44) and CR2 (P46)
+    reading CR2...CR7 left to right = the legend order on the user manual's
+    keyboard figure (ON LINE, KBD LOCKED, L1-L4); the physical LED order
+    is INFERRED from that.  Maintenance Manual 4.7.2 says P40 is ON-LINE
+    and P41 KBD LOCKED; the firmware does not do that.  The host word is
+    bit 0-3 = L1-L4, bit 4 = ON LINE, bit 6 = KBD LOCKED (bit 5 set marks
+    a beep/layout word instead).
 
-    P45 drives the buzzer DS1 through a 7406 inverter, so a high pin sounds
-    it.  The firmware only ever holds the pin for a time and never toggles
-    it, so DS1 must be a self-oscillating transducer; its frequency is not
-    documented and 2 kHz is a guess.
+    P45 drives the buzzer DS1 through two paralleled 7406 gates, so a high
+    pin sounds it.  DS1 is the "BUZZER AUDIO 3KHZ" (part 819079, KBD PCB
+    parts list, Maintenance Manual p. 7-5), a self-oscillating transducer
+    with a 150 ohm series resistor and a flyback diode (CR1), so it is
+    driven by a DC level.  The firmware never toggles P45: it holds the
+    pin for a number of 2.235 ms timer ticks (200 x 20 phi cycles) --
+    1 tick (key click), 25 ticks (56 ms, short beep), 255 ticks (570 ms,
+    long tone) -- and the 3 kHz is the part's own.
 
     Serial link: P47 goes through a 7406 inverter to the DATA OUT wire; the
     DATA IN wire goes through a 7406 inverter to EXT INT.  Each wire also has
@@ -37,12 +48,14 @@
     7 equals the P47 pin.
 
     The keyboard layout is chosen by the host (SET-UP "Keyboard Type"); the
-    firmware holds three tables (US, Spanish/UK-like, French AZERTY) and the
-    key names below are the US keycaps.  Positions that are blank in the
+    firmware holds three tables, each unshifted and shifted: US, German
+    QWERTZ (Y and Z swapped) and French AZERTY.  The key names below are the
+    US keycaps (checked against the user manual's layout figure).  Positions that are blank in the
     schematic have table entries but no switch, and are not exposed.
-    INFERRED: the SET-UP (D0) / NO SCROLL (D1) assignment (from the key
-    numbers and the firmware's no-repeat list), and key 11 (code E0), which
-    is fitted but has no keycap in the manual's layout figure.
+    SET-UP (key 1, code D0) and NO SCROLL (key 71, code D1) follow from the
+    key numbers and the figure.  Key 11 (code E0) is fitted in the matrix
+    but has no keycap in the figure; the main firmware turns E0 into
+    ESC O ` (ESC ` in VT52 mode), a sequence the manuals do not list.
 
 ***************************************************************************/
 
@@ -126,12 +139,12 @@ void adm36_keyboard_device::p1_w(u8 data)
 void adm36_keyboard_device::p4_w(u8 data)
 {
 	// LEDs light when their pins are low
-	m_led_online = BIT(data, 0) ? 0 : 1;
-	m_led_kbdlocked = BIT(data, 1) ? 0 : 1;
-	m_led_l[0] = BIT(data, 2) ? 0 : 1;
-	m_led_l[1] = BIT(data, 3) ? 0 : 1;
-	m_led_l[2] = BIT(data, 4) ? 0 : 1;
-	m_led_l[3] = BIT(data, 6) ? 0 : 1;
+	m_led_l[0] = BIT(data, 0) ? 0 : 1; // P40, CR4
+	m_led_l[1] = BIT(data, 1) ? 0 : 1; // P41, CR5
+	m_led_l[2] = BIT(data, 2) ? 0 : 1; // P42, CR6
+	m_led_l[3] = BIT(data, 3) ? 0 : 1; // P43, CR7
+	m_led_kbdlocked = BIT(data, 4) ? 0 : 1; // P44, CR3
+	m_led_online = BIT(data, 6) ? 0 : 1; // P46, CR2
 
 	// the buzzer is on while the 7406 is pulling it low, i.e. P45 high
 	m_beep->set_state(BIT(data, 5));
@@ -156,7 +169,7 @@ void adm36_keyboard_device::device_add_mconfig(machine_config &config)
 	m_mcu->write_p4().set(FUNC(adm36_keyboard_device::p4_w));
 
 	SPEAKER(config, "mono").front_center();
-	BEEP(config, m_beep, 2000).add_route(ALL_OUTPUTS, "mono", 0.50); // frequency unknown
+	BEEP(config, m_beep, 3000).add_route(ALL_OUTPUTS, "mono", 0.50); // DS1, part 819079 "BUZZER AUDIO 3KHZ"
 }
 
 
