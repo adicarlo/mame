@@ -32,6 +32,7 @@ public:
 		, m_pio(*this, "pio")
 		, m_kbd(*this, "kbd")
 		, m_vtac(*this, "vtac")
+		, m_screen(*this, "screen")
 		, m_chargen(*this, "chargen")
 		, m_vram(*this, "vram%u", 0U)
 	{
@@ -50,6 +51,10 @@ private:
 	u8 pio_pb_r();
 	void pio_pb_w(u8 data);
 	void vsyn_w(int state);
+	void hsyn_w(int state);
+	void u28_w(u8 data);
+	void iocs6_w(u8 data);
+	void iocs7_w(u8 data);
 	void ksi_w(int state);
 
 	void mem_map(address_map &map) ATTR_COLD;
@@ -60,9 +65,25 @@ private:
 	required_device<z80pio_device> m_pio;
 	required_device<adm36_keyboard_device> m_kbd;
 	required_device<crt5037_device> m_vtac;
+	required_device<screen_device> m_screen;
 	required_region_ptr<u8> m_chargen;
 	required_shared_ptr_array<u8, 2> m_vram;
 
+	u8 m_pa = 0;
+	u8 m_u28 = 0;
+
+	// Row sequencer, schematic sheet 2
+	u8 m_u62 = 0; // 74LS273 first stage, loaded by IOCS7: DHT, /DWD, count inhibit, row slot
+	u8 m_u61 = 0; // 74LS273 second stage, copies U62 once per HSYN
+	u8 m_u48 = 0; // 74LS191 raster line counter (counts up)
+	u8 m_u63 = 0; // 74LS191 row length counter (counts down)
+	bool m_rclken = true; // U40 74LS113: raster counter enable
+	bool m_rc_low = false; // U63 ripple clock output asserted: NMI at the next HSYN
+	// Per-scan-line row state as latched at the start of each line: bits 0-4 row slot,
+	// bits 5-8 raster line within the character row, bit 9 double-wide, bit 10 double-high,
+	// bit 11 valid
+	u16 m_line[512] = { };
+	u8 m_frame = 0;
 	bool m_vsyn = false;
 	bool m_ksi = false; // PIO port B bit 7: keyboard P47 pin level
 };
@@ -70,6 +91,95 @@ private:
 
 u32 adm36_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
+	// Grey levels (luminance only: dim < normal < bold)
+	static constexpr rgb_t DIM(0x70, 0x70, 0x70);
+	static constexpr rgb_t NORMAL(0xb0, 0xb0, 0xb0);
+	static constexpr rgb_t BOLD(0xff, 0xff, 0xff);
+
+	// Whole-screen reverse (ESC [ ? 5 h): the firmware sets bit 1 of latch U28 (inferred
+	// from observing the port writes; the schematic's FLREV output is another bit)
+	const bool screen_reverse = BIT(m_u28, 1);
+	bitmap.fill(screen_reverse ? NORMAL : rgb_t::black(), cliprect);
+	if (m_vtac->screen_reset())
+		return 0;
+
+	const rectangle &visarea = screen.visible_area();
+	const int cols = visarea.width() / 9;
+
+	rectangle cursor;
+	const bool have_cursor = m_vtac->cursor_bounds(cursor);
+	const bool blink_phase = BIT(m_frame, 4); // field and cursor blink rate: inferred, about 1.9 Hz at 60 Hz
+	const bool cursor_on = have_cursor && (!BIT(m_pa, 2) || blink_phase); // PIO A2: cursor blink (polarity inferred)
+	const bool cursor_block = !BIT(m_pa, 5); // PIO A5: block/underline cursor (polarity inferred)
+	const int cursor_col = cursor.min_x / 9;
+
+	// Every scan line is drawn from the row state that hsyn_w latched for it, the way the
+	// hardware does: the row slot and the width/height flags from U61/U62, the raster line
+	// from U44.  Nothing here reads the firmware's own row list.
+	for (int y = cliprect.min_y; y <= cliprect.max_y; y++)
+	{
+		const u16 ls = m_line[y];
+		if (!BIT(ls, 11))
+			continue;
+
+		// Address translator U49/U50: the slot's two low bits select one of the four 1K
+		// RAM chips, the rest count 144-byte row groups within the chip.  The same
+		// translation is used for the character (E000) and attribute (F000) RAMs.
+		const int slot = ls & 0x1f;
+		const offs_t base = (((slot & 3) << 10) + (slot >> 2) * 144) & 0xfff;
+		const int r = (ls >> 5) & 15; // raster line within the character row
+		const bool double_wide = BIT(ls, 9);
+		const bool in_cursor_row = cursor_on && y >= cursor.min_y && y <= cursor.max_y;
+		u32 *p = &bitmap.pix(y);
+
+		for (int col = 0; col < cols; col += (double_wide ? 2 : 1))
+		{
+			const u8 c = m_vram[0][(base + col) & 0xfff];
+			const u8 a = m_vram[1][(base + col) & 0xfff];
+
+			// Attribute bits 0-3 are active low: the firmware writes 0x0f for plain text
+			// and clears bit 0 for underline, bit 1 for reverse, bit 2 for blink and
+			// bit 3 for bold (found by sending SGR sequences).  Bit 5 is dim.
+			const bool underline = !BIT(a, 0);
+			const bool reverse = !BIT(a, 1);
+			const bool blink = !BIT(a, 2) && blink_phase;
+			const bool bold = !BIT(a, 3);
+			const bool dim = BIT(a, 5);
+			const rgb_t fg = dim ? DIM : bold ? BOLD : NORMAL;
+
+			// Character generator address.  R0 is inverted, and in the descender scans
+			// (8-9) the two high character bits move down into A1/A2.
+			offs_t ca;
+			if (r < 8)
+				ca = 0x800 | (BIT(~c, 7) << 10) | (BIT(~c, 6) << 9) | ((c & 0x3f) << 3) | (r ^ 1);
+			else
+				ca = 0x800 | ((c & 0x3f) << 3) | (BIT(~c, 7) << 2) | (BIT(~c, 6) << 1) | BIT(~r, 0);
+			const u8 d = m_chargen[ca];
+
+			// Nine dots: D7..D1, with the outer two stretched when D0 is set
+			// (line-drawing continuation; inferred)
+			u16 dots = (d & 0xfe) | (BIT(d, 7) && BIT(d, 0) ? 0x100 : 0) | (BIT(d, 1) && BIT(d, 0) ? 1 : 0);
+			if (blink)
+				dots = 0;
+			if (underline && r == 9)
+				dots = 0x1ff;
+
+			const bool at_cursor = in_cursor_row && col == cursor_col;
+			if (at_cursor && !cursor_block && r >= 8)
+				dots = 0x1ff;
+
+			const int width = double_wide ? 18 : 9;
+			for (int x = 0; x < width; x++)
+			{
+				bool on = BIT(dots, 8 - (double_wide ? x / 2 : x));
+				if (reverse)
+					on = !on;
+				if (at_cursor && cursor_block)
+					on = !on;
+				p[col * 9 + x] = (on != screen_reverse) ? fg : rgb_t::black();
+			}
+		}
+	}
 	return 0;
 }
 
@@ -78,6 +188,16 @@ void adm36_state::machine_start()
 	m_vsyn = false;
 	m_ksi = true; // P47 idles high
 
+	save_item(NAME(m_pa));
+	save_item(NAME(m_u28));
+	save_item(NAME(m_u62));
+	save_item(NAME(m_u61));
+	save_item(NAME(m_u48));
+	save_item(NAME(m_u63));
+	save_item(NAME(m_rclken));
+	save_item(NAME(m_rc_low));
+	save_item(NAME(m_line));
+	save_item(NAME(m_frame));
 	save_item(NAME(m_vsyn));
 	save_item(NAME(m_ksi));
 }
@@ -88,6 +208,13 @@ void adm36_state::machine_reset()
 
 void adm36_state::pio_pa_w(u8 data)
 {
+	// COLMD: the firmware sets this bit when it programs 132 columns (172 character times per
+	// line, 9 dots each), which only gives a ~15.7 kHz line rate at the 24.3 MHz oscillator;
+	// 80 columns use the 14.728 MHz one.  The VTAC runs at the dot clock divided by 9.
+	if (BIT(m_pa ^ data, 6))
+		m_vtac->set_unscaled_clock((BIT(data, 6) ? 24.3_MHz_XTAL : 14.728_MHz_XTAL).value() / 9);
+
+	m_pa = data;
 	m_earom->data_w(BIT(data, 0));
 
 	// KSO: U32 (74LS14) inverts port A bit 7 onto the keyboard cable
@@ -110,7 +237,79 @@ void adm36_state::pio_pb_w(u8 data)
 void adm36_state::vsyn_w(int state)
 {
 	m_vsyn = bool(state);
+	if (state)
+		m_frame++;
 	m_pio->pb5_w(state); // port B interrupts are generated from the pin level changes
+}
+
+void adm36_state::hsyn_w(int state)
+{
+	// Row sequencer (schematic sheet 2).  The Z80 NMI handler (0x0066) sends two bytes per
+	// text row: byte 0 to IOCS6 and byte 1 to IOCS7 (see iocs6_w/iocs7_w).  HSYN clocks
+	// U61/U62's second stage, the raster latch U44, the row length counter U63 and the
+	// double-high flip-flop U40.  The exact HSYN edge each part uses is not legible on the
+	// drawing; the edges below are chosen so a row lasts (high nibble + 1) lines, which is
+	// what makes the firmware's row list add up to the 262 lines the VTAC is programmed for.
+	// Inferred.
+	if (state)
+	{
+		// U63's ripple clock output (/RC) goes low when the count is 0 and its clock is low,
+		// and is wired to the Z80 NMI input
+		if (m_rc_low)
+		{
+			m_rc_low = false;
+			m_maincpu->pulse_input_line(INPUT_LINE_NMI, attotime::zero);
+		}
+		return;
+	}
+
+	// HSYN has ended: the next scan line is drawn with whatever the latches hold now (the
+	// handler cannot have changed them yet, it runs after the NMI at the start of HSYN)
+	int line = m_screen->vpos();
+	if (m_screen->hpos() > m_screen->visible_area().max_x)
+		line++;
+	line %= std::min<int>(m_screen->height(), std::size(m_line));
+
+	m_u61 = m_u62;
+	const bool double_high = BIT(m_u61, 7);
+	m_rclken = double_high ? !m_rclken : true; // U40: J = 1, K = DHT
+	m_line[line] = (m_u61 & 0x1f) | ((m_u48 & 15) << 5) | (BIT(m_u61, 6) ? 0 : 1 << 9) | (double_high ? 1 << 10 : 0) | (1 << 11);
+	if (m_rclken)
+		m_u48 = (m_u48 + 1) & 15; // RCLK from sheet 4 (inferred: HSYN gated by U40)
+
+	// U61 output Q3 (descriptor byte 1, bit 5) drives U63's /ENG: while it is set the row
+	// length counter stands still.  The firmware sends 0x20 to IOCS7 at reset, so no NMI
+	// comes until it has loaded a real row descriptor.
+	if (!BIT(m_u61, 5))
+	{
+		m_u63 = (m_u63 - 1) & 15;
+		m_rc_low = (m_u63 == 0);
+	}
+}
+
+void adm36_state::iocs6_w(u8 data)
+{
+	// Descriptor byte 0.  Low nibble loads the raster counter U48, high nibble loads the row
+	// length counter U63 (both 74LS191, load input = /IOCS6), and the same strobe presets U40
+	// (the raster counter enable).
+	m_u48 = data & 15;
+	m_u63 = data >> 4;
+	m_rclken = true;
+	m_rc_low = false;
+}
+
+void adm36_state::iocs7_w(u8 data)
+{
+	// Descriptor byte 1: clocks U62 (74LS273).  bit 7 = DHT, bit 6 = /DWD, bit 5 = inhibit
+	// U63, bits 4-0 = row slot
+	m_u62 = data;
+}
+
+void adm36_state::u28_w(u8 data)
+{
+	// 74LS273 U28 (clocked by IOCS5).  Outputs include PGSEL, FLREV, C1 and C2 (bit order not
+	// traced).  The firmware sets bit 1 for reverse screen.
+	m_u28 = data;
 }
 
 void adm36_state::ksi_w(int state)
@@ -135,6 +334,9 @@ void adm36_state::io_map(address_map &map)
 	map(0x10, 0x13).mirror(0x0c).rw("sio", FUNC(z80sio_device::cd_ba_r), FUNC(z80sio_device::cd_ba_w));
 	map(0x20, 0x23).mirror(0x0c).rw("pio", FUNC(z80pio_device::read), FUNC(z80pio_device::write));
 	map(0x40, 0x4f).rw(m_vtac, FUNC(crt5037_device::read), FUNC(crt5037_device::write));
+	map(0x50, 0x5f).w(FUNC(adm36_state::u28_w));
+	map(0x60, 0x6f).w(FUNC(adm36_state::iocs6_w));
+	map(0x70, 0x7f).w(FUNC(adm36_state::iocs7_w));
 }
 
 
@@ -196,6 +398,7 @@ void adm36_state::adm36(machine_config &config)
 	m_vtac->set_char_width(9);
 	m_vtac->set_screen("screen");
 	m_vtac->vsyn_callback().set(FUNC(adm36_state::vsyn_w));
+	m_vtac->hsyn_callback().set(FUNC(adm36_state::hsyn_w));
 
 	rs232_port_device &modem(RS232_PORT(config, "modem", default_rs232_devices, nullptr)); // RS-232C, RS-422A or 20mA current loop
 	modem.rxd_handler().set("sio", FUNC(z80sio_device::rxa_w));
