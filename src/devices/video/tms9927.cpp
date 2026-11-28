@@ -233,12 +233,11 @@ void tms9927_device::write(offs_t offset, uint8_t data)
 		case 0x03:  /* SKEW BITS / DATA ROWS PER FRAME */
 		case 0x04:  /* SCAN LINES / FRAME */
 		case 0x05:  /* VERTICAL DATA START */
-			m_reg[offset] = data;
-			recompute_parameters(false);
-			break;
-
 		case 0x06:  /* LAST DISPLAYED DATA ROW */
-			// TVI-912 writes to this register frequently
+			// Rewriting a timing register with its current value must not restart the
+			// sync timers: recompute_parameters() re-arms HSYNC for the next frame's
+			// VSYNC, so the rest of the frame would lose its HSYNC pulses.  The TVI-912
+			// writes register 6 frequently; the ADM-36 rewrites them all unchanged.
 			if (m_reg[offset] != data)
 			{
 				m_reg[offset] = data;
