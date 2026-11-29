@@ -68,6 +68,49 @@ protected:
 
 DEFINE_DEVICE_TYPE(LISA_SERIAL_LOOPBACK, lisa_serial_loopback_device, "lisa_serial_loopback", "Apple Lisa serial loopback plug")
 
+
+// The mouse: the quadrature axes and the button in one device.  MAME
+// numbers players device by device, so with the button left in the
+// driver's own ports the axes became player 2, mapped to a second host
+// mouse (as acorn/riscpc_mouse.cpp found).
+class lisa_mouse_device;
+DECLARE_DEVICE_TYPE(LISA_MOUSE, lisa_mouse_device)
+
+class lisa_mouse_device : public quadmouse_device
+{
+public:
+	lisa_mouse_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock = 0) :
+		quadmouse_device(mconfig, LISA_MOUSE, tag, owner, clock),
+		m_buttons(*this, "buttons")
+	{
+	}
+
+	ioport_value buttons_r() { return m_buttons->read(); }
+
+protected:
+	virtual ioport_constructor device_input_ports() const override ATTR_COLD;
+
+private:
+	required_ioport m_buttons;
+};
+
+INPUT_PORTS_EXTERN(quadmouse);
+
+static INPUT_PORTS_START( lisa_mouse )
+	PORT_INCLUDE(quadmouse)
+
+	PORT_START("buttons")
+	PORT_BIT(0x0001, IP_ACTIVE_LOW, IPT_BUTTON1) PORT_NAME("Mouse Button 1")
+	PORT_BIT(0x0002, IP_ACTIVE_LOW, IPT_BUTTON2) PORT_NAME("Mouse Button 2")
+INPUT_PORTS_END
+
+ioport_constructor lisa_mouse_device::device_input_ports() const
+{
+	return INPUT_PORTS_NAME(lisa_mouse);
+}
+
+DEFINE_DEVICE_TYPE(LISA_MOUSE, lisa_mouse_device, "lisa_mouse", "Apple Lisa mouse")
+
 namespace {
 
 void lisa_rs232_devices(device_slot_interface &device)
@@ -95,7 +138,6 @@ public:
 		m_pp(*this, "pp"),
 		m_mainram(*this, "mainram"),
 		m_mouse(*this, "mouse"),
-		m_mousebtn(*this, "mousebtn"),
 		m_power(*this, "power"),
 		m_keyboard(*this, "k%02x", 0U)
 	{ }
@@ -121,8 +163,7 @@ private:
 
 	required_shared_ptr<uint16_t> m_mainram;
 
-	required_device<quadmouse_device> m_mouse;
-	required_ioport m_mousebtn;
+	required_device<lisa_mouse_device> m_mouse;
 	required_ioport m_power;
 	required_ioport_array<32> m_keyboard;
 
@@ -382,7 +423,7 @@ void lisa_state::lisa(machine_config &config)
 	rs232b.rxd_handler().set(m_scc, FUNC(z80scc_device::rxb_w));
 	rs232b.dsr_handler().set(m_scc, FUNC(z80scc_device::ctsb_w));
 
-	QUADMOUSE(config, m_mouse);
+	LISA_MOUSE(config, m_mouse);
 
 	// Expansion slots: slot 1 interrupts at level 5, slot 2 at 4, slot 3
 	// at 3 (hardware manual Sep82, 2.6); cards see CPUCK
@@ -594,7 +635,7 @@ u8 lisa_state::iocop_g_r()
 		g |= (m_mouse->down_r() ? 1 : 0) | (m_mouse->up_r() ? 2 : 0);
 		break;
 	case 2:
-		g |= m_mousebtn->read();
+		g |= m_mouse->buttons_r();
 		break;
 	case 3:
 		g |= 2 | (m_kbd ? 1 : 0);
@@ -805,10 +846,6 @@ Small note about natural keyboard support: currently,
 static INPUT_PORTS_START( lisa )
 	PORT_START("power")
 	PORT_BIT(0x01, IP_ACTIVE_HIGH, IPT_OTHER) PORT_NAME("Power Switch")
-
-	PORT_START("mousebtn")
-	PORT_BIT(0x0001, IP_ACTIVE_LOW, IPT_BUTTON1) PORT_NAME("Mouse Button 1")
-	PORT_BIT(0x0002, IP_ACTIVE_LOW, IPT_BUTTON2) PORT_NAME("Mouse Button 2")
 
 	// In kab, b = line number, a = low bit of r.  Two top bits of r are the bit number in the port
 
