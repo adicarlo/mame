@@ -106,6 +106,15 @@ protected:
 		MG_W      = (6 << MG_SHIFT)
 	};
 
+	// Apple 3.5" GCR, per the Sony 800K drive spec (ERS 699-0321): the drive turns at a nominal
+	// 394/429/472/525/590 rpm for tracks 0-15/16-31/32-47/48-63/64-79 (2.16), and data is written
+	// at 489.6 kbit/s in every zone (2.3.2, Appendix B), so a cell is 2.0425 us.  The Mac IWM is
+	// clocked at 7.8336 MHz, or 15.6672 MHz divided by two for the 800K drive (Guide to the
+	// Macintosh Family Hardware, 2nd ed., "The IWM"), so the cell is 16 of its clocks.
+	static constexpr int MAC_GCR_RPM[5] = { 394, 429, 472, 525, 590 };
+	static constexpr uint32_t MAC_GCR_CELLS_PER_MINUTE = 60 * 489'600;
+	static constexpr uint32_t MAC_GCR_SECTOR_CELLS = 6208; // sync, header and data field of one sector
+
 	// **** Reader helpers ****
 
 	//! Struct designed for easy track data description. Contains an opcode and two params.
@@ -351,14 +360,11 @@ protected:
 	static void build_apple_16sect_track_gcr(int track, int head, floppy_image &image, const desc_gcr_sector *sects);
 	static void build_mac_track_gcr(int track, int head, floppy_image &image, const desc_gcr_sector *sects);
 
-	// Apple 3.5" GCR: the drive turns at 394/429/472/525/590 rpm for tracks 0-15/16-31/32-47/48-63/64-79,
-	// and data goes at 489.6 kbit/s in every zone (Sony 800K drive ERS 699-0321, 2.3.2), so a cell is
-	// 16 clocks of 7.8336 MHz, 2.0425 us.
-	static constexpr int mac_gcr_rpm[5] = { 394, 429, 472, 525, 590 };
-	static constexpr uint32_t mac_gcr_cells_per_minute = 60 * 489'600;
-
-	// Mac GCR cell size for generate_bitstream_from_track, in 1/200000000ths of a revolution
-	static constexpr int mac_gcr_cell_size(int speed_zone) { return int(uint64_t(200'000'000) * mac_gcr_rpm[speed_zone] / mac_gcr_cells_per_minute); }
+	// Mac GCR cell size for generate_bitstream_from_track, in 1/200000000ths of a revolution, rounded
+	static constexpr int mac_gcr_cell_size(int speed_zone)
+	{
+		return int((uint64_t(200'000'000) * MAC_GCR_RPM[speed_zone] + MAC_GCR_CELLS_PER_MINUTE / 2) / MAC_GCR_CELLS_PER_MINUTE);
+	}
 
 	//! @brief Extract standard sectors from a regenerated bitstream.
 	//! Returns a vector of the vector contents, indexed by the sector id.  Missing sectors have size zero.
