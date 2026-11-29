@@ -26,7 +26,8 @@ public:
 	virtual void pres_w(int level) override;
 
 protected:
-	// A block on the wire: 20 tag bytes, then 512 data bytes
+	// A block on the wire, 532 bytes: on the ProFile the 20 tag bytes come
+	// first, the Lisa OS sends a Widget's data first
 	static constexpr unsigned BLOCK_SIZE = 532;
 	static constexpr unsigned STATUS_SIZE = 4;
 
@@ -51,11 +52,16 @@ protected:
 	void image_unload(device_image_interface &image);
 	void present(u8 data);
 	void start_handshake();
-	void accept_response();
-	void read_block(u32 block);
-	void write_block(u32 block);
+	void nak();
+	virtual void recv_command(u8 data);
+	virtual u8 response();
+	virtual void host_reply(u8 data);
+	virtual void accept_response();
+	virtual void read_block(u32 block);
+	virtual void write_block(u32 block);
 	void build_spare_table(u8 *dest);
 	void set_status(u8 s1, u8 s2, u8 s3);
+	void send_status();
 	u32 blocks() const;
 	bool tenmeg() const;
 
@@ -71,7 +77,7 @@ protected:
 	bool m_nak;
 	bool m_reset_status;
 	u16 m_index, m_count;
-	u8 m_command[6];
+	u8 m_command[10];
 	u8 m_buffer[STATUS_SIZE + BLOCK_SIZE]; // status, then the drive's block buffer
 };
 
@@ -85,6 +91,40 @@ class applepp_widget_device : public applepp_storage_device
 {
 public:
 	applepp_widget_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
+
+protected:
+	void device_start() override ATTR_COLD;
+	void device_reset() override ATTR_COLD;
+
+	virtual void recv_command(u8 data) override;
+	virtual u8 response() override;
+	virtual void host_reply(u8 data) override;
+	virtual void accept_response() override;
+	virtual void read_block(u32 block) override;
+	virtual void write_block(u32 block) override;
+
+private:
+	enum : u8 {
+		SYS_NONE,
+		SYS_READ,      // Sys_Read: blocks left to send
+		SYS_WRITE,     // Sys_Write: blocks left to take
+		SYS_WRITE_END  // Sys_Write: all written, $27 or $A3 next
+	};
+
+	u8 command_length() const;
+	bool command_valid() const;
+	u8 abort(u16 code);
+	void build_id(u8 *dest);
+	void build_widget_spare_table(u8 *dest);
+	void controller_status(u8 request);
+
+	u8 m_sys;
+	u8 m_left;
+	u32 m_lba;
+	u32 m_last_lba;
+	bool m_sys_failed;
+	u16 m_abort_code;
+	u8 m_seek[4];
 };
 
 
