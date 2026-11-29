@@ -70,9 +70,6 @@ protected:
 	virtual u64 execute_clocks_to_cycles(u64 clocks) const noexcept override { return (clocks + 2 - 1) / 2; }
 	virtual u64 execute_cycles_to_clocks(u64 cycles) const noexcept override { return cycles * 2; }
 
-	// device_memory_interface implementation
-	virtual space_config_vector memory_space_config() const override;
-
 private:
 	void program_map(address_map &map) ATTR_COLD;
 	void io_map(address_map &map) ATTR_COLD;
@@ -86,7 +83,7 @@ private:
 
 	u16 int_acknowledge();
 
-	unsigned prescale() const;
+	u32 prescale() const;
 	bool pulse_mode() const { return BIT(m_icp, 4); }
 	bool ext_active() const { return bool(m_ext_pin) == bool(BIT(m_icp, 2)); }
 	bool counting() const;
@@ -96,9 +93,6 @@ private:
 	void schedule();
 	TIMER_CALLBACK_MEMBER(timer_event);
 	TIMER_CALLBACK_MEMBER(strobe_event);
-
-	address_space_config m_program_config;
-	address_space_config m_io_config;
 
 	devcb_read8::array<4> m_read_port;
 	devcb_write8::array<4> m_write_port;

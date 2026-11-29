@@ -42,6 +42,9 @@
 #include "emu.h"
 #include "f3870.h"
 
+#include <algorithm>
+#include <iterator>
+
 
 DEFINE_DEVICE_TYPE(F3870, f3870_device, "f3870", "Fairchild F3870")
 DEFINE_DEVICE_TYPE(MK38P70, mk38p70_device, "mk38p70", "Mostek MK38P70")
@@ -52,9 +55,9 @@ f3870_device::f3870_device(const machine_config &mconfig, const char *tag, devic
 { }
 
 f3870_device::f3870_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, u32 rom_size, u32 ram_size) :
-	f8_cpu_device(mconfig, type, tag, owner, clock),
-	m_program_config("program", ENDIANNESS_BIG, 8, 16, 0, address_map_constructor(FUNC(f3870_device::program_map), this)),
-	m_io_config("io", ENDIANNESS_BIG, 8, 8, 0, address_map_constructor(FUNC(f3870_device::io_map), this)),
+	f8_cpu_device(mconfig, type, tag, owner, clock,
+			address_map_constructor(FUNC(f3870_device::program_map), this),
+			address_map_constructor(FUNC(f3870_device::io_map), this)),
 	m_read_port(*this, 0xff),
 	m_write_port(*this),
 	m_strobe_callback(*this),
@@ -72,15 +75,6 @@ mk38p70_device::mk38p70_device(const machine_config &mconfig, const char *tag, d
 	f3870_device(mconfig, MK38P70, tag, owner, clock, 0x800, 0x40) // external 2716, 64 bytes RAM (III-82, III-83)
 { }
 
-
-device_memory_interface::space_config_vector f3870_device::memory_space_config() const
-{
-	return space_config_vector {
-		std::make_pair(AS_PROGRAM, &m_program_config),
-		std::make_pair(AS_DATA,    &m_regs_config),
-		std::make_pair(AS_IO,      &m_io_config)
-	};
-}
 
 void f3870_device::program_map(address_map &map)
 {
@@ -225,7 +219,7 @@ TIMER_CALLBACK_MEMBER(f3870_device::strobe_event)
     Pulse width mode with no prescale bit is not described; /1 is assumed.
 */
 
-unsigned f3870_device::prescale() const
+u32 f3870_device::prescale() const
 {
 	return (BIT(m_icp, 5) ? 2 : 1) * (BIT(m_icp, 6) ? 5 : 1) * (BIT(m_icp, 7) ? 20 : 1);
 }
@@ -317,14 +311,19 @@ void f3870_device::icp_w(u8 data)
 	if (BIT(m_icp, 3) && !BIT(data, 3))
 		m_phase = 0;
 
+	const u8 old = m_icp;
 	m_icp = data;
+
+	if (pulse_mode() && prescale() == 1 && m_icp != old)
+		logerror("%s: pulse width mode with no prescale bit set is not documented, /1 assumed\n", machine().describe_context());
 
 	// the external request is not held while its enable is clear (III-30)
 	if (!BIT(m_icp, 0))
 		m_ext_latch = false;
 
-	// the prescaler only runs while it is in use; keep the phase in range
-	if (prescale() > 1)
+	// the prescaler only runs while it is in use; keep the phase in range.  In
+	// pulse width mode it is held reset while EXT INT is inactive (III-29).
+	if (prescale() > 1 && !(pulse_mode() && !ext_active()))
 		m_phase %= prescale();
 	else
 		m_phase = 0;

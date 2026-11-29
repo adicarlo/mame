@@ -26,7 +26,9 @@ public:
 	auto int_cycle_callback() { return m_int_cycle.bind(); }
 
 protected:
-	f8_cpu_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock);
+	// single-chip variants (F3870) supply internal program and I/O maps
+	f8_cpu_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock,
+			address_map_constructor program_map = address_map_constructor(), address_map_constructor io_map = address_map_constructor());
 
 	enum
 	{
@@ -55,12 +57,11 @@ protected:
 	// device_disasm_interface implementation
 	virtual std::unique_ptr<util::disasm_interface> create_disassembler() override;
 
-	// scratchpad map and config, shared with single-chip variants (F3870)
-	void regs_map(address_map &map) ATTR_COLD;
-	address_space_config m_regs_config;
-
 private:
+	void regs_map(address_map &map) ATTR_COLD;
+
 	address_space_config m_program_config;
+	address_space_config m_regs_config;
 	address_space_config m_io_config;
 
 	devcb_read8 m_romc08_callback;

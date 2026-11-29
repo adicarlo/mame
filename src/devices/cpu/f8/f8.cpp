@@ -67,11 +67,12 @@ f8_cpu_device::f8_cpu_device(const machine_config &mconfig, const char *tag, dev
 	f8_cpu_device(mconfig, F8, tag, owner, clock)
 { }
 
-f8_cpu_device::f8_cpu_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock) :
+f8_cpu_device::f8_cpu_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock,
+		address_map_constructor program_map, address_map_constructor io_map) :
 	cpu_device(mconfig, type, tag, owner, clock),
+	m_program_config("program", ENDIANNESS_BIG, 8, 16, 0, program_map),
 	m_regs_config("register", ENDIANNESS_BIG, 8, 6, 0, address_map_constructor(FUNC(f8_cpu_device::regs_map), this)),
-	m_program_config("program", ENDIANNESS_BIG, 8, 16, 0),
-	m_io_config("io", ENDIANNESS_BIG, 8, 8, 0),
+	m_io_config("io", ENDIANNESS_BIG, 8, 8, 0, io_map),
 	m_romc08_callback(*this, 0),
 	m_int_cycle(*this, 0)
 { }
