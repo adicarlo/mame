@@ -810,6 +810,7 @@ void lisa_state::iocop_d_w(u8 data)
 	m_crdy = data & 8;
 
 	if(old_power_on != m_power_on) {
+		m_video->power_w(m_power_on);
 		if(m_power_on) {
 			if(!m_clock_seeded)
 				clock_seed();

@@ -90,10 +90,12 @@ void lisa_video_device::device_start()
 	save_item(NAME(m_vint_raw));
 	save_item(NAME(m_vint_masked));
 	save_item(NAME(m_vtmsk));
+	save_item(NAME(m_power));
 
 	m_vint_raw = false;
 	m_vint_masked = false;
 	m_vtmsk = false;
+	m_power = false;
 }
 
 void lisa_video_device::device_reset()
@@ -157,6 +159,11 @@ TIMER_CALLBACK_MEMBER(lisa_video_device::vint_timer_tick)
 
 u32 lisa_video_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
+	if(!m_power) {
+		bitmap.fill(0x000000, cliprect);
+		return 0;
+	}
+
 	u32 offset = ((m_base & 0x3f) << 14) & ((m_ram.bytes() >> 1) - 1);
 
 	for(int y=0; y != m_max_vy; y++) {

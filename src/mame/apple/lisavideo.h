@@ -27,6 +27,9 @@ public:
 	void vtmsk_1();
 
 	bool vint_r() { return m_vint_masked; }
+
+	// The I/O COP's power line: the CRT goes dark with the rest
+	void power_w(int state) { m_power = state; }
 	bool sn_r();
 
 	// RAM byte addresses of the current video fetch and of the frame
@@ -83,7 +86,7 @@ private:
 	std::vector<video_state> m_video_states;
 
 	u8 m_base;
-	bool m_vint_raw, m_vint_masked, m_vtmsk;
+	bool m_vint_raw, m_vint_masked, m_vtmsk, m_power;
 
 	void analyze_video_rom();
 	u32 current_state_index() const;
