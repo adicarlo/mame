@@ -219,12 +219,20 @@ void lisa_video_device::analyze_video_rom()
 	u32 time_vsint_start = 0; // Interrupt always ends at start of frame
 	m_frame_words = 0;
 
+	// The picture is the lines before vertical sync.  On the Lisa the
+	// lines after sync, until the frame ends on VA8, also fetch words
+	// with sync high; counting them would make the screen 379 lines tall
+	// instead of the 720x364 display the hardware manual describes.
+	bool picture = true;
+
 	for(unsigned int i = 0; i != m_video_states.size(); i++) {
 		const auto &s = m_video_states[i];
 		m_frame_words = std::max<u32>(s.address + 1, m_frame_words);
 		max_x = std::max(s.x, max_x);
 		max_y = std::max(s.y, max_y);
-		if(s.blank && s.vsync) {
+		if(!s.vsync)
+			picture = false;
+		if(picture && s.blank && s.vsync) {
 			max_vx = std::max(s.x, max_vx);
 
 			// Trick to ensure we're far enough in the line than vsync
