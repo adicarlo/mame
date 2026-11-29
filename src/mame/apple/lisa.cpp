@@ -441,6 +441,10 @@ void lisa_state::lisa210(machine_config &config)
 
 	m_mmu->set_addrmap(AS_IO, &lisa_state::lisa210_io_map);
 
+	// The parallel port is inside, cabled to the built-in Widget; the
+	// back panel has no ProFile connector
+	m_pp->set_default_option("widget");
+
 	// via
 	m_via0->set_clock(20.37504_MHz_XTAL / 16);
 	m_via1->set_clock(20.37504_MHz_XTAL / 16);
