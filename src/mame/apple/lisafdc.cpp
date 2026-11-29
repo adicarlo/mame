@@ -249,10 +249,7 @@ void lisa_original_fdc_device::map(address_map &map)
 	map(0x0411, 0x0411).lr8(NAME([this]() -> u8 { dr1_1();  return 0; })).lw8(NAME([this](u8) { dr1_1();  }));
 	map(0x0412, 0x0412).lr8(NAME([this]() -> u8 { dr2_0();  return 0; })).lw8(NAME([this](u8) { dr2_0();  }));
 	map(0x0413, 0x0413).lr8(NAME([this]() -> u8 { dr2_1();  return 0; })).lw8(NAME([this](u8) { dr2_1();  }));
-	map(0x0414, 0x0414).lr8(NAME([this]() -> u8 { mt0_0();  return 0; })).lw8(NAME([this](u8) { mt0_0();  }));
-	map(0x0415, 0x0415).lr8(NAME([this]() -> u8 { mt0_1();  return 0; })).lw8(NAME([this](u8) { mt0_1();  }));
-	map(0x0416, 0x0416).lr8(NAME([this]() -> u8 { mt1_0();  return 0; })).lw8(NAME([this](u8) { mt1_0();  }));
-	map(0x0417, 0x0417).lr8(NAME([this]() -> u8 { speed_clock(); return 0; })).lw8(NAME([this](u8) { speed_clock(); }));
+	map(0x0414, 0x0417).lr8(NAME([this](offs_t offset) -> u8 { mt_w(offset >> 1, offset & 1); return 0; })).lw8(NAME([this](offs_t offset, u8) { mt_w(offset >> 1, offset & 1); }));
 	map(0x0418, 0x0418).lr8(NAME([this]() -> u8 { dis_0();  return 0; })).lw8(NAME([this](u8) { dis_0();  }));
 	map(0x0419, 0x0419).lr8(NAME([this]() -> u8 { dis_1();  return 0; })).lw8(NAME([this](u8) { dis_1();  }));
 	map(0x041c, 0x041c).lr8(NAME([this]() -> u8 { diag_0(); return 0; })).lw8(NAME([this](u8) { diag_0(); }));
@@ -548,6 +545,86 @@ void lisa_original_fdc_device::speed_clock()
 	if(++m_speed_bits == 8) {
 		m_speed_bits = 0;
 		speed_w(m_speed_shift);
+	}
+}
+
+// MT0/ and MT1/: on the Lisa 2/5 board only MT1/ set does anything, as the
+// speed clock above
+void lisa_original_fdc_device::mt_w(int drive, int state)
+{
+	if(drive == 1 && state)
+		speed_clock();
+	else if(drive)
+		mt1_0();
+	else if(state)
+		mt0_1();
+	else
+		mt0_0();
+}
+
+// The Twiggy's MT line is both motor enable and the clock of a speed byte
+// sent LSB first with the data on PH0 (341-0138-F $16DC: MT set, then
+// per bit PH0, MT clear, MT set).  The drive turns the byte into spindle
+// speed; the code to rpm relation is the Lisa Hardware Manual's (Sep
+// 1982, Fig. 6-11) table, interpolated.  The ROM ends speed changes with
+// MT held set and stops the motor with MT clear ($1E4B); a clock pulse is
+// a few microseconds, so the motor stops only once MT stays clear (the
+// millisecond is a guess).
+void lisa_fdc_device::mt_w(int drive, int state)
+{
+	if(state) {
+		if(!m_mt[drive]) {
+			m_speed[drive] = (m_speed[drive] >> 1) | ((m_phases & 1) ? 0x80 : 0);
+			update_speed(drive);
+		}
+		m_motor_off[drive]->adjust(attotime::never);
+		if(floppy_image_device *f = m_floppy[drive]->get_device())
+			f->mon_w(0);
+	} else if(m_mt[drive])
+		m_motor_off[drive]->adjust(attotime::from_msec(1), drive);
+	m_mt[drive] = state;
+}
+
+TIMER_CALLBACK_MEMBER(lisa_fdc_device::motor_off)
+{
+	if(floppy_image_device *f = m_floppy[param]->get_device())
+		f->mon_w(1);
+}
+
+void lisa_fdc_device::update_speed(int drive)
+{
+	static const u8 code[8] = { 0xdc, 0xcc, 0xb8, 0xa4, 0x8e, 0x75, 0x59, 0x38 };
+	static const float rpm[8] = { 218.3, 228.7, 240.1, 252.7, 266.8, 282.5, 300.1, 320.1 };
+
+	floppy_image_device *f = m_floppy[drive]->get_device();
+	if(!f)
+		return;
+	int c = m_speed[drive];
+	int i = 0;
+	while(i < 6 && c < code[i + 1])
+		i++;
+	f->set_rpm(rpm[i] + (rpm[i + 1] - rpm[i]) * (c - code[i]) / (code[i + 1] - code[i]));
+}
+
+void lisa_fdc_device::device_start()
+{
+	lisa_original_fdc_device::device_start();
+	for(int i = 0; i != 2; i++)
+		m_motor_off[i] = timer_alloc(FUNC(lisa_fdc_device::motor_off), this);
+	save_item(NAME(m_speed));
+	save_item(NAME(m_mt));
+}
+
+void lisa_fdc_device::device_reset()
+{
+	lisa_original_fdc_device::device_reset();
+	for(int i = 0; i != 2; i++) {
+		m_speed[i] = 0xdc;
+		m_mt[i] = false;
+		m_motor_off[i]->adjust(attotime::never);
+		if(floppy_image_device *f = m_floppy[i]->get_device())
+			f->mon_w(1);
+		update_speed(i);
 	}
 }
 

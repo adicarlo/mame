@@ -84,6 +84,7 @@ protected:
 	virtual void update_sel() override;
 	void speed_clock();
 	virtual void speed_w(u8 data) { }
+	virtual void mt_w(int drive, int state);
 
 	void dr1_0();
 	void dr1_1();
@@ -96,8 +97,19 @@ public:
 	lisa_fdc_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock = 0);
 
 protected:
+	void device_start() override ATTR_COLD;
+	void device_reset() override ATTR_COLD;
 	void device_add_mconfig(machine_config &config) override ATTR_COLD;
 	const tiny_rom_entry *device_rom_region() const override ATTR_COLD;
+	virtual void mt_w(int drive, int state) override;
+
+private:
+	emu_timer *m_motor_off[2];
+	u8 m_speed[2];
+	bool m_mt[2];
+
+	TIMER_CALLBACK_MEMBER(motor_off);
+	void update_speed(int drive);
 };
 
 class lisa2_fdc_device : public lisa_original_fdc_device {
