@@ -23,7 +23,7 @@ public:
 
 protected:
 	required_device<m6504_device> m_cpu;
-	required_device<nvram_device> m_nvram;
+	optional_device<nvram_device> m_nvram;
 	required_shared_ptr<u8> m_ram;
 	required_device_array<floppy_connector, 2> m_floppy;
 	devcb_write_line m_diag_cb;

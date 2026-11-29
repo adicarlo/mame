@@ -179,7 +179,12 @@ void macxl_fdc_device::device_add_mconfig(machine_config &config)
 	M6504(config, m_cpu, 16_MHz_XTAL / 8);
 	m_cpu->set_addrmap(AS_PROGRAM, &macxl_fdc_device::map);
 
-	NVRAM(config, m_nvram);
+	// The new I/O board (Lisa 2/10, Macintosh XL) has no battery pack, so
+	// unlike the old board's the shared RAM, parameter memory included,
+	// loses its contents at power-off (Lisa Do-It-Yourself Guide p. 3;
+	// Kato, Lisa Hardware, 1985-10-12, p. 24).  Kept, the Mac PRAM that
+	// MacWorks leaves in parameter memory reads to the boot ROM as an
+	// invalid boot device, and the next power-on stops at its menu.
 
 	IWM(config, m_iwm, 16_MHz_XTAL / 2);
 	m_iwm->devsel_cb().set(FUNC(macxl_fdc_device::devsel_w));
@@ -713,6 +718,12 @@ void macxl_fdc_device::update_sel()
 void macxl_fdc_device::device_start()
 {
 	lisa_base_fdc_device::device_start();
+
+	// Static RAM powers up with arbitrary contents.  All ones, as the old
+	// board's battery-backed RAM starts in MAME, gives the boot ROM no
+	// valid parameter memory, so it boots its default device; all zeros
+	// stop at its boot menu instead.
+	std::fill_n(&m_ram[0], m_ram.bytes(), 0xff);
 }
 
 void macxl_fdc_device::device_reset()
