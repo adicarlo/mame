@@ -3,6 +3,7 @@
 
 #include "emu.h"
 #include "applepp.h"
+#include "etherbox.h"
 #include "storagehle.h"
 
 #include <bit>
@@ -110,4 +111,5 @@ void applepp_intf(device_slot_interface &device)
 {
 	device.option_add("profile", APPLEPP_PROFILE);
 	device.option_add("widget",  APPLEPP_WIDGET);
+	device.option_add("etherbox", APPLEPP_ETHERBOX);
 }

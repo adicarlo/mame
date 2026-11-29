@@ -711,6 +711,8 @@ if BUSES["APPLEPP"] then
 	files {
 		MAME_DIR .. "src/devices/bus/applepp/applepp.cpp",
 		MAME_DIR .. "src/devices/bus/applepp/applepp.h",
+		MAME_DIR .. "src/devices/bus/applepp/etherbox.cpp",
+		MAME_DIR .. "src/devices/bus/applepp/etherbox.h",
 		MAME_DIR .. "src/devices/bus/applepp/storagehle.cpp",
 		MAME_DIR .. "src/devices/bus/applepp/storagehle.h",
 	}
