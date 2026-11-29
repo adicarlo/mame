@@ -2168,40 +2168,96 @@ void floppy_image_format_t::build_mac_track_gcr(int track, int head, floppy_imag
 
 		raw_w(buffer, 24, 0xd5aaad);
 		raw_w(buffer, 8, gcr6fw_tb[sects[s].sector & 0x3f]);
-
-		const uint8_t *data = sects[s].tag;
-		if(!data)
-			data = notag.data();
-
-		uint8_t ca = 0, cb = 0, cc = 0;
-		for(int i=0; i < 175; i ++) {
-			if(i == 4)
-				data = sects[s].data - 3*4;
-
-			uint8_t va = data[3*i];
-			uint8_t vb = data[3*i+1];
-			uint8_t vc = i != 174 ? data[3*i+2] : 0;
-
-			cc = (cc << 1) | (cc >> 7);
-			uint16_t suma = ca + va + (cc & 1);
-			ca = suma;
-			va = va ^ cc;
-			uint16_t sumb = cb + vb + (suma >> 8);
-			cb = sumb;
-			vb = vb ^ ca;
-			if(i != 174)
-				cc = cc + vc + (sumb >> 8);
-			vc = vc ^ cb;
-
-			uint32_t nb = i != 174 ? 32 : 24;
-			raw_w(buffer, nb, gcr6_encode(va, vb, vc) >> (32-nb));
-		}
-
-		raw_w(buffer, 32, gcr6_encode(ca, cb, cc));
+		mac_gcr6_data_w(buffer, sects[s].tag ? sects[s].tag : notag.data(), sects[s].data);
 		raw_w(buffer, 32, 0xdeaaffff);
 	}
 
 	generate_track_from_levels(track, head, buffer, 0, image);
+}
+
+// The 12 tag and 512 data bytes of a Mac (or Lisa) GCR data field, three
+// bytes to four nibbles with the running checksum, then the checksum
+void floppy_image_format_t::mac_gcr6_data_w(std::vector<uint32_t> &buffer, const uint8_t *tag, const uint8_t *sdata)
+{
+	const uint8_t *data = tag;
+	uint8_t ca = 0, cb = 0, cc = 0;
+	for(int i=0; i < 175; i ++) {
+		if(i == 4)
+			data = sdata - 3*4;
+
+		uint8_t va = data[3*i];
+		uint8_t vb = data[3*i+1];
+		uint8_t vc = i != 174 ? data[3*i+2] : 0;
+
+		cc = (cc << 1) | (cc >> 7);
+		uint16_t suma = ca + va + (cc & 1);
+		ca = suma;
+		va = va ^ cc;
+		uint16_t sumb = cb + vb + (suma >> 8);
+		cb = sumb;
+		vb = vb ^ ca;
+		if(i != 174)
+			cc = cc + vc + (sumb >> 8);
+		vc = vc ^ cb;
+
+		uint32_t nb = i != 174 ? 32 : 24;
+		raw_w(buffer, nb, gcr6_encode(va, vb, vc) >> (32-nb));
+	}
+
+	raw_w(buffer, 32, gcr6_encode(ca, cb, cc));
+}
+
+// Decode a data field written by mac_gcr6_data_w, from the nibble after
+// the sector number, through the DE AA epilogue; pos wraps around the
+// track.  Leaves sdata empty when the checksum or epilogue is wrong.
+void floppy_image_format_t::mac_gcr6_data_r(const std::vector<uint8_t> &nib, uint32_t &pos, std::vector<uint8_t> &sdata)
+{
+	uint8_t ca = 0, cb = 0, cc = 0;
+	sdata.resize(512+12);
+	for(int i=0; i < 175; i++) {
+		uint8_t e0 = nib[pos++];
+		if(pos == nib.size())
+			pos = 0;
+		uint8_t e1 = nib[pos++];
+		if(pos == nib.size())
+			pos = 0;
+		uint8_t e2 = nib[pos++];
+		if(pos == nib.size())
+			pos = 0;
+		uint8_t e3 = i < 174 ? nib[pos++] : 0x96;
+		if(pos == nib.size())
+			pos = 0;
+
+		uint8_t va, vb, vc;
+		gcr6_decode(e0, e1, e2, e3, va, vb, vc);
+		cc = (cc << 1) | (cc >> 7);
+		va = va ^ cc;
+		uint16_t suma = ca + va + (cc & 1);
+		ca = suma;
+		vb = vb ^ ca;
+		uint16_t sumb = cb + vb + (suma >> 8);
+		cb = sumb;
+		vc = vc ^ cb;
+
+		sdata[3*i] = va;
+		sdata[3*i+1] = vb;
+
+		if(i != 174) {
+			cc = cc + vc + (sumb >> 8);
+			sdata[3*i+2] = vc;
+		}
+	}
+	uint8_t h[6];
+	for(auto &e : h) {
+		e = nib[pos];
+		pos ++;
+		if(pos == nib.size())
+			pos = 0;
+	}
+	uint8_t va, vb, vc;
+	gcr6_decode(h[0], h[1], h[2], h[3], va, vb, vc);
+	if(va != ca || vb != cb || vc != cc || h[4] != 0xde || h[5] != 0xaa)
+		sdata.clear();
 }
 
 std::vector<std::vector<uint8_t>> floppy_image_format_t::extract_sectors_from_track_apple_16sect_gcr6(const std::vector<bool> &bitstream, uint8_t &vl)
@@ -2359,7 +2415,6 @@ std::vector<std::vector<uint8_t>> floppy_image_format_t::extract_sectors_from_tr
 			continue;
 
 		auto &sdata = sector_data[se];
-		uint8_t ca = 0, cb = 0, cc = 0;
 
 		uint32_t hstate = (nib[pos] << 8);
 		pos ++;
@@ -2383,50 +2438,7 @@ std::vector<std::vector<uint8_t>> floppy_image_format_t::extract_sectors_from_tr
 		if(pos == nib.size())
 			pos = 0;
 
-		sdata.resize(512+12);
-		for(int i=0; i < 175; i++) {
-			uint8_t e0 = nib[pos++];
-			if(pos == nib.size())
-				pos = 0;
-			uint8_t e1 = nib[pos++];
-			if(pos == nib.size())
-				pos = 0;
-			uint8_t e2 = nib[pos++];
-			if(pos == nib.size())
-				pos = 0;
-			uint8_t e3 = i < 174 ? nib[pos++] : 0x96;
-			if(pos == nib.size())
-				pos = 0;
-
-			uint8_t va, vb, vc;
-			gcr6_decode(e0, e1, e2, e3, va, vb, vc);
-			cc = (cc << 1) | (cc >> 7);
-			va = va ^ cc;
-			uint16_t suma = ca + va + (cc & 1);
-			ca = suma;
-			vb = vb ^ ca;
-			uint16_t sumb = cb + vb + (suma >> 8);
-			cb = sumb;
-			vc = vc ^ cb;
-
-			sdata[3*i] = va;
-			sdata[3*i+1] = vb;
-
-			if(i != 174) {
-				cc = cc + vc + (sumb >> 8);
-				sdata[3*i+2] = vc;
-			}
-		}
-		for(auto &e : h) {
-			e = nib[pos];
-			pos ++;
-			if(pos == nib.size())
-				pos = 0;
-		}
-		uint8_t va, vb, vc;
-		gcr6_decode(h[0], h[1], h[2], h[3], va, vb, vc);
-		if(va != ca || vb != cb || vc != cc || h[4] != 0xde || h[5] != 0xaa)
-			sdata.clear();
+		mac_gcr6_data_r(nib, pos, sdata);
 	no_data_field:
 		;
 	}
