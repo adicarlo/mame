@@ -240,9 +240,199 @@ bool dc42_format::load(util::random_read &io, uint32_t form_factor, const std::v
 			}
 		}
 	} else {
-		// Twiggy
-		fprintf(stderr, "twiggy\n");
+		// Twiggy: side-major, tracks 0-45, sectors in order
+		std::vector<uint8_t> tags(tsize), data(dsize);
+		read_at(io, 0x54 + dsize, tags.data(), tsize); // FIXME: check for errors and premature EOF
+		read_at(io, 0x54, data.data(), dsize); // FIXME: check for errors and premature EOF
+		for(int side = 0; side != 2; side++) {
+			int idx = (side == TWIGGY_SIDE0_HALF ? 0 : 1) * TWIGGY_SECTORS_PER_SIDE;
+			for(int track = 0; track != 46; track++) {
+				int n = twiggy_sectors(track);
+				build_twiggy_track(image, side, track, &tags[idx*12], &data[idx*512]);
+				idx += n;
+			}
+			build_twiggy_track(image, side, -1, nullptr, nullptr);
+		}
 	}
+	return true;
+}
+
+// Lisa Hardware Manual, Sep 1982, 6.3.4 (Fig. 6-11) and the Twiggy I/O ROM
+// 341-0138-F: eight speed zones of the 2 us cell, 22 down to 15 sectors.
+// Track -1, the speed track, is written like a data track: 22 sectors at
+// the slowest speed on side 1, which the ROM times to set the spindle
+// speed, and 15 at the fastest on side 0.
+
+namespace {
+constexpr int twiggy_zone_start[8] = { 0, 4, 11, 17, 23, 29, 35, 42 };
+constexpr double twiggy_zone_rpm[8] = { 218.3, 228.7, 240.1, 252.7, 266.8, 282.5, 300.1, 320.1 };
+
+int twiggy_zone(int track)
+{
+	if(track < 0)
+		return 0;
+	int z = 7;
+	while(track < twiggy_zone_start[z])
+		z--;
+	return z;
+}
+}
+
+int dc42_format::twiggy_sectors(int track)
+{
+	return 22 - twiggy_zone(track);
+}
+
+// The heads face each other and step in opposite directions (manual
+// 6.3.1): track t is cylinder t+1 under head 1 and 46-t under head 0,
+// and both heads are on track -1 at cylinder 0 (the ROM's carriage
+// arithmetic, $15F8).
+int dc42_format::twiggy_cylinder(int side, int track)
+{
+	if(track < 0)
+		return 0;
+	return side ? track + 1 : 46 - track;
+}
+
+double dc42_format::twiggy_rpm(int side, int track)
+{
+	return twiggy_zone_rpm[track < 0 && !side ? 7 : twiggy_zone(track)];
+}
+
+// One revolution of a formatted track, as the ROM's format command lays
+// it out: per sector 27 self-sync FFs (two zero cells after each) and an
+// FF, ten A9 speed bytes before sector 0 only, the D5 AA 96 header with
+// track, sector, side, volume 1 and their XOR, DE AA and a pad, five
+// self-sync FFs and an FF, then the D5 AA AD data field.  Sectors go
+// 0, h, 1, h+1 ... with h half the count, rounded up.  Self-sync FFs
+// fill the rest.  No index pulse reaches the controller, so where the
+// track starts does not matter.
+void dc42_format::build_twiggy_track(floppy_image &image, int side, int track, const uint8_t *tags, const uint8_t *data)
+{
+	static const std::array<uint8_t, 512+12> blank{};
+
+	int n = track < 0 && !side ? 15 : twiggy_sectors(track);
+	int cells = int(30000000 / twiggy_rpm(side, track));
+	uint8_t tr = track & 0x3f;
+
+	std::vector<uint32_t> buffer;
+	int h = (n + 1) / 2;
+	for(int slot = 0; slot != n; slot++) {
+		int sector = (slot & 1) ? h + slot / 2 : slot / 2;
+		for(int i = 0; i != 27; i++)
+			raw_w(buffer, 10, 0x3fc);
+		raw_w(buffer, 8, 0xff);
+		if(sector == 0)
+			for(int i = 0; i != 10; i++)
+				raw_w(buffer, 8, 0xa9);
+
+		raw_w(buffer, 24, 0xd5aa96);
+		raw_w(buffer, 8, gcr6fw_tb[tr]);
+		raw_w(buffer, 8, gcr6fw_tb[sector]);
+		raw_w(buffer, 8, gcr6fw_tb[side]);
+		raw_w(buffer, 8, gcr6fw_tb[1]);
+		raw_w(buffer, 8, gcr6fw_tb[(tr ^ sector ^ side ^ 1) & 0x3f]);
+		raw_w(buffer, 24, 0xdeaaeb);
+
+		for(int i = 0; i != 5; i++)
+			raw_w(buffer, 10, 0x3fc);
+		raw_w(buffer, 8, 0xff);
+		raw_w(buffer, 24, 0xd5aaad);
+		raw_w(buffer, 8, gcr6fw_tb[sector]);
+		if(data)
+			mac_gcr6_data_w(buffer, tags + 12*sector, data + 512*sector);
+		else
+			mac_gcr6_data_w(buffer, blank.data(), blank.data() + 12);
+		raw_w(buffer, 24, 0xdeaaff);
+	}
+
+	int fill = cells - int(buffer.size());
+	if(fill < 0)
+		osd_printf_error("dc42: Twiggy track %d side %d overflows by %d cells\n", track, side, -fill);
+	for(; fill >= 10; fill -= 10)
+		raw_w(buffer, 10, 0x3fc);
+	if(fill > 0)
+		raw_w(buffer, fill, 0xffffffff);
+
+	generate_track_from_levels(twiggy_cylinder(side, track), side, buffer, 0, image);
+}
+
+bool dc42_format::save_twiggy(util::random_read_write &io, const floppy_image &image)
+{
+	int const dsize = 2 * TWIGGY_SECTORS_PER_SIDE * 512;
+	int const tsize = 2 * TWIGGY_SECTORS_PER_SIDE * 12;
+	std::vector<uint8_t> tags(tsize), data(dsize);
+
+	for(int side = 0; side != 2; side++) {
+		int idx = (side == TWIGGY_SIDE0_HALF ? 0 : 1) * TWIGGY_SECTORS_PER_SIDE;
+		for(int track = 0; track != 46; track++) {
+			int n = twiggy_sectors(track);
+			auto bits = generate_bitstream_from_track(twiggy_cylinder(side, track), side, int(twiggy_rpm(side, track) * 20 / 3), image);
+			auto nib = generate_nibbles_from_bitstream(bits);
+			if(nib.size() >= 300) {
+				uint32_t hstate = 0;
+				for(uint32_t p = 0; p != nib.size(); p++) {
+					hstate = ((hstate << 8) | nib[p]) & 0xffffff;
+					if(hstate != 0xd5aa96)
+						continue;
+					uint32_t pos = p + 1;
+					uint8_t hd[7];
+					for(auto &e : hd) {
+						if(pos == nib.size())
+							pos = 0;
+						e = nib[pos++];
+					}
+					uint8_t ht = gcr6bw_tb[hd[0]], hs = gcr6bw_tb[hd[1]], hsi = gcr6bw_tb[hd[2]], hv = gcr6bw_tb[hd[3]];
+					if(((ht ^ hs ^ hsi ^ hv) & 0x3f) != gcr6bw_tb[hd[4]] || hd[5] != 0xde || hd[6] != 0xaa || ht != track || hs >= n)
+						continue;
+					// the data field follows within a few bytes
+					uint32_t ds = 0;
+					bool found = false;
+					for(int i = 0; i != 48; i++) {
+						if(pos == nib.size())
+							pos = 0;
+						ds = ((ds << 8) | nib[pos++]) & 0xffffff;
+						if(ds == 0xd5aaad) {
+							found = true;
+							break;
+						}
+					}
+					if(!found)
+						continue;
+					if(++pos >= nib.size()) // skip the sector byte
+						pos -= nib.size();
+					std::vector<uint8_t> sdata;
+					mac_gcr6_data_r(nib, pos, sdata);
+					if(sdata.empty())
+						continue;
+					std::copy_n(sdata.begin(), 12, &tags[(idx + hs)*12]);
+					std::copy_n(sdata.begin() + 12, 512, &data[(idx + hs)*512]);
+				}
+			}
+			idx += n;
+		}
+	}
+
+	uint8_t h[0x54];
+	memset(h, 0, 0x54);
+	static const char name[] = "-not a Macintosh disk-";
+	h[0] = sizeof(name) - 1;
+	memcpy(h+1, name, sizeof(name) - 1);
+	put_u32be(&h[0x40], dsize);
+	put_u32be(&h[0x44], tsize);
+	uint32_t dchk = 0, tchk = 0;
+	update_chk(data.data(), dsize, dchk);
+	update_chk(tags.data() + 12, tsize - 12, tchk);
+	put_u32be(&h[0x48], dchk);
+	put_u32be(&h[0x4c], tchk);
+	h[0x50] = 0x54;
+	h[0x51] = 0x01;
+	h[0x52] = 0x01;
+	h[0x53] = 0x00;
+
+	write_at(io, 0, h, 0x54); // FIXME: check for errors
+	write_at(io, 0x54, data.data(), dsize); // FIXME: check for errors
+	write_at(io, 0x54 + dsize, tags.data(), tsize); // FIXME: check for errors
 	return true;
 }
 
@@ -256,6 +446,9 @@ void dc42_format::update_chk(const uint8_t *data, int size, uint32_t &chk)
 
 bool dc42_format::save(util::random_read_write &io, const std::vector<uint32_t> &variants, const floppy_image &image) const
 {
+	if(image.get_form_factor() == floppy_image::FF_TWIG)
+		return save_twiggy(io, image);
+
 	int g_tracks, g_heads;
 	image.get_actual_geometry(g_tracks, g_heads);
 

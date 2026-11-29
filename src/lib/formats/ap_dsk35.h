@@ -29,7 +29,17 @@ public:
 	virtual bool supports_save() const noexcept override;
 
 private:
+	// 851 sectors a side.  Which half of the image is the upper head
+	// (side 0) is not documented; this is the order that boots.
+	static constexpr int TWIGGY_SECTORS_PER_SIDE = 851;
+	static constexpr int TWIGGY_SIDE0_HALF = 0;
+
 	static void update_chk(const uint8_t *data, int size, uint32_t &chk);
+	static int twiggy_sectors(int track);
+	static int twiggy_cylinder(int side, int track);
+	static double twiggy_rpm(int side, int track);
+	static void build_twiggy_track(floppy_image &image, int side, int track, const uint8_t *tags, const uint8_t *data);
+	static bool save_twiggy(util::random_read_write &io, const floppy_image &image);
 };
 
 extern const dc42_format FLOPPY_DC42_FORMAT;
