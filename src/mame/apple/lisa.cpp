@@ -845,7 +845,7 @@ Small note about natural keyboard support: currently,
 
 static INPUT_PORTS_START( lisa )
 	PORT_START("power")
-	PORT_BIT(0x01, IP_ACTIVE_HIGH, IPT_OTHER) PORT_NAME("Power Switch")
+	PORT_BIT(0x01, IP_ACTIVE_HIGH, IPT_OTHER) PORT_NAME("Power Switch") PORT_CODE(KEYCODE_END)
 
 	// In kab, b = line number, a = low bit of r.  Two top bits of r are the bit number in the port
 
