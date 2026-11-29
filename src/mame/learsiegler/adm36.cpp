@@ -2,7 +2,7 @@
 // copyright-holders:AJR
 /************************************************************************************************************
 
-    Skeleton driver for ADM 36 Video Display Terminal.
+    Lear Siegler ADM 36 Video Display Terminal.
 
     The detachable keyboard (adm36_kbd.cpp) is controlled serially through the PIO.
 
@@ -17,7 +17,11 @@
 #include "machine/z80pio.h"
 #include "machine/z80sio.h"
 #include "video/tms9927.h"
+
 #include "screen.h"
+
+#include <algorithm>
+#include <iterator>
 
 
 namespace {
@@ -42,7 +46,6 @@ public:
 
 protected:
 	virtual void machine_start() override ATTR_COLD;
-	virtual void machine_reset() override ATTR_COLD;
 
 private:
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
@@ -125,12 +128,12 @@ u32 adm36_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, cons
 	const bool cursor_block = !BIT(m_pa, 5); // PIO A5 (CURMD): set for the underline cursor (from SET-UP B)
 	const bool fdbk = BIT(m_pa, 3);
 	const bool flrev = BIT(m_u28, 1); // U28 Q5 (FLREV): SET-UP B background light, ESC [ ? 5 h
-	const int cursor_col = cursor.min_x / 9;
+	const int cursor_col = cursor.left() / 9;
 
 	// Every scan line is drawn from the row state that hsyn_w latched for it, the way the
 	// hardware does: the row slot and the width/height flags from U61/U62, the raster line
 	// from U44.  Nothing here reads the firmware's own row list.
-	for (int y = cliprect.min_y; y <= cliprect.max_y; y++)
+	for (int y = cliprect.top(); y <= cliprect.bottom(); y++)
 	{
 		const u16 ls = m_line[y];
 		if (!BIT(ls, 11))
@@ -143,7 +146,7 @@ u32 adm36_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, cons
 		const offs_t base = (((slot & 3) << 10) + (slot >> 2) * 144) & 0xfff;
 		const int r = (ls >> 5) & 15; // raster line within the character row
 		const bool double_wide = BIT(ls, 9);
-		const bool in_cursor_row = cursor_on && y >= cursor.min_y && y <= cursor.max_y;
+		const bool in_cursor_row = cursor_on && y >= cursor.top() && y <= cursor.bottom();
 		u32 *p = &bitmap.pix(y);
 
 		for (int col = 0; col < cols; col += (double_wide ? 2 : 1))
@@ -224,10 +227,6 @@ void adm36_state::machine_start()
 	save_item(NAME(m_dsr));
 }
 
-void adm36_state::machine_reset()
-{
-}
-
 void adm36_state::pio_pa_w(u8 data)
 {
 	// Port A (schematic sheet 3): bit 0 EADI, 1 BRI (brightness, pulse width), 2 CRBK (cursor
@@ -277,6 +276,9 @@ void adm36_state::hsyn_w(int state)
 	// lasts N + 1 lines, which is what makes the firmware's row list add up to the 262 lines
 	// the VTAC is programmed for.  (U40 clocks on the falling edge, from U62's pending DHT;
 	// that differs from the code below only if IOCS7 lands inside the pulse.)
+	// the VTAC also writes 0 whenever it recomputes its timing, so act on changes only
+	if (bool(state) == m_hsyn)
+		return;
 	m_hsyn = bool(state);
 	if (state)
 	{
@@ -288,7 +290,7 @@ void adm36_state::hsyn_w(int state)
 	// HSYN has ended: the next scan line is drawn with whatever the latches hold now (the
 	// handler cannot have changed them yet, it runs after the NMI at the start of HSYN)
 	int line = m_screen->vpos();
-	if (m_screen->hpos() > m_screen->visible_area().max_x)
+	if (m_screen->hpos() > m_screen->visible_area().right())
 		line++;
 	line %= std::min<int>(m_screen->height(), std::size(m_line));
 
@@ -462,7 +464,7 @@ void adm36_state::adm36(machine_config &config)
 
 
 ROM_START(adm36)
-	ROM_REGION(0x3000, "maincpu", 0)
+	ROM_REGION(0x3000, "maincpu", ROMREGION_ERASEFF) // V1.60 leaves 0x2800-0x2fff empty
 	ROM_DEFAULT_BIOS("v170")
 	ROM_SYSTEM_BIOS(0, "v170", "V1.70")
 	ROMX_LOAD("u71_136261-012.bin", 0x0000, 0x2000, CRC(f08315c7) SHA1(3943a5fc587e690df81aa9694e6e452673ec5513), ROM_BIOS(0))
