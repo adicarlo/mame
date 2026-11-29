@@ -52,6 +52,7 @@ private:
 	void pio_pb_w(u8 data);
 	void vsyn_w(int state);
 	void hsyn_w(int state);
+	void update_rc();
 	void u28_w(u8 data);
 	void iocs6_w(u8 data);
 	void iocs7_w(u8 data);
@@ -79,7 +80,8 @@ private:
 	u8 m_u48 = 0; // 74LS191 raster line counter (counts up)
 	u8 m_u63 = 0; // 74LS191 row length counter (counts down)
 	bool m_rclken = true; // U40 74LS113: raster counter enable
-	bool m_rc_low = false; // U63 ripple clock output asserted: NMI at the next HSYN
+	bool m_hsyn = false; // VTAC HSYNC pulse in progress (U63's clock, /HSYN, is low)
+	bool m_rc_low = false; // U63 ripple clock output (/RC, wired to the Z80 /NMI) is low
 	// Per-scan-line row state as latched at the start of each line: bits 0-4 row slot,
 	// bits 5-8 raster line within the character row, bit 9 double-wide, bit 10 double-high,
 	// bit 11 valid
@@ -214,6 +216,7 @@ void adm36_state::machine_start()
 	save_item(NAME(m_u48));
 	save_item(NAME(m_u63));
 	save_item(NAME(m_rclken));
+	save_item(NAME(m_hsyn));
 	save_item(NAME(m_rc_low));
 	save_item(NAME(m_line));
 	save_item(NAME(m_vsyn));
@@ -269,19 +272,16 @@ void adm36_state::hsyn_w(int state)
 	// Row sequencer (schematic sheet 2).  The Z80 NMI handler (0x0066) sends two bytes per
 	// text row: byte 0 to IOCS6 and byte 1 to IOCS7 (see iocs6_w/iocs7_w).  HSYN clocks
 	// U61/U62's second stage, the raster latch U44, the row length counter U63 and the
-	// double-high flip-flop U40.  The exact HSYN edge each part uses is not legible on the
-	// drawing; the edges below are chosen so a row lasts (high nibble + 1) lines, which is
-	// what makes the firmware's row list add up to the 262 lines the VTAC is programmed for.
-	// Inferred.
+	// double-high flip-flop U40.  U17 inverts the VTAC's HSYNC into /HSYN, and U61, U44 and
+	// U63 clock on its rising edge, the end of the pulse.  So a row loaded with length N
+	// lasts N + 1 lines, which is what makes the firmware's row list add up to the 262 lines
+	// the VTAC is programmed for.  (U40 clocks on the falling edge, from U62's pending DHT;
+	// that differs from the code below only if IOCS7 lands inside the pulse.)
+	m_hsyn = bool(state);
 	if (state)
 	{
-		// U63's ripple clock output (/RC) goes low when the count is 0 and its clock is low,
-		// and is wired to the Z80 NMI input
-		if (m_rc_low)
-		{
-			m_rc_low = false;
-			m_maincpu->pulse_input_line(INPUT_LINE_NMI, attotime::zero);
-		}
+		// /HSYN low: U63's clock is low, so /RC can go low and raise the NMI
+		update_rc();
 		return;
 	}
 
@@ -303,9 +303,22 @@ void adm36_state::hsyn_w(int state)
 	// length counter stands still.  The firmware sends 0x20 to IOCS7 at reset, so no NMI
 	// comes until it has loaded a real row descriptor.
 	if (!BIT(m_u61, 5))
-	{
 		m_u63 = (m_u63 - 1) & 15;
-		m_rc_low = (m_u63 == 0);
+	update_rc(); // clock high again: /RC ends
+}
+
+void adm36_state::update_rc()
+{
+	// U63 (74LS191) /RC is a NAND of the inverted clock, MAX/MIN and the inverted count
+	// enable, and MAX/MIN decodes the count outputs directly (TI SDLS072, p. 1 and the p. 4
+	// logic diagram).  So in down mode /RC is low while the clock is low, the count is 0
+	// and /ENG (U61 Q3) is low, whether the 0 came from counting or from a load.  The Z80
+	// takes the NMI on the falling edge.
+	const bool rc_low = m_hsyn && (m_u63 == 0) && !BIT(m_u61, 5);
+	if (rc_low != m_rc_low)
+	{
+		m_rc_low = rc_low;
+		m_maincpu->set_input_line(INPUT_LINE_NMI, rc_low ? ASSERT_LINE : CLEAR_LINE);
 	}
 }
 
@@ -317,7 +330,7 @@ void adm36_state::iocs6_w(u8 data)
 	m_u48 = data & 15;
 	m_u63 = data >> 4;
 	m_rclken = true;
-	m_rc_low = false;
+	update_rc(); // the load is asynchronous: a 0 during the HSYN pulse pulls /RC low at once
 }
 
 void adm36_state::iocs7_w(u8 data)
