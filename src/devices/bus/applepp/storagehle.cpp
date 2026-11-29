@@ -35,6 +35,8 @@
 #include "emu.h"
 #include "storagehle.h"
 
+#include "multibyte.h"
+
 #include <bit>
 
 #define LOG_COMMAND (1U << 1)
@@ -450,12 +452,12 @@ applepp_profile_device::applepp_profile_device(const machine_config &mconfig, co
 
   Apple's "Widget Firmware Specification" 1.0 (Oct 1983) and 2.0 (May
   1984), and the controller source listing ("Widget-10: System-Code: Rev
-  1-A.4.2", Dec 1983; bitsavers apple/disk/widget).  The Widget keeps the
-  ProFile's lines and handshake and its read, write and write-verify
-  commands ($00-$02), and adds two kinds of command whose first byte has
-  the type in its high nibble and the count of the bytes that follow in
-  its low nibble, the last of them a check byte, the complement of the
-  sum of the others:
+  1-A.4.2", Dec 1983; bitsavers apple/disk/widget/firmware/code).  The
+  Widget keeps the ProFile's lines and handshake and its read, write and
+  write-verify commands ($00-$02), and adds two kinds of command whose
+  first byte has the type in its high nibble and the count of the bytes
+  that follow in its low nibble, the last of them a check byte, the
+  complement of the sum of the others:
 
     $1n  diagnostic: instruction byte, parameters; the response is the
          instruction plus 2
@@ -470,22 +472,74 @@ applepp_profile_device::applepp_profile_device(const machine_config &mconfig, co
   and on a response it didn't expect.  A command the controller can't
   take aborts it: back to $01, with bit 0 of status bytes 1 and 2 set.
 
-  Block $FFFFFF is the identity, $FFFFFE the spare table (the other way
-  round from a ProFile).  A Widget-10 has 19456 blocks:
-  chdman createhd -o widget.chd -chs 512,2,19 -ss 532
+  The image is the disk as the controller lays it out: 514 cylinders, 2
+  heads, 19 sectors a track, each sector the 6-byte header (cylinder,
+  head << 6 | sector, then the complement of the three) and the 532-byte
+  block, kept in the order the sectors pass the heads:
+  chdman createhd -o widget.chd -chs 514,2,19 -ss 538
+  A new image is an unformatted drive: no headers and no spare table,
+  so only the diagnostic commands work until Format_Track has been run
+  over every track and Init_SpareTable has written the table.
 
-  Not modelled: the diagnostic read, header read and write by physical
-  address, formatting, the spare table on the disk (it's made up on each
-  read, and a write is dropped), the servo.
+  Of the 19532 physical blocks (cylinder * 38 + head * 19 + sector
+  index) every 256th is a spare and the rest hold the 19456 logical
+  blocks in order (CnvrtLogical, SrchSpTabl).  A track's sector index
+  goes through the interleave map in the spare table to the sector
+  number in the header.  The spare table lives in two spare blocks,
+  found at power-on by their fences and checksum, the newer by its run
+  number, and rewritten with the next run number whenever it changes.
+  Block $FFFFFF is the identity, $FFFFFE the spare table (the other way
+  round from a ProFile).
+
+  Not modelled: media errors, and with them sparing, bad blocks and the
+  retry count; rotation, so the sector order on a track and the format
+  offset only decide which header a header read finds; the servo; the
+  self-test besides the spare table search, and its time with BSY held.
 
 ***************************************************************************/
 
 namespace {
 
-// Abort codes, the caller's address in the controller (FS 2.0 p43-44)
+// Abort codes, the caller's address in the controller (FS 2.0 p43-44,
+// FS 1.0 appendix C)
 constexpr u16 ABORT_CHECKBYTE = 0x1204;
+constexpr u16 ABORT_SELFTEST = 0x1216;
 constexpr u16 ABORT_HOST_NAK = 0x02ea;
 constexpr u16 ABORT_BAD_BLOCK = 0x21e7;
+constexpr u16 ABORT_MAP = 0x18a8;
+constexpr u16 ABORT_RESTORE = 0x1b5f;
+constexpr u16 ABORT_SERVO = 0x2688;
+constexpr u16 ABORT_SPARE_WRITE = 0x2483;
+constexpr u16 ABORT_SPARE_FIND = 0x2493;
+
+// Widget-10 (Defs2 W_10MB)
+constexpr unsigned CYLINDERS = 514, HEADS = 2, SECTORS = 19;
+constexpr u32 MAX_LOGICAL = 0x4bff;
+constexpr unsigned SPARES = 76;
+constexpr unsigned PARK_CYLINDER = 0x235;
+constexpr unsigned HEADER_SIZE = 6;
+constexpr u8 FORMAT_FILL = 0xc6; // Zero_Fmt
+
+// The spare table (Defs2 SpareArray)
+constexpr unsigned SPR_STAMP = 0x004, SPR_OFFSET = 0x008, SPR_INTERLEAVE = 0x009, SPR_HEADPTR = 0x00a;
+constexpr unsigned SPR_BAD = 0x08b, SPR_BITMAP = 0x08c, SPR_HEAP = 0x096;
+constexpr unsigned SPR_MAP = 0x1c6, SPR_CHECKSUM = 0x1d9, SPR_FENCE2 = 0x1db, SPR_LENGTH = 0x1df;
+constexpr unsigned SPR_BLOCKID = 512;
+
+// The logical numbers the two copies are filed under (Spr(0), Spr(1))
+constexpr u32 SPR_BLOCKS[2] = { 0x001955, 0x0032aa };
+
+// Heap elements: status, two token bytes, next.  The status has the end
+// of chain, used, useable and spare (else bad block) bits and the type.
+constexpr u8 E_NIL = 0x80, E_USED = 0x40, E_USEABLE = 0x20, E_SPARE = 0x10, E_TYPE = 0x0e;
+constexpr u8 T_USER = 0x02, T_SPRTBL = 0x08;
+
+const u8 PASSWORD[4] = { 0xf0, 0x78, 0x3c, 0x1e };
+
+// Format_Track's interleave parameter 0-6 as a step in sectors (Format
+// InterTable, 10 MB); Init_SprTbl's default map steps by Map_Dflt
+const u8 INTERLEAVE[7] = { 2, 1, 7, 10, 8, 13, 3 };
+constexpr u8 MAP_DEFAULT = 0x0c;
 
 }
 
@@ -504,9 +558,22 @@ void applepp_widget_device::device_start()
 	save_item(NAME(m_last_lba));
 	save_item(NAME(m_sys_failed));
 	save_item(NAME(m_abort_code));
-	save_item(NAME(m_seek));
+	save_item(NAME(m_cylinder));
+	save_item(NAME(m_head));
+	save_item(NAME(m_sector));
+	save_item(NAME(m_recovery));
+	save_item(NAME(m_selftest));
+	save_item(NAME(m_spare));
+
+	m_cylinder = 0;
+	m_head = m_sector = 0;
+	m_recovery = true;
+	m_selftest = 0x01;
+	std::fill(std::begin(m_spare), std::end(m_spare), 0);
 }
 
+// A Lisa reset reaches the drive only as CRES/; the drive keeps its
+// spare table and self-test result
 void applepp_widget_device::device_reset()
 {
 	applepp_storage_device::device_reset();
@@ -516,7 +583,31 @@ void applepp_widget_device::device_reset()
 	m_lba = m_last_lba = 0;
 	m_sys_failed = false;
 	m_abort_code = 0;
-	std::fill(std::begin(m_seek), std::end(m_seek), 0);
+}
+
+std::error_condition applepp_widget_device::image_load(device_image_interface &image)
+{
+	const auto &info = m_image->get_info();
+	if(info.sectorbytes != HEADER_SIZE + BLOCK_SIZE || info.cylinders != CYLINDERS || info.heads != HEADS || info.sectors != SECTORS)
+		return image_error::INVALIDIMAGE;
+	m_connector->pchk_set(0);
+	power_on();
+	return std::error_condition();
+}
+
+// What the controller does after a power reset or Soft_Reset that the
+// host can see: it looks for the spare table and, finding one, writes it
+// back with the next run number (Load_SprTbl; FS 1.0 p51 self-test step
+// 7, "find both spare tables and write verify them")
+void applepp_widget_device::power_on()
+{
+	m_cylinder = 0;
+	m_head = m_sector = 0;
+	m_recovery = true;
+	m_reset_status = true;
+	m_selftest = load_spare_table() ? 0x00 : 0x01;
+	if(!m_selftest)
+		update_spare_table();
 }
 
 // The bytes a command takes, the first one included.  The controller
@@ -540,6 +631,11 @@ bool applepp_widget_device::command_valid() const
 	for(unsigned i = 0; i != length; i++)
 		sum += m_command[i];
 	return sum == 0xff;
+}
+
+bool applepp_widget_device::password_ok(unsigned offset) const
+{
+	return std::equal(std::begin(PASSWORD), std::end(PASSWORD), m_command + offset);
 }
 
 void applepp_widget_device::recv_command(u8 data)
@@ -568,38 +664,51 @@ u8 applepp_widget_device::abort(u16 code)
 u8 applepp_widget_device::response()
 {
 	if(m_state == RECV_CMD) {
-		switch(m_command[0] >> 4) {
-		case 0x0:
+		const u8 type = m_command[0] >> 4;
+
+		// With the self-test failed only the diagnostic commands run
+		// (Start_Command)
+		if((type == 0x0 || type == 0x2) && m_selftest)
+			return abort(ABORT_SELFTEST);
+
+		switch(type) {
+		case 0x0: {
 			if(m_command[0] > 0x02)
 				return abort(0);
+			const u32 block = (m_command[1] << 16) | (m_command[2] << 8) | m_command[3];
+			// Get_Type: past the last block only the two special
+			// blocks, and only to read
+			if(block > MAX_LOGICAL && (m_command[0] || block < 0xfffffe)) {
+				set_status(0x01, 0x01, 0x40);
+				m_abort_code = ABORT_BAD_BLOCK;
+				return 0x01;
+			}
 			return m_command[0] + 2;
+		}
 
 		case 0x1:
 			if(!command_valid())
 				return abort(ABORT_CHECKBYTE);
-			if(m_command[1] > 0x13)
-				return abort(0);
-			if(m_command[1] == 0x07) {
-				// Soft_Reset doesn't answer; inferred: it comes back as
-				// from a reset, ready for a command
-				m_reset_status = true;
-				m_nak = false;
-				return 0x01;
-			}
-			return m_command[1] + 2;
+			return diagnostic_response();
 
-		case 0x2:
+		case 0x2: {
 			if(!command_valid())
 				return abort(ABORT_CHECKBYTE);
 			if(m_command[0] == 0x26 && m_command[1] == 0x00 && m_command[2]) {
 				m_sys = SYS_READ;
 				m_left = m_command[2];
 				m_lba = (m_command[3] << 16) | (m_command[4] << 8) | m_command[5];
+				if(m_lba > MAX_LOGICAL)
+					return abort(ABORT_BAD_BLOCK);
 				return 0x22;
 			}
-			if(m_command[0] == 0x25 && m_command[1] == 0x02)
+			if(m_command[0] == 0x25 && m_command[1] == 0x02) {
+				if(((m_command[2] << 16) | (m_command[3] << 8) | m_command[4]) > MAX_LOGICAL)
+					return abort(ABORT_BAD_BLOCK);
 				return 0x24;
+			}
 			return abort(0);
+		}
 
 		default:
 			// FreeProcess as a command byte ($Fx)
@@ -610,13 +719,15 @@ u8 applepp_widget_device::response()
 
 	if(m_state == RECV_DATA) {
 		if(m_sys == SYS_NONE && m_command[0] == 0x26 && m_command[1] == 0x01) {
+			if(m_selftest)
+				return abort(ABORT_SELFTEST);
 			if(!command_valid())
 				return abort(ABORT_CHECKBYTE);
-			if(!m_command[2])
-				return abort(0);
+			m_lba = (m_command[3] << 16) | (m_command[4] << 8) | m_command[5];
+			if(!m_command[2] || m_lba > MAX_LOGICAL)
+				return abort(m_command[2] ? ABORT_BAD_BLOCK : 0);
 			m_sys = SYS_WRITE;
 			m_left = m_command[2];
-			m_lba = (m_command[3] << 16) | (m_command[4] << 8) | m_command[5];
 		}
 		// Inferred: a write that failed is reported at the next
 		// handshake, even with more blocks sent
@@ -624,6 +735,17 @@ u8 applepp_widget_device::response()
 			return m_sys_failed ? 0xa3 : 0x27;
 		if(m_sys == SYS_WRITE)
 			return 0x23;
+
+		// The diagnostic writes act on the data once it's all in
+		if(m_command[0] == 0x16 && m_command[1] == 0x0e) {
+			// Write_SpareTable: the table is taken as it comes, the run
+			// number counts on from the host's
+			if(!password_ok(2))
+				return abort(0);
+			std::copy_n(m_buffer + STATUS_SIZE, SPR_LENGTH, m_spare);
+			if(!update_spare_table())
+				return 0x01;
+		}
 		return 0x06;
 	}
 
@@ -633,6 +755,66 @@ u8 applepp_widget_device::response()
 		return m_sys_failed ? 0xa3 : 0x27;
 	m_sys = SYS_NONE;
 	return 0x01;
+}
+
+// The commands that change the drive's state do it before they answer
+u8 applepp_widget_device::diagnostic_response()
+{
+	switch(m_command[1]) {
+	case 0x04: // Send_Seek: no range check, a cylinder the heads can't
+		// reach is a servo error
+		m_cylinder = (m_command[2] << 8) | m_command[3];
+		m_head = m_command[4] ? 1 : 0;
+		m_sector = m_command[5];
+		if(m_cylinder > PARK_CYLINDER) {
+			set_status(0x03, 0x01, 0x00);
+			m_abort_code = ABORT_SERVO;
+			return 0x01;
+		}
+		break;
+
+	case 0x05: // Send_Restore: data or format recal
+		if(m_command[2] != 0x40 && m_command[2] != 0x70)
+			return abort(ABORT_RESTORE);
+		break;
+
+	case 0x06: // Set_Recovery
+		m_recovery = m_command[2] != 0;
+		break;
+
+	case 0x07: // Soft_Reset: as from power on, no answer; inferred: it
+		// comes back ready for a command
+		power_on();
+		m_nak = false;
+		m_sys = SYS_NONE;
+		return 0x01;
+
+	case 0x0f: { // Format_Track offset interleave password
+		if(!password_ok(4))
+			return abort(0);
+		if(m_command[3] > 6)
+			return abort(0);
+		format_track(m_command[2], INTERLEAVE[m_command[3]]);
+		break;
+	}
+
+	case 0x10: // Init_SpareTable offset interleave password
+		if(!password_ok(4))
+			return abort(0);
+		init_spare_table(m_command[2], m_command[3]);
+		if(!update_spare_table())
+			return 0x01;
+		break;
+
+	case 0x13: // Scan: needs the spare table
+		if(m_selftest)
+			return abort(ABORT_SELFTEST);
+		break;
+	}
+
+	if(m_command[1] > 0x13)
+		return abort(0);
+	return m_command[1] + 2;
 }
 
 void applepp_widget_device::host_reply(u8 data)
@@ -651,12 +833,19 @@ void applepp_widget_device::host_reply(u8 data)
 	}
 }
 
+void applepp_widget_device::send_block()
+{
+	m_state = SEND_DATA;
+	m_index = 0;
+	m_count = STATUS_SIZE + BLOCK_SIZE;
+}
+
 void applepp_widget_device::accept_response()
 {
 	u8 *const data = m_buffer + STATUS_SIZE;
 	const u8 type = m_command[0] >> 4;
 
-	// The ProFile commands and the handshakes they share
+	// The ProFile commands and the handshakes everything shares
 	if(type == 0x0 || m_response == 0x01 || m_response == 0x06) {
 		if(m_response == 0x06 && m_command[0] == 0x25) {
 			// Sys_WrVer's block number starts a byte later
@@ -665,8 +854,13 @@ void applepp_widget_device::accept_response()
 			send_status();
 			m_ready_timer->adjust(ACCESS_TIME);
 		} else if(m_response == 0x06 && m_command[0] == 0x16) {
-			// Write_SpareTable: the table isn't kept
+			// Write_SpareTable, done before the answer
 			set_status(0x00, 0x00, 0x00);
+			send_status();
+			m_ready_timer->adjust(ACCESS_TIME);
+		} else if(m_response == 0x06 && m_command[0] == 0x12) {
+			// Diag_Write at the last seek address
+			physical_status(access(m_cylinder, m_head, m_sector, true));
 			send_status();
 			m_ready_timer->adjust(ACCESS_TIME);
 		} else {
@@ -683,10 +877,8 @@ void applepp_widget_device::accept_response()
 		m_last_lba = m_lba;
 		read_block(m_lba++);
 		// The controller stops a multi-block read at an error
-		m_left = (m_buffer[0] & 0x01) ? 0 : m_left - 1;
-		m_state = SEND_DATA;
-		m_index = 0;
-		m_count = STATUS_SIZE + BLOCK_SIZE;
+		m_left = ((m_buffer[0] & 0x01) || m_lba > MAX_LOGICAL) ? 0 : m_left - 1;
+		send_block();
 		m_ready_timer->adjust(ACCESS_TIME);
 		return;
 
@@ -696,7 +888,7 @@ void applepp_widget_device::accept_response()
 		if(m_buffer[0] & 0x01) {
 			m_sys = SYS_WRITE_END;
 			m_sys_failed = true;
-		} else if(!--m_left) {
+		} else if(!--m_left || m_lba > MAX_LOGICAL) {
 			m_sys = SYS_WRITE_END;
 			m_sys_failed = false;
 		}
@@ -723,12 +915,9 @@ void applepp_widget_device::accept_response()
 	// Diagnostic commands: the instruction is the response less 2
 	switch(m_command[1]) {
 	case 0x00: // Read_ID
-		std::fill_n(data, BLOCK_SIZE, 0);
 		build_id(data);
 		set_status(0x00, 0x00, 0x00);
-		m_state = SEND_DATA;
-		m_index = 0;
-		m_count = STATUS_SIZE + BLOCK_SIZE;
+		send_block();
 		break;
 
 	case 0x01: // Read_Controller_Status
@@ -741,23 +930,29 @@ void applepp_widget_device::accept_response()
 		send_status();
 		break;
 
-	case 0x04: // Send_Seek
-		std::copy_n(m_command + 2, 4, m_seek);
-		set_status(0x00, 0x00, 0x00);
-		send_status();
+	case 0x09: // Diag_Read at the last seek address
+		physical_status(access(m_cylinder, m_head, m_sector, false));
+		send_block();
 		break;
 
-	case 0x0d: // Read_SpareTable
-		build_widget_spare_table(data);
+	case 0x0a: // Diag_ReadHeader: the header, the gap and the block
+		read_header(m_command[2]);
 		set_status(0x00, 0x00, 0x00);
 		m_state = SEND_DATA;
 		m_index = 0;
-		m_count = STATUS_SIZE + BLOCK_SIZE;
+		m_count = STATUS_SIZE + HEADER_SIZE + 7 + BLOCK_SIZE + 2;
 		break;
 
+	case 0x0b: // Diag_Write: the block follows
 	case 0x0e: // Write_SpareTable: the table follows
 		m_state = RECV_DATA;
 		m_index = 0;
+		break;
+
+	case 0x0d: // Read_SpareTable
+		spare_block(data);
+		set_status(0x00, 0x00, 0x00);
+		send_block();
 		break;
 
 	case 0x11: // Read_Abort_Status: the status, then 16 bytes of
@@ -770,17 +965,9 @@ void applepp_widget_device::accept_response()
 		m_count = STATUS_SIZE + 16;
 		break;
 
-	case 0x09: // Diag_Read
-	case 0x0a: // Diag_ReadHeader
-	case 0x0b: // Diag_Write
-		logerror("diagnostic %02x not modelled\n", m_command[1]);
-		set_status(0x01, 0x00, 0x00);
-		send_status();
-		break;
-
 	default:
-		// Servo command, restore, recovery, park, auto offset, format,
-		// spare table init, servo reset and scan: nothing to do here
+		// Seek, restore, recovery, park, auto offset, format, spare
+		// table init, servo, scan: done, or nothing for a model to do
 		set_status(0x00, 0x00, 0x00);
 		send_status();
 		break;
@@ -789,7 +976,7 @@ void applepp_widget_device::accept_response()
 }
 
 // The four bytes a Read_Controller_Status request returns in place of the
-// status (FS 2.0 p9-16); the internal and register states read as idle
+// status (FS 2.0 p9-16)
 void applepp_widget_device::controller_status(u8 request)
 {
 	switch(request) {
@@ -803,17 +990,113 @@ void applepp_widget_device::controller_status(u8 request)
 		break;
 	case 0x02: // Current_Seek_Address
 	case 0x07: // Last_Seek_Address
-		std::copy_n(m_seek, 4, m_buffer);
+		m_buffer[0] = m_cylinder >> 8;
+		m_buffer[1] = m_cylinder;
+		m_buffer[2] = m_head;
+		m_buffer[3] = m_sector;
 		break;
 	case 0x03: // Current_Cylinder
-		m_buffer[0] = m_seek[0];
-		m_buffer[1] = m_seek[1];
+		m_buffer[0] = m_cylinder >> 8;
+		m_buffer[1] = m_cylinder;
+		m_buffer[2] = m_buffer[3] = 0;
+		break;
+	case 0x05: // State_Registers: byte 1 is the self-test result, bit 0
+		// no spare table found
+		m_buffer[0] = 0;
+		m_buffer[1] = m_selftest;
 		m_buffer[2] = m_buffer[3] = 0;
 		break;
 	default:
+		// Internal and exception registers read as idle
 		std::fill_n(m_buffer, STATUS_SIZE, 0);
 		break;
 	}
+}
+
+// One sector as stored: header, then block
+offs_t applepp_widget_device::sector_index(unsigned cylinder, unsigned head, unsigned slot) const
+{
+	return (cylinder * HEADS + head) * SECTORS + slot;
+}
+
+bool applepp_widget_device::header_matches(const u8 *header, unsigned cylinder, unsigned head, unsigned sector) const
+{
+	return header[0] == u8(cylinder >> 8) && header[1] == u8(cylinder) && header[2] == ((head << 6) | sector)
+		&& header[3] == u8(~header[0]) && header[4] == u8(~header[1]) && header[5] == u8(~header[2]);
+}
+
+// The sector on a track whose header carries this number, as the
+// controller finds it after up to two revolutions
+int applepp_widget_device::find_sector(unsigned cylinder, unsigned head, unsigned sector, u8 *dest)
+{
+	if(!m_image->exists() || cylinder >= CYLINDERS)
+		return -1;
+	for(unsigned slot = 0; slot != SECTORS; slot++)
+		if(m_image->read(sector_index(cylinder, head, slot), dest) && header_matches(dest, cylinder, head, sector))
+			return slot;
+	return -1;
+}
+
+// Read the block with this header into the buffer, or write the buffer
+// to it; false if the header isn't there
+bool applepp_widget_device::access(unsigned cylinder, unsigned head, unsigned sector, bool write)
+{
+	u8 raw[HEADER_SIZE + BLOCK_SIZE];
+	const int slot = find_sector(cylinder, head, sector, raw);
+	if(slot < 0)
+		return false;
+	if(write) {
+		std::copy_n(m_buffer + STATUS_SIZE, BLOCK_SIZE, raw + HEADER_SIZE);
+		return m_image->write(sector_index(cylinder, head, slot), raw);
+	}
+	std::copy_n(raw + HEADER_SIZE, BLOCK_SIZE, m_buffer + STATUS_SIZE);
+	return true;
+}
+
+// A physical block: cylinder, head and sector index, which the
+// interleave map turns into the header's sector number
+bool applepp_widget_device::access_physical(u32 block, bool write)
+{
+	const unsigned cylinder = block / (HEADS * SECTORS);
+	const unsigned head = (block / SECTORS) % HEADS;
+	return access(cylinder, head, m_spare[SPR_MAP + block % SECTORS], write);
+}
+
+// Without a matching header: read error, no header and failed in byte 0,
+// header timeout in byte 3 (Read_Common NoHdr_State, Data_Ex_Handler);
+// with recovery off the controller doesn't get as far as the no header
+// bit
+void applepp_widget_device::physical_status(bool ok)
+{
+	if(ok)
+		set_status(0x00, 0x00, 0x00);
+	else {
+		set_status(m_recovery ? 0x0d : 0x09, 0x00, 0x00);
+		m_buffer[3] = 0x20;
+	}
+}
+
+// CnvrtLogical: a block filed in the spare table lives in a spare;
+// otherwise the logical blocks run in order around a spare every 256
+u32 applepp_widget_device::physical_block(u32 logical, u8 type) const
+{
+	u8 next = m_spare[SPR_HEADPTR + ((logical >> 10) & 0x7f)];
+	for(unsigned guard = 0; !(next & 0x80) && next < SPARES && guard != SPARES; guard++) {
+		const u8 *const e = m_spare + SPR_HEAP + 4 * next;
+		const u16 token = ((e[1] & 0x03) << 8) | e[2];
+		if((e[0] & E_USED) && (e[0] & E_USEABLE) && (e[0] & E_TYPE) == type && token == (logical & 0x3ff)) {
+			if(e[0] & E_SPARE)
+				return (next + 1) * 256;
+			break; // a bad block stays where it is
+		}
+		if(e[0] & E_NIL)
+			break;
+		next = e[3];
+	}
+	u32 physical = logical + (logical >> 8);
+	if(((physical >> 8) & 0xff) != ((logical >> 8) & 0xff))
+		physical++;
+	return physical;
 }
 
 void applepp_widget_device::read_block(u32 block)
@@ -821,76 +1104,189 @@ void applepp_widget_device::read_block(u32 block)
 	u8 *const data = m_buffer + STATUS_SIZE;
 
 	if(block == 0xffffff) {
-		std::fill_n(data, BLOCK_SIZE, 0);
 		build_id(data);
 		set_status(0x00, 0x00, 0x00);
 	} else if(block == 0xfffffe) {
-		build_widget_spare_table(data);
+		spare_block(data);
 		set_status(0x00, 0x00, 0x00);
-	} else {
-		applepp_storage_device::read_block(block);
-		if(block >= blocks())
-			m_abort_code = ABORT_BAD_BLOCK;
+	} else
+		physical_status(access_physical(physical_block(block, T_USER), false));
+}
+
+void applepp_widget_device::write_block(u32 block)
+{
+	if(m_index > BLOCK_SIZE + 1) {
+		// The fence after the buffer caught an overlong write
+		set_status(0x41, 0x00, 0x00);
+		return;
+	}
+	physical_status(access_physical(physical_block(block, T_USER), true));
+}
+
+// Diag_ReadHeader: the controller waits for this many sector marks and
+// reads whatever passes, header match or not; inferred: the mark count
+// picks the sector in order from index
+void applepp_widget_device::read_header(u8 mark)
+{
+	u8 *const dest = m_buffer + STATUS_SIZE;
+	std::fill_n(dest, HEADER_SIZE + 7 + BLOCK_SIZE + 2, 0);
+	if(!m_image->exists() || m_cylinder >= CYLINDERS || mark >= SECTORS)
+		return;
+	u8 raw[HEADER_SIZE + BLOCK_SIZE];
+	if(!m_image->read(sector_index(m_cylinder, m_head, mark), raw))
+		return;
+	std::copy_n(raw, HEADER_SIZE, dest);
+	std::copy_n(raw + HEADER_SIZE, BLOCK_SIZE, dest + HEADER_SIZE + 7);
+}
+
+// Format_Track on the last seek address: new headers, the step between
+// sector numbers set by the interleave, the first after `offset` sector
+// marks, and the fill pattern in every block
+void applepp_widget_device::format_track(u8 offset, u8 step)
+{
+	if(!m_image->exists() || m_cylinder >= CYLINDERS)
+		return;
+	u8 raw[HEADER_SIZE + BLOCK_SIZE];
+	std::fill(std::begin(raw), std::end(raw), FORMAT_FILL);
+	for(unsigned i = 0; i != SECTORS; i++) {
+		const u8 sector = (i * step) % SECTORS;
+		raw[0] = m_cylinder >> 8;
+		raw[1] = m_cylinder;
+		raw[2] = (m_head << 6) | sector;
+		raw[3] = ~raw[0];
+		raw[4] = ~raw[1];
+		raw[5] = ~raw[2];
+		m_image->write(sector_index(m_cylinder, m_head, (offset + i) % SECTORS), raw);
 	}
 }
 
-// Neither special block takes a write
-void applepp_widget_device::write_block(u32 block)
+// Init_SprTbl: an empty table but for the two copies of itself, each in
+// the spare slot nearest its own number
+void applepp_widget_device::init_spare_table(u8 offset, u8 interleave)
 {
-	if(block >= 0xfffffe && m_index <= BLOCK_SIZE + 1) {
-		set_status(0x01, 0x00, 0x40);
-		m_abort_code = ABORT_BAD_BLOCK;
-	} else
-		applepp_storage_device::write_block(block);
+	std::fill(std::begin(m_spare), std::end(m_spare), 0);
+	std::copy(std::begin(PASSWORD), std::end(PASSWORD), m_spare);
+	m_spare[SPR_OFFSET] = offset;
+	m_spare[SPR_INTERLEAVE] = interleave;
+	std::fill_n(m_spare + SPR_HEADPTR, 128, 0x80);
+	for(u32 block : SPR_BLOCKS) {
+		const u8 slot = (block >> 8) & 0xff;
+		u8 *const e = m_spare + SPR_HEAP + 4 * slot;
+		e[0] = E_NIL | E_USED | E_USEABLE | E_SPARE | T_SPRTBL;
+		e[1] = (block >> 8) & 0x03;
+		e[2] = block;
+		e[3] = 0;
+		m_spare[SPR_HEADPTR + ((block >> 10) & 0x7f)] = slot;
+		// Inferred: the bitmap's bit order (SprUtils isn't listed)
+		m_spare[SPR_BITMAP + slot / 8] |= 0x80 >> (slot % 8);
+	}
+	for(unsigned i = 0; i != SECTORS; i++)
+		m_spare[SPR_MAP + i] = (i * MAP_DEFAULT) % SECTORS;
+	std::copy(std::begin(PASSWORD), std::end(PASSWORD), m_spare + SPR_FENCE2);
 }
 
-// Device_ID (FS 2.0 p7-8), with the values a Widget-10 with firmware $1A45
-// returns (dump in LisaEm's dc42-to-raw.c): two spares in use, holding the
-// spare table, then format offset 0 and interleave 1
-void applepp_widget_device::build_id(u8 *dest)
+u16 applepp_widget_device::spare_checksum(const u8 *table) const
 {
-	const u32 count = blocks();
-	static const u8 tail[] = {
+	u16 sum = 0;
+	for(unsigned i = 0; i != SPR_CHECKSUM; i++)
+		sum += table[i];
+	return sum;
+}
+
+// The spare table as a block: the table, then the block password at 512
+void applepp_widget_device::spare_block(u8 *dest) const
+{
+	std::fill_n(dest, BLOCK_SIZE, 0);
+	std::copy_n(m_spare, SPR_LENGTH, dest);
+	std::copy(std::begin(PASSWORD), std::end(PASSWORD), dest + SPR_BLOCKID);
+}
+
+// Load_SprTbl: every spare slot's track is read sector by sector, by
+// header number, for a block with both passwords and a good checksum;
+// of two, the higher run number wins
+bool applepp_widget_device::load_spare_table()
+{
+	if(!m_image->exists())
+		return false;
+
+	unsigned found = 0;
+	s32 best = 0;
+	u8 raw[HEADER_SIZE + BLOCK_SIZE];
+	for(unsigned slot = SPARES; slot && found < 2; slot--) {
+		const u32 block = slot * 256;
+		const unsigned cylinder = block / (HEADS * SECTORS);
+		const unsigned head = (block / SECTORS) % HEADS;
+		for(unsigned sector = 0; sector != SECTORS && found < 2; sector++) {
+			if(find_sector(cylinder, head, sector, raw) < 0)
+				continue;
+			const u8 *const table = raw + HEADER_SIZE;
+			if(!std::equal(std::begin(PASSWORD), std::end(PASSWORD), table)
+					|| !std::equal(std::begin(PASSWORD), std::end(PASSWORD), table + SPR_BLOCKID)
+					|| spare_checksum(table) != get_u16be(table + SPR_CHECKSUM))
+				continue;
+			const s32 stamp = s32(get_u32be(table + SPR_STAMP));
+			if(!found || stamp > best) {
+				best = stamp;
+				std::copy_n(table, SPR_LENGTH, m_spare);
+			}
+			found++;
+		}
+	}
+	return found;
+}
+
+// UpDate_SprTbl: next run number, new checksum, both copies written
+bool applepp_widget_device::update_spare_table()
+{
+	put_u32be(m_spare + SPR_STAMP, get_u32be(m_spare + SPR_STAMP) + 1);
+	put_u16be(m_spare + SPR_CHECKSUM, spare_checksum(m_spare));
+
+	for(u32 block : SPR_BLOCKS) {
+		const u32 physical = physical_block(block, T_SPRTBL);
+		if(physical % 256) {
+			// Not filed as a spare: nowhere to put it
+			set_status(0x01, 0x01, 0x00);
+			m_abort_code = ABORT_SPARE_FIND;
+			return false;
+		}
+		spare_block(m_buffer + STATUS_SIZE);
+		if(!access_physical(physical, true)) {
+			set_status(0x01, 0x01, 0x00);
+			m_abort_code = ABORT_SPARE_WRITE;
+			return false;
+		}
+	}
+	return true;
+}
+
+// Device_ID (FS 2.0 p7-8): the fixed Widget-10 values, firmware $1A45
+// as a real drive reports it (dump in LisaEm's dc42-to-raw.c), then the
+// spares in use, the bad blocks, and the format offset, interleave and
+// first two hash heads straight from the spare table
+void applepp_widget_device::build_id(u8 *dest) const
+{
+	static const u8 head[] = {
 		0x00, 0x01, 0x00,       // device type: Widget, 10 MB, system code
 		0x1a, 0x45,             // firmware revision
-		0x00, 0x00, 0x00,       // blocks, below
+		0x00, 0x4c, 0x00,       // blocks
 		0x02, 0x14,             // bytes per block
 		0x02, 0x02,             // cylinders
 		0x02,                   // heads
 		0x13,                   // sectors per track
 		0x00, 0x00, 0x4c,       // spares
-		0x00, 0x00, 0x02,       // spares in use
-		0x00, 0x00, 0x00,       // bad blocks
-		0x00, 0x01, 0x80, 0x80  // from the spare table: offset, interleave
 	};
-	u8 *p = std::copy_n("Widget-10    ", 13, dest);
-	p = std::copy(std::begin(tail), std::end(tail), p);
-	dest[0x12] = count >> 16;
-	dest[0x13] = count >> 8;
-	dest[0x14] = count;
-}
-
-// The spare table (FS 2.0 p29-31) of a freshly formatted drive: nothing
-// spared, interleave 1.  The Lisa OS checks the interleave and the start
-// of the soft interleave map ($000C0511 at 454, PROFILEASM W_IMAP); the
-// rest of the map is inferred from it, a step of 12 sectors of 19
-void applepp_widget_device::build_widget_spare_table(u8 *dest)
-{
-	static const u8 fence[] = { 0xf0, 0x78, 0x3c, 0x1e };
+	unsigned used = 0;
+	for(unsigned i = 0; i != 10; i++)
+		used += std::popcount(m_spare[SPR_BITMAP + i]);
 
 	std::fill_n(dest, BLOCK_SIZE, 0);
-	std::copy(std::begin(fence), std::end(fence), dest);
-	dest[0x009] = 1;                     // format interleave
-	std::fill_n(dest + 0x00a, 128, 0x80); // empty hash chains
-	dest[0x08a] = 2;                     // spares in use
-	for(unsigned i = 0; i != 19; i++)
-		dest[0x1c6 + i] = (i * 12) % 19;
-	// Inferred: the checksum covers everything before it
-	u16 sum = 0;
-	for(unsigned i = 0; i != 0x1d9; i++)
-		sum += dest[i];
-	dest[0x1d9] = sum >> 8;
-	dest[0x1da] = sum;
-	std::copy(std::begin(fence), std::end(fence), dest + 0x1db);
-	std::copy(std::begin(fence), std::end(fence), dest + 0x200);
+	u8 *p = std::copy_n("Widget-10    ", 13, dest);
+	p = std::copy(std::begin(head), std::end(head), p);
+	*p++ = 0;
+	*p++ = 0;
+	*p++ = used;
+	*p++ = 0;
+	*p++ = 0;
+	*p++ = m_spare[SPR_BAD];
+	std::copy_n(m_spare + SPR_OFFSET, 4, p);
 }

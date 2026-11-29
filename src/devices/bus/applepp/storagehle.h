@@ -48,7 +48,7 @@ protected:
 	TIMER_CALLBACK_MEMBER(respond);
 	TIMER_CALLBACK_MEMBER(ready);
 
-	std::error_condition image_load(device_image_interface &image);
+	virtual std::error_condition image_load(device_image_interface &image);
 	void image_unload(device_image_interface &image);
 	void present(u8 data);
 	void start_handshake();
@@ -78,7 +78,9 @@ protected:
 	bool m_reset_status;
 	u16 m_index, m_count;
 	u8 m_command[10];
-	u8 m_buffer[STATUS_SIZE + BLOCK_SIZE]; // status, then the drive's block buffer
+	// Status, then the drive's block buffer, with room for a Widget header
+	// read (header, gap, block, CRC)
+	u8 m_buffer[STATUS_SIZE + 6 + 7 + BLOCK_SIZE + 2];
 };
 
 class applepp_profile_device : public applepp_storage_device
@@ -102,6 +104,7 @@ protected:
 	virtual void accept_response() override;
 	virtual void read_block(u32 block) override;
 	virtual void write_block(u32 block) override;
+	virtual std::error_condition image_load(device_image_interface &image) override;
 
 private:
 	enum : u8 {
@@ -111,12 +114,31 @@ private:
 		SYS_WRITE_END  // Sys_Write: all written, $27 or $A3 next
 	};
 
+	void power_on();
 	u8 command_length() const;
 	bool command_valid() const;
+	bool password_ok(unsigned offset) const;
 	u8 abort(u16 code);
-	void build_id(u8 *dest);
-	void build_widget_spare_table(u8 *dest);
+	u8 diagnostic_response();
+	void send_block();
 	void controller_status(u8 request);
+
+	offs_t sector_index(unsigned cylinder, unsigned head, unsigned slot) const;
+	bool header_matches(const u8 *header, unsigned cylinder, unsigned head, unsigned sector) const;
+	int find_sector(unsigned cylinder, unsigned head, unsigned sector, u8 *dest);
+	bool access(unsigned cylinder, unsigned head, unsigned sector, bool write);
+	bool access_physical(u32 block, bool write);
+	void physical_status(bool ok);
+	u32 physical_block(u32 logical, u8 type) const;
+	void read_header(u8 mark);
+	void format_track(u8 offset, u8 step);
+
+	void init_spare_table(u8 offset, u8 interleave);
+	u16 spare_checksum(const u8 *table) const;
+	void spare_block(u8 *dest) const;
+	bool load_spare_table();
+	bool update_spare_table();
+	void build_id(u8 *dest) const;
 
 	u8 m_sys;
 	u8 m_left;
@@ -124,7 +146,12 @@ private:
 	u32 m_last_lba;
 	bool m_sys_failed;
 	u16 m_abort_code;
-	u8 m_seek[4];
+	u16 m_cylinder; // the last seek address
+	u8 m_head;
+	u8 m_sector;
+	bool m_recovery;
+	u8 m_selftest;  // bit 0: no spare table found
+	u8 m_spare[0x1df];
 };
 
 
