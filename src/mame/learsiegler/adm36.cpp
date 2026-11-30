@@ -39,6 +39,7 @@ public:
 		, m_screen(*this, "screen")
 		, m_chargen(*this, "chargen")
 		, m_vram(*this, "vram%u", 0U)
+		, m_monitor(*this, "MONITOR")
 	{
 	}
 
@@ -73,6 +74,7 @@ private:
 	required_device<screen_device> m_screen;
 	required_region_ptr<u8> m_chargen;
 	required_shared_ptr_array<u8, 2> m_vram;
+	required_ioport m_monitor;
 
 	u8 m_pa = 0;
 	u8 m_u28 = 0; // 74LS273 U28 (IOCS5): bit 0 PGSEL, bit 1 FLREV, bit 3 C2, bit 4 C1, bit 6 unused HSYN-side output
@@ -107,9 +109,13 @@ u32 adm36_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, cons
 	// level for A : B : A+B is roughly 0.53 : 0.70 : 1.  The model assumes ideal 0.65 V
 	// junctions and beta 100 and ignores the monitor's own transfer curve, so the ratios are
 	// approximate.
-	static constexpr rgb_t DIM(0x88, 0x88, 0x88);
-	static constexpr rgb_t NORMAL(0xb2, 0xb2, 0xb2);
-	static constexpr rgb_t BOLD(0xff, 0xff, 0xff);
+	// The ordering option of a P31 green phosphor tube in place of the standard P4 white
+	// (User's Manual, Options) tints the same three levels; the P31 colour is approximate.
+	const rgb_t phosphor = BIT(m_monitor->read(), 0) ? rgb_t(0x33, 0xff, 0x33) : rgb_t::white();
+	const auto level = [&phosphor] (u8 l) { return rgb_t(phosphor.r() * l / 0xff, phosphor.g() * l / 0xff, phosphor.b() * l / 0xff); };
+	const rgb_t DIM = level(0x88);
+	const rgb_t NORMAL = level(0xb2);
+	const rgb_t BOLD = level(0xff);
 
 	bitmap.fill(rgb_t::black(), cliprect);
 	if (m_vtac->screen_reset())
@@ -391,6 +397,10 @@ void adm36_state::io_map(address_map &map)
 
 
 static INPUT_PORTS_START(adm36)
+	PORT_START("MONITOR")
+	PORT_CONFNAME(0x01, 0x00, "CRT phosphor")
+	PORT_CONFSETTING(0x00, "P4 (white)")
+	PORT_CONFSETTING(0x01, "P31 (green)")
 INPUT_PORTS_END
 
 
