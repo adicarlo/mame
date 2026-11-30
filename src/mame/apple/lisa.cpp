@@ -482,6 +482,9 @@ void lisa_state::lisa210(machine_config &config)
 
 	m_mmu->set_addrmap(AS_IO, &lisa_state::lisa210_io_map);
 
+	// No battery pack on this I/O board: the clock offset isn't kept
+	config.device_remove("clock");
+
 	// The parallel port is inside, cabled to the built-in Widget; the
 	// back panel has no ProFile connector
 	m_pp->set_default_option("widget");
@@ -532,7 +535,9 @@ void lisa_state::machine_start()
 
 	save_item(NAME(m_clock_offset));
 	save_item(NAME(m_clock_seeded));
-	subdevice<nvram_device>("clock")->set_base(&m_clock_offset, sizeof(m_clock_offset));
+	m_clock_offset = 0;
+	if(nvram_device *clock = subdevice<nvram_device>("clock"))
+		clock->set_base(&m_clock_offset, sizeof(m_clock_offset));
 	m_clock_seeded = false;
 	m_clock_timer = timer_alloc(FUNC(lisa_state::clock_track), this);
 	m_clock_timer->adjust(attotime::from_seconds(1), 0, attotime::from_seconds(1));
@@ -697,7 +702,10 @@ void lisa_state::kbcop_d_w(u8 data)
 // the COP here restarts with MAME and its firmware clears the clock, so
 // at its first power-on the clock is set from the host's local time plus
 // the offset saved in nvram (zero until set in the Office System's
-// Clock), and the offset is tracked once a second.
+// Clock), and the offset is tracked once a second.  The new I/O board
+// (Lisa 2/10, Macintosh XL) has no battery pack: its COP keeps the clock
+// only while the machine is plugged in (standby power), so the offset
+// lasts for the MAME session and the clock starts from host time.
 //
 // The year is four bits and the OS accepts only 1981-1995 (OS
 // source-clock GET_TIME/SET_TIME), so the host year is replaced by a
