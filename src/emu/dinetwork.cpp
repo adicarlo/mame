@@ -99,10 +99,13 @@ int device_network_interface::send(u8 *buf, int len, int fcs)
 		}
 		m_sent_last = true;
 
-		// send the data (excluding fcs)
-		result = m_dev->send(buf, len - fcs);
-		if (result)
-			result += fcs;
+		// The far end has the frame only once its last bit is on the wire, so
+		// the host gets it when the transmit completes.  A device that sends
+		// again before then gets its earlier frame delivered at once.
+		if (!m_send_buf.empty())
+			deliver_send();
+		m_send_buf.assign(buf, buf + len - fcs);
+		result = len;
 	}
 
 	// schedule transmit complete callback
@@ -154,8 +157,20 @@ void device_network_interface::stop_net_device()
 	m_dev->stop();
 }
 
+int device_network_interface::deliver_send()
+{
+	int result = 0;
+	if (m_dev)
+		result = m_dev->send(m_send_buf.data(), m_send_buf.size());
+	m_send_buf.clear();
+	return result;
+}
+
 TIMER_CALLBACK_MEMBER(device_network_interface::send_complete)
 {
+	// send the data (excluding fcs)
+	if (!m_send_buf.empty() && !deliver_send())
+		param = 0;
 	send_complete_cb(param);
 }
 
@@ -165,7 +180,9 @@ void device_network_interface::cancel_send()
 	if (!m_send_timer->enabled())
 		return;
 
+	// a frame cut short on the wire reaches nobody
 	m_send_timer->enable(false);
+	m_send_buf.clear();
 
 	// the wire is free again, unless a frame is being received
 	bool const receiving = m_recv_timer->enabled();
