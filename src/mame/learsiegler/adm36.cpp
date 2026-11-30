@@ -20,6 +20,8 @@
 
 #include "screen.h"
 
+#include "adm36.lh"
+
 #include <algorithm>
 #include <iterator>
 
@@ -453,6 +455,8 @@ void adm36_state::adm36(machine_config &config)
 	screen.set_raw(14.728_MHz_XTAL, 936, 0, 720, 262, 0, 240);
 	//screen.set_raw(24.3_MHz_XTAL, 1548, 0, 1188, 262, 0, 240);
 	screen.set_screen_update(FUNC(adm36_state::screen_update));
+
+	config.set_default_layout(layout_adm36);
 
 	CRT5037(config, m_vtac, 14.728_MHz_XTAL / 9);
 	m_vtac->set_char_width(9);

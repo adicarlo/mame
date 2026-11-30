@@ -1,0 +1,60 @@
+<?xml version="1.0"?>
+<!--
+license:CC0-1.0
+
+Lear Siegler ADM 36 keyboard indicator lights, in the order and with the
+legends of the keyboard's light panel (User's Manual figure 2-5).  The LED
+colour is not documented; red is assumed.
+-->
+
+<mamelayout version="2">
+
+	<element name="led">
+		<disk state="0">
+			<color red="0.2" green="0.0" blue="0.0" />
+		</disk>
+		<disk state="1">
+			<color red="1.0" green="0.1" blue="0.1" />
+		</disk>
+	</element>
+
+	<element name="txt_online"><text string="ON/OFF LINE"><color red="0.8" green="0.8" blue="0.8" /></text></element>
+	<element name="txt_locked"><text string="KBD LOCKED"><color red="0.8" green="0.8" blue="0.8" /></text></element>
+	<element name="txt_l1"><text string="L1"><color red="0.8" green="0.8" blue="0.8" /></text></element>
+	<element name="txt_l2"><text string="L2"><color red="0.8" green="0.8" blue="0.8" /></text></element>
+	<element name="txt_l3"><text string="L3"><color red="0.8" green="0.8" blue="0.8" /></text></element>
+	<element name="txt_l4"><text string="L4"><color red="0.8" green="0.8" blue="0.8" /></text></element>
+
+	<view name="Keyboard Lights">
+		<bounds left="0" top="0" right="1024" bottom="860" />
+
+		<screen index="0">
+			<bounds x="0" y="0" width="1024" height="768" />
+		</screen>
+
+		<element ref="txt_online"><bounds x="202" y="786" width="120" height="18" /></element>
+		<element name="led_online" ref="led"><bounds x="250" y="814" width="24" height="24" /></element>
+
+		<element ref="txt_locked"><bounds x="332" y="786" width="120" height="18" /></element>
+		<element name="led_kbdlocked" ref="led"><bounds x="380" y="814" width="24" height="24" /></element>
+
+		<element ref="txt_l1"><bounds x="450" y="786" width="120" height="18" /></element>
+		<element name="led_l1" ref="led"><bounds x="498" y="814" width="24" height="24" /></element>
+
+		<element ref="txt_l2"><bounds x="540" y="786" width="120" height="18" /></element>
+		<element name="led_l2" ref="led"><bounds x="588" y="814" width="24" height="24" /></element>
+
+		<element ref="txt_l3"><bounds x="630" y="786" width="120" height="18" /></element>
+		<element name="led_l3" ref="led"><bounds x="678" y="814" width="24" height="24" /></element>
+
+		<element ref="txt_l4"><bounds x="720" y="786" width="120" height="18" /></element>
+		<element name="led_l4" ref="led"><bounds x="768" y="814" width="24" height="24" /></element>
+	</view>
+
+	<view name="Screen">
+		<screen index="0">
+			<bounds x="0" y="0" width="1024" height="768" />
+		</screen>
+	</view>
+
+</mamelayout>
