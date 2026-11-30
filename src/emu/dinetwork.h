@@ -59,6 +59,7 @@ private:
 	attotime wire_delay() const;
 	void start_net_device(attotime const &delay = attotime::zero);
 	void stop_net_device();
+	int deliver_send();
 
 	std::unique_ptr<osd::network_device> m_dev;
 	emu_timer *m_poll_timer;
@@ -67,6 +68,9 @@ private:
 	attotime m_wire_free; // end of the gap after the last frame on the wire
 	bool m_sent_last; // that frame was sent, not received
 	bool m_polling;
+
+	// frame on the wire, handed to the host when its last bit has been sent
+	std::vector<u8> m_send_buf;
 };
 
 
