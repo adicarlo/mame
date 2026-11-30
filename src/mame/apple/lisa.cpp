@@ -139,8 +139,12 @@ public:
 		m_mainram(*this, "mainram"),
 		m_mouse(*this, "mouse"),
 		m_power(*this, "power"),
-		m_keyboard(*this, "k%02x", 0U)
+		m_contrast_pot(*this, "contrast_pot"),
+		m_keyboard(*this, "k%02x", 0U),
+		m_tone_div2(false)
 	{ }
+
+	DECLARE_INPUT_CHANGED_MEMBER(contrast_pot_changed) { contrast_update(); }
 
 	void lisa(machine_config &config) ATTR_COLD;
 	void lisa2(machine_config &config) ATTR_COLD;
@@ -165,7 +169,16 @@ private:
 
 	required_device<lisa_mouse_device> m_mouse;
 	required_ioport m_power;
+	required_ioport m_contrast_pot;
 	required_ioport_array<32> m_keyboard;
+
+	// Contrast latch and speaker (050-4008 and 050-4033 sheet 5)
+	u8 m_contrast;      // latched PA7-PA2: 0 brightest, 63 black
+	bool m_wcnt;        // parallel port VIA PB7, the latch clock
+	u8 m_spk_volume;    // keyboard VIA PB3-PB1
+	bool m_tone;        // keyboard VIA CB2
+	bool m_tone_div2;   // the 2/10 board halves the tone in an LS112
+	bool m_tone_q;      // that flip-flop's output
 
 	emu_timer *m_power_button_timer;
 	emu_timer *m_iocop_g3;
@@ -221,6 +234,10 @@ private:
 	void pp_strb_w(int state);
 	void pp_parity_update();
 	void pp_diagpar_update();
+
+	void contrast_update();
+	void tone_w(int state);
+	void speaker_update();
 };
 
 void lisa_state::lisa_special_io_map(address_map &map)
@@ -378,7 +395,12 @@ void lisa_state::lisa(machine_config &config)
 
 	// sound hardware
 	SPEAKER(config, "mono").front_center();
+	// The keyboard VIA's PB1-PB3 drive a 39K/20K/10K ladder into a
+	// follower, whose level the tone on CB2 chops through Q5 (050-4008
+	// sheet 5, C-4): eight amplitudes, zero being silence
+	static const double speaker_levels[8] = { 0.0, 0.146, 0.285, 0.431, 0.569, 0.715, 0.854, 1.0 };
 	SPEAKER_SOUND(config, m_speaker);
+	m_speaker->set_levels(8, speaker_levels);
 	m_speaker->add_route(ALL_OUTPUTS, "mono", 1.00);
 
 	// software lists
@@ -447,6 +469,14 @@ void lisa_state::lisa(machine_config &config)
 									  pp_diagpar_update();
 									  m_pp->prw_w(BIT(data, 3));
 									  m_pp->pcmd_w(BIT(data, 4));
+									  // PB7 (WCNT, pulled up) clocks PA7-PA2 into the
+									  // contrast latch, a 74C174 (sheet 5, D-3)
+									  const bool wcnt = BIT(data, 7);
+									  if(wcnt && !m_wcnt) {
+										  m_contrast = m_pp_host_data >> 2;
+										  contrast_update();
+									  }
+									  m_wcnt = wcnt;
 								  });
 	// The keyboard VIA's PB7 is CRES/, the drive reset, and PB5 PRES/,
 	// which clears the parity latch; CRES/ clears it too (050-4008 sheet 2)
@@ -455,7 +485,10 @@ void lisa_state::lisa(machine_config &config)
 									  m_pp_cres = BIT(data, 7);
 									  m_pp->pres_w(m_pp_cres);
 									  pp_parity_update();
+									  m_spk_volume = (data >> 1) & 7;
+									  speaker_update();
 								  });
+	m_via0->cb2_handler().set(FUNC(lisa_state::tone_w));
 
 	config.set_perfect_quantum(m_iocop);
 
@@ -484,6 +517,10 @@ void lisa_state::lisa210(machine_config &config)
 
 	// No battery pack on this I/O board: the clock offset isn't kept
 	config.device_remove("clock");
+
+	// The tone clocks an LS112 J-K flip-flop toggling on falling edges, so
+	// the speaker gets half the CB2 frequency (050-4033 sheet 5, U1F)
+	m_tone_div2 = true;
 
 	// The parallel port is inside, cabled to the built-in Widget; the
 	// back panel has no ProFile connector
@@ -532,6 +569,17 @@ void lisa_state::machine_start()
 	m_pp_drive_parity = m_pp_dir = m_pp_strb = true;
 	m_pp_parity_error = false;
 	m_pp_pres = m_pp_cres = true;
+
+	save_item(NAME(m_contrast));
+	save_item(NAME(m_wcnt));
+	save_item(NAME(m_spk_volume));
+	save_item(NAME(m_tone));
+	save_item(NAME(m_tone_q));
+	m_contrast = 0;
+	m_wcnt = true;
+	m_spk_volume = 0;
+	m_tone = true;
+	m_tone_q = false;
 
 	save_item(NAME(m_clock_offset));
 	save_item(NAME(m_clock_seeded));
@@ -588,6 +636,38 @@ void lisa_state::pp_diagpar_update()
 	m_via1->write_pb5(!(std::popcount(data) & 1));
 }
 
+// The latch's six bits drive a binary-weighted 10K-320K summing network
+// and an inverting stage, so CONT runs linearly from about +7 V at 0
+// (white) to +2 V at 63 (black) (050-4008 sheet 5; HW manual Sep82
+// 6.7.4).  The video board scales that through R5 into the cathode drive
+// of white pixels; black pixels stay black (HW manual 7.3.1).  How R5 is
+// set and how the CRT's light follows the drive aren't documented: white
+// is taken as linear in CONT, times the R5 setting (default 2, so the
+// OSes' normal level, 32, is full white and their dim level visibly
+// darker).
+void lisa_state::contrast_update()
+{
+	const double gain = m_contrast_pot->read() / 25.0;
+	const double white = std::min(1.0, gain * (63 - m_contrast) / 63.0);
+	m_video->white_w(u8(white * 255.0 + 0.5));
+}
+
+// The tone switches Q5, which grounds the volume level: the speaker
+// sees the level while the tone (after the 2/10's divider) is low
+void lisa_state::tone_w(int state)
+{
+	if(m_tone_div2 && m_tone && !state)
+		m_tone_q = !m_tone_q;
+	m_tone = state;
+	speaker_update();
+}
+
+void lisa_state::speaker_update()
+{
+	const bool q5_on = m_tone_div2 ? m_tone_q : m_tone;
+	m_speaker->level_w(q5_on ? 0 : m_spk_volume);
+}
+
 void lisa_state::machine_reset()
 {
 	// The I/O COP restarts with the machine and its firmware clears the
@@ -597,6 +677,10 @@ void lisa_state::machine_reset()
 	// System reset pulls CRES/, and so PRES/, low
 	m_pp_parity_error = false;
 	m_via1->write_cb2(0);
+
+	// /RESET clears the contrast latch: full contrast until it's written
+	m_contrast = 0;
+	contrast_update();
 
 	if(m_power_button_forced_pressed)
 		m_power_button_timer->adjust(attotime::from_msec(100));
@@ -855,6 +939,11 @@ Small note about natural keyboard support: currently,
 static INPUT_PORTS_START( lisa )
 	PORT_START("power")
 	PORT_BIT(0x01, IP_ACTIVE_HIGH, IPT_OTHER) PORT_NAME("Power Switch") PORT_CODE(KEYCODE_END)
+
+	// R5 on the video board: how much of the contrast voltage reaches the
+	// cathode drive (50 = twice the latch's linear range)
+	PORT_START("contrast_pot")
+	PORT_ADJUSTER(50, "Video contrast (R5)") PORT_CHANGED_MEMBER(DEVICE_SELF, FUNC(lisa_state::contrast_pot_changed), 0)
 
 	// In kab, b = line number, a = low bit of r.  Two top bits of r are the bit number in the port
 

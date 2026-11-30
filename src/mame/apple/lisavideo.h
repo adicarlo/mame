@@ -30,6 +30,9 @@ public:
 
 	// The I/O COP's power line: the CRT goes dark with the rest
 	void power_w(int state) { m_power = state; }
+	// Intensity of a white pixel, 0-255, from the I/O board's contrast
+	// voltage; black stays black (the video board has no grey levels)
+	void white_w(u8 level) { m_white = level; }
 	bool sn_r();
 
 	// RAM byte addresses of the current video fetch and of the frame
@@ -87,6 +90,7 @@ private:
 
 	u8 m_base;
 	bool m_vint_raw, m_vint_masked, m_vtmsk, m_power;
+	u8 m_white;
 
 	void analyze_video_rom();
 	u32 current_state_index() const;

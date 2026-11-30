@@ -91,11 +91,13 @@ void lisa_video_device::device_start()
 	save_item(NAME(m_vint_masked));
 	save_item(NAME(m_vtmsk));
 	save_item(NAME(m_power));
+	save_item(NAME(m_white));
 
 	m_vint_raw = false;
 	m_vint_masked = false;
 	m_vtmsk = false;
 	m_power = false;
+	m_white = 0xff;
 }
 
 void lisa_video_device::device_reset()
@@ -165,6 +167,7 @@ u32 lisa_video_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap
 	}
 
 	u32 offset = ((m_base & 0x3f) << 14) & ((m_ram.bytes() >> 1) - 1);
+	const u32 white = rgb_t(m_white, m_white, m_white);
 
 	for(int y=0; y != m_max_vy; y++) {
 		u32 *dest = &bitmap.pix(y);
@@ -174,7 +177,7 @@ u32 lisa_video_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap
 				if((v << bit) & 0x8000)
 					*dest++ = 0x000000;
 				else
-					*dest++ = 0xffffff;
+					*dest++ = white;
 		}
 	}
 	return 0;
