@@ -15,8 +15,8 @@ device_network_interface::device_network_interface(const machine_config &mconfig
 	, m_send_timer(nullptr)
 	, m_recv_timer(nullptr)
 {
-	// Convert to Mibps to Bps
-	m_bandwidth = bandwidth << (20 - 3);
+	// Convert Mbit/s (10 for 10BASE-T: 10,000,000 bit/s) to bytes per second
+	m_bandwidth = bandwidth * (1'000'000 / 8);
 	m_mtu = mtu;
 	m_intf = -1;
 	m_loopback_control = false;
