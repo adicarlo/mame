@@ -156,6 +156,12 @@ int dc42_format::identify(util::random_read &io, uint32_t form_factor, const std
 	if((encoding == 0x03) && (format == 0x02))
 		return 0;
 
+	// A Twiggy image only fits a Twiggy drive, and the others only a 3.5"
+	// one: their tracks are built for that drive's geometry
+	bool const twiggy = dsize == 871424;
+	if(form_factor != floppy_image::FF_UNKNOWN && form_factor != (twiggy ? floppy_image::FF_TWIG : floppy_image::FF_35))
+		return 0;
+
 	// Twiggy.  Images out there are slightly broken, size-wise
 	if(size == 0xda000 && dsize == 0xd4c00 && tsize == 0x4fc8 && h[0] < 64 && h[0x52] == 1 && h[0x53] == 0)
 		return FIFID_STRUCT;
@@ -530,6 +536,9 @@ int apple_gcr_format::identify(util::random_read &io, uint32_t form_factor, cons
 {
 	uint64_t size;
 	if(io.length(size))
+		return 0;
+
+	if(form_factor != floppy_image::FF_UNKNOWN && form_factor != floppy_image::FF_35)
 		return 0;
 
 	if(size == 409600 || (size == 819200 && (variants.empty() || has_variant(variants, floppy_image::DSDD))))
