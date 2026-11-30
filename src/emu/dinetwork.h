@@ -51,11 +51,15 @@ private:
 
 	void start_net_device();
 	void stop_net_device();
+	int deliver_send();
 
 	std::unique_ptr<osd::network_device> m_dev;
 	emu_timer *m_poll_timer;
 	emu_timer *m_send_timer;
 	emu_timer *m_recv_timer;
+
+	// frame on the wire, handed to the host when its last bit has been sent
+	std::vector<u8> m_send_buf;
 };
 
 
