@@ -1313,7 +1313,7 @@ ROM_END
 } // anonymous namespace
 
 /*    YEAR  NAME     PARENT  COMPAT  MACHINE  INPUT  CLASS       INIT          COMPANY           FULLNAME */
-COMP( 1983, lisa,    0,      0,      lisa,    lisa,  lisa_state, empty_init,   "Apple Computer", "Lisa",         0 )
-COMP( 1984, lisa2,   0,      0,      lisa2,   lisa,  lisa_state, empty_init,   "Apple Computer", "Lisa2",        0 )
-COMP( 1984, lisa210, lisa2,  0,      lisa210, lisa,  lisa_state, empty_init,   "Apple Computer", "Lisa2/10",     0 )
-COMP( 1985, macxl,   lisa2,  0,      macxl,   lisa,  lisa_state, empty_init,   "Apple Computer", "Macintosh XL", 0 )
+COMP( 1983, lisa,    0,      0,      lisa,    lisa,  lisa_state, empty_init,   "Apple Computer", "Lisa",         MACHINE_SUPPORTS_SAVE )
+COMP( 1984, lisa2,   0,      0,      lisa2,   lisa,  lisa_state, empty_init,   "Apple Computer", "Lisa2",        MACHINE_SUPPORTS_SAVE )
+COMP( 1984, lisa210, lisa2,  0,      lisa210, lisa,  lisa_state, empty_init,   "Apple Computer", "Lisa2/10",     MACHINE_SUPPORTS_SAVE )
+COMP( 1985, macxl,   lisa2,  0,      macxl,   lisa,  lisa_state, empty_init,   "Apple Computer", "Macintosh XL", MACHINE_SUPPORTS_SAVE )
