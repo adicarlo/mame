@@ -346,12 +346,28 @@ void lisa_mmu_device::device_start()
 	save_item(NAME(m_soft_error));
 	save_item(NAME(m_hard_mask));
 	save_item(NAME(m_hard_error));
+	save_item(NAME(m_seg));
+	save_item(NAME(m_setup));
 
 	m_seg = 0;
+	m_setup = true;
+}
+
+// The translation tables, the segment, setup mode and the supervisor bit
+// live in the mmu object, built from the registers as they're written:
+// rebuild them from the restored registers
+void lisa_mmu_device::device_post_load()
+{
+	for(int i = 0; i != 128*4; i++)
+		m_mmu->setup_entry(i, m_sor[i], m_slr[i]);
+	m_mmu->set_setup(m_setup);
+	m_mmu->set_seg(m_seg);
+	m_mmu->set_super(m_maincpu->state_int(M68K_SR) & 0x2000);
 }
 
 void lisa_mmu_device::device_reset()
 {
+	m_setup = true;
 	m_mmu->set_setup(true);
 	m_mmu->set_seg(0);
 	m_seg = 0;
@@ -433,11 +449,13 @@ void lisa_mmu_device::bus_timeout()
 
 void lisa_mmu_device::setup_1()
 {
+	m_setup = true;
 	m_mmu->set_setup(true);
 }
 
 void lisa_mmu_device::setup_0()
 {
+	m_setup = false;
 	m_mmu->set_setup(false);
 }
 

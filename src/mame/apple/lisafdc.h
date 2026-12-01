@@ -37,6 +37,7 @@ protected:
 
 	void device_start() override ATTR_COLD;
 	void device_reset() override ATTR_COLD;
+	void device_post_load() override ATTR_COLD;
 
 	void mt0_0();
 	void mt0_1();

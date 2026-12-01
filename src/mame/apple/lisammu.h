@@ -59,6 +59,7 @@ public:
 protected:
 	void device_start() override ATTR_COLD;
 	void device_reset() override ATTR_COLD;
+	void device_post_load() override ATTR_COLD;
 	space_config_vector memory_space_config() const override ATTR_COLD;
 
 private:
@@ -134,6 +135,7 @@ private:
 	bool m_bus_timeout;
 	u64 m_vpa_time;
 	u8 m_seg;
+	bool m_setup;
 	bool m_diag1, m_diag2;
 	bool m_soft_mask, m_soft_error, m_hard_mask, m_hard_error;
 

@@ -203,6 +203,12 @@ void lisa_base_fdc_device::device_start()
 	save_item(NAME(m_pwm));
 }
 
+// The selected drive isn't saved, only the select lines: find it again
+void lisa_base_fdc_device::device_post_load()
+{
+	update_sel();
+}
+
 void lisa_base_fdc_device::device_reset()
 {
 	m_sel = 0;
