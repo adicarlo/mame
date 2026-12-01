@@ -137,6 +137,7 @@ public:
 		m_speaker(*this, "speaker"),
 		m_pp(*this, "pp"),
 		m_mainram(*this, "mainram"),
+		m_memboards(*this, "memboards"),
 		m_mouse(*this, "mouse"),
 		m_power(*this, "power"),
 		m_contrast_pot(*this, "contrast_pot"),
@@ -166,6 +167,7 @@ private:
 	required_device<applepp_connector> m_pp;
 
 	required_shared_ptr<uint16_t> m_mainram;
+	required_ioport m_memboards;
 
 	required_device<lisa_mouse_device> m_mouse;
 	required_ioport m_power;
@@ -684,6 +686,18 @@ void lisa_state::machine_reset()
 
 	if(m_power_button_forced_pressed)
 		m_power_button_timer->adjust(attotime::from_msec(100));
+
+	// Each memory board fills outward from the 1 MB midpoint: the board in
+	// slot 2 down from $0FFFFF, the one in slot 1 up from $100000 (Lisa
+	// Hardware Manual, Sep 1982, ch. 5).  The boot ROM finds the ends by
+	// writing and reading back; no RAM answers outside the boards.
+	const u32 boards = m_memboards->read();
+	const offs_t low = 0x100000 - BIT(boards, 2, 2) * 0x80000;
+	const offs_t high = 0x100000 + BIT(boards, 0, 2) * 0x80000;
+	address_space &ram = m_mmu->space(lisa_mmu_device::AS_RAM);
+	ram.unmap_readwrite(0x000000, 0x1fffff);
+	if(high > low)
+		ram.install_ram(low, high - 1, &m_mainram[low >> 1]);
 }
 
 TIMER_CALLBACK_MEMBER(lisa_state::power_button_release)
@@ -1156,6 +1170,18 @@ static INPUT_PORTS_START( lisa )
 	PORT_BIT(2, IP_ACTIVE_LOW, IPT_UNUSED)
 	PORT_BIT(4, IP_ACTIVE_LOW, IPT_KEYBOARD) PORT_CODE(KEYCODE_O)             PORT_CHAR('o') PORT_CHAR('O')
 	PORT_BIT(8, IP_ACTIVE_LOW, IPT_KEYBOARD) PORT_NAME("Command") PORT_CODE(KEYCODE_LCONTROL)                 PORT_CHAR(UCHAR_SHIFT_2)
+
+	// Apple shipped two 512K boards; a lone board goes in slot 1
+	// (Lisa Technical Procedures, Mar 1985)
+	PORT_START("memboards")
+	PORT_CONFNAME(0x03, 0x01, "Memory board, slot 1")
+	PORT_CONFSETTING(   0x00, "None")
+	PORT_CONFSETTING(   0x01, "512K")
+	PORT_CONFSETTING(   0x02, "1M")
+	PORT_CONFNAME(0x0c, 0x04, "Memory board, slot 2")
+	PORT_CONFSETTING(   0x00, "None")
+	PORT_CONFSETTING(   0x04, "512K")
+	PORT_CONFSETTING(   0x08, "1M")
 INPUT_PORTS_END
 
 	/* Note we're missing a whole bunch of lisa bootrom revisions; based on http://www.cs.dartmouth.edu/~woz/bootrom.pdf :
