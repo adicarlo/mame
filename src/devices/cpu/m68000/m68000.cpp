@@ -407,8 +407,8 @@ void m68000_device::device_reset()
 	update_user_super();
 }
 
-// The stack pointer index, the program spaces and an MMU's supervisor
-// state follow SR but aren't saved: derive them again from the restored SR
+// The program spaces and an MMU's supervisor state follow SR but aren't
+// saved: derive them again from the restored SR
 void m68000_device::device_post_load()
 {
 	update_user_super();
