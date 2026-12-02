@@ -646,9 +646,7 @@ TIMER_CALLBACK_MEMBER(lisa_mmu_device::video_parity_check)
 	const u32 end = start + m_video->frame_bytes();
 	for(u32 byte = start; byte < end && byte < 0x200000; byte++)
 		if(m_bad_parity[byte >> 5] & (1U << (byte & 31))) {
-			m_error_address = ((byte >> 5) & 0xfffe) | 1;
-			m_hard_error = true;
-			update_nmi();
+			latch_hard_error(((byte >> 5) & 0xfffe) | 1);
 			return;
 		}
 }
