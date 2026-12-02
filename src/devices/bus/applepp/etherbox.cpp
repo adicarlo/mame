@@ -144,6 +144,7 @@ private:
 	void controller_reset();
 	void edlc_reset();
 	void start_transmit();
+	bool bsy_level() const;
 	bool switch_set(int buf) const;
 	int pick_rx_buffer() const;
 	bool address_match(const u8 *buf) const;
@@ -248,6 +249,9 @@ void etherbox_device::device_start()
 void etherbox_device::device_reset()
 {
 	m_connector->pchk_set(0);   // OCD: grounded in the box
+	// the box keeps its state across a Lisa reset, so BSY follows from it
+	// (PUI holds it high until the host clears it)
+	m_bsy = bsy_level();
 	m_connector->pbsy_set(m_bsy);
 	update_bus();
 }
@@ -309,10 +313,15 @@ void etherbox_device::update_bus()
 	m_connector->pd_set(!m_cmd ? m_sel : read_reg(m_sel));
 }
 
-void etherbox_device::update_bsy()
+bool etherbox_device::bsy_level() const
 {
 	// Power-on interrupt is not maskable; the rest need SYSTEM INTERRUPT ENABLE
-	const bool bsy = m_pui || ((m_aux & AUX_SYSEI) && (m_tx_int || m_rx_pulse));
+	return m_pui || ((m_aux & AUX_SYSEI) && (m_tx_int || m_rx_pulse));
+}
+
+void etherbox_device::update_bsy()
+{
+	const bool bsy = bsy_level();
 	if(bsy != m_bsy) {
 		m_bsy = bsy;
 		m_connector->pbsy_set(bsy);
