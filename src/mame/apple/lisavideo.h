@@ -43,7 +43,7 @@ public:
 	attotime frame_period() const;
 
 protected:
-	lisa_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock);
+	lisa_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, bool frame_end_gated);
 
 	void device_config_complete() override ATTR_COLD;
 	void device_start() override ATTR_COLD;
@@ -76,6 +76,10 @@ private:
 	};
 
 	devcb_write_line m_vint_cb;
+
+	// The frame ends on a PROM zero-address state only with address bit 7
+	// set (Lisa); the Mac XL's PROM is used as it is
+	const bool m_frame_end_gated;
 
 	required_region_ptr<u8> m_vprom;
 	required_shared_ptr<u16> m_ram;

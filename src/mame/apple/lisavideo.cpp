@@ -23,9 +23,10 @@ ROM_START( macxl_video )
 ROM_END
 
 
-lisa_video_device::lisa_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock) :
+lisa_video_device::lisa_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, bool frame_end_gated) :
 	device_t(mconfig, type, tag, owner, clock),
 	m_vint_cb(*this),
+	m_frame_end_gated(frame_end_gated),
 	m_vprom(*this, "vprom"),
 	m_ram(*this, finder_base::DUMMY_TAG),
 	m_screen(*this, "screen")
@@ -33,12 +34,12 @@ lisa_video_device::lisa_video_device(const machine_config &mconfig, device_type 
 }
 
 lisa_video_device::lisa_video_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
-	lisa_video_device(mconfig, LISAVIDEO, tag, owner, clock)
+	lisa_video_device(mconfig, LISAVIDEO, tag, owner, clock, true)
 {
 }
 
 macxl_video_device::macxl_video_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
-	lisa_video_device(mconfig, MACXLVIDEO, tag, owner, clock)
+	lisa_video_device(mconfig, MACXLVIDEO, tag, owner, clock, false)
 {
 }
 
@@ -209,10 +210,14 @@ void lisa_video_device::analyze_video_rom()
 			address ++;
 
 		// Zero address (end of frame).  The CPU board ANDs a PROM output
-		// with VA8 before registering it (U4A, CPU schematic 050-4009
-		// sheet 5).  Gating this bit that way gives the 379-line, 60 Hz
-		// frame the hardware manual documents; ungated it would be 371.
-		if((value & 0x08) && (address & 0x80))
+		// with an address line before registering it (U4A, CPU schematic
+		// 050-4009 sheet 5).  Which line is inferred: word address bit 7
+		// gives the 379-line, 60 Hz frame the hardware manual documents
+		// (ungated it would be 371 lines, and bit 8 changes nothing).
+		// The Mac XL's PROM gives its 608x431 picture ungated; the gate
+		// would stretch its frame from 437 to 450 lines, so it isn't
+		// applied there.
+		if((value & 0x08) && (!m_frame_end_gated || (address & 0x80)))
 			break;
 
 		if(value & 0x01) { // Zero counter (end of line)
@@ -230,7 +235,7 @@ void lisa_video_device::analyze_video_rom()
 	m_frame_words = 0;
 
 	// The picture is the lines before vertical sync.  On the Lisa the
-	// lines after sync, until the frame ends on VA8, also fetch words
+	// lines after sync, until the gated frame end, also fetch words
 	// with sync high; counting them would make the screen 379 lines tall
 	// instead of the 720x364 display the hardware manual describes.
 	bool picture = true;
