@@ -69,8 +69,11 @@ private:
 	bool m_sent_last; // that frame was sent, not received
 	bool m_polling;
 
-	// frame on the wire, handed to the host when its last bit has been sent
-	std::vector<u8> m_send_buf;
+	// frame on the wire, handed to the host when its last bit has been sent;
+	// a longer one goes to the host at once
+	static constexpr u32 SEND_BUF_SIZE = 2048;
+	std::unique_ptr<u8 []> m_send_buf;
+	u32 m_send_len;
 };
 
 

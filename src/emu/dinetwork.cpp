@@ -36,11 +36,15 @@ void device_network_interface::interface_post_start()
 	m_send_timer = device().machine().scheduler().timer_alloc(timer_expired_delegate(FUNC(device_network_interface::send_complete), this));
 	m_recv_timer = device().machine().scheduler().timer_alloc(timer_expired_delegate(FUNC(device_network_interface::recv_complete), this));
 
+	m_send_buf = std::make_unique<u8 []>(SEND_BUF_SIZE);
+
 	m_wire_free = attotime::zero;
 	m_sent_last = false;
 
 	device().save_item(NAME(m_loopback_control));
 	device().save_item(NAME(m_wire_free));
+	device().save_pointer(NAME(m_send_buf), SEND_BUF_SIZE);
+	device().save_item(NAME(m_send_len));
 	device().save_item(NAME(m_sent_last));
 }
 
@@ -62,6 +66,10 @@ int device_network_interface::send(u8 *buf, int len, int fcs)
 		//throw emu_fatalerror("%s(%s): attempted to transmit while transmit already in progress", device().shortname(), device().tag());
 
 	int result = 0;
+
+	// a frame still on the wire is finished before the next one starts
+	if (m_send_len)
+		deliver_send();
 
 	// The frame starts once the wire is free: after the frame being sent or
 	// received, if there is one, and the gap that follows it.
@@ -101,11 +109,16 @@ int device_network_interface::send(u8 *buf, int len, int fcs)
 
 		// The far end has the frame only once its last bit is on the wire, so
 		// the host gets it when the transmit completes.  A device that sends
-		// again before then gets its earlier frame delivered at once.
-		if (!m_send_buf.empty())
-			deliver_send();
-		m_send_buf.assign(buf, buf + len - fcs);
-		result = len;
+		// again before then gets its earlier frame delivered at once (above).
+		const int data_len = len - fcs;
+		if (data_len > 0 && u32(data_len) <= SEND_BUF_SIZE)
+		{
+			std::copy_n(buf, data_len, m_send_buf.get());
+			m_send_len = data_len;
+			result = len;
+		}
+		else if (m_dev->send(buf, data_len))
+			result = len;
 	}
 
 	// schedule transmit complete callback
@@ -161,15 +174,15 @@ int device_network_interface::deliver_send()
 {
 	int result = 0;
 	if (m_dev)
-		result = m_dev->send(m_send_buf.data(), m_send_buf.size());
-	m_send_buf.clear();
+		result = m_dev->send(m_send_buf.get(), m_send_len);
+	m_send_len = 0;
 	return result;
 }
 
 TIMER_CALLBACK_MEMBER(device_network_interface::send_complete)
 {
 	// send the data (excluding fcs)
-	if (!m_send_buf.empty() && !deliver_send())
+	if (m_send_len && !deliver_send())
 		param = 0;
 	send_complete_cb(param);
 }
@@ -182,7 +195,7 @@ void device_network_interface::cancel_send()
 
 	// a frame cut short on the wire reaches nobody
 	m_send_timer->enable(false);
-	m_send_buf.clear();
+	m_send_len = 0;
 
 	// the wire is free again, unless a frame is being received
 	bool const receiving = m_recv_timer->enabled();
