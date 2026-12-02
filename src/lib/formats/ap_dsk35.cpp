@@ -90,11 +90,16 @@
     contiguous on the disk media.  Some reflexion shows that 4 synch bytes
     allow the IWM to synchronize with the trailing data.
 
-    Format byte codes:
-        0x00    Apple II
-        0x01    Lisa
-        0x02    Mac MFS (single sided)?
-        0x22    Mac MFS (double sided)?
+    Format byte ($51 in a DiskCopy 4.2 header, and the format field of
+    each GCR address mark): bit 5 set for two sides, the low bits the
+    interleave.
+        0x02    400K, 2:1 (what the Sony driver's Format writes)
+        0x12    400K, 2:1 (the Sony driver's duplicator value; DiskCopy
+                images often carry it, and the duplicator writes it to
+                the disk)
+        0x22    800K, 2:1 (Macintosh)
+        0x24    800K, 4:1 (Apple II)
+        0x01    Twiggy, with $50 = 0x54 (this file's own marker)
 
 *********************************************************************/
 
@@ -179,8 +184,8 @@ bool dc42_format::load(util::random_read &io, uint32_t form_factor, const std::v
 	uint8_t encoding = h[0x50];
 	uint8_t format = h[0x51];
 
-	// 400K images carry format $02, or $12, the Sony driver's duplicator
-	// value for 400K; the disk itself has $02 in its address fields either way
+	// 400K images carry format $02 or $12 (see the table above); the
+	// address marks get the image's own byte, as with $22 and $24
 	if((encoding != 0x00 || (format != 0x02 && format != 0x12)) && ((encoding != 0x01 && encoding != 0x03) || (format != 0x22 && format != 0x24)) && (encoding != 0x54 || format != 0x01)) {
 		osd_printf_error("dc42: Unsupported encoding/format combination %02x/%02x\n", encoding, format);
 		return false;
@@ -205,7 +210,7 @@ bool dc42_format::load(util::random_read &io, uint32_t form_factor, const std::v
 			break;
 
 		default:
-			osd_printf_error("dc42: dsize is %d, unknown form factor\n");
+			osd_printf_error("dc42: dsize is %d, unknown form factor\n", dsize);
 			break;
 	}
 
@@ -229,7 +234,7 @@ bool dc42_format::load(util::random_read &io, uint32_t form_factor, const std::v
 					sectors[si].track = track;
 					sectors[si].head = head;
 					sectors[si].sector = i;
-					sectors[si].info = format == 0x12 ? 0x02 : format;
+					sectors[si].info = format;
 					if(tsize) {
 						read_at(io, pos_tag, data, 12); // FIXME: check for errors and premature EOF
 						sectors[si].tag = data;
