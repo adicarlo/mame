@@ -179,7 +179,8 @@ bool dc42_format::load(util::random_read &io, uint32_t form_factor, const std::v
 	uint8_t encoding = h[0x50];
 	uint8_t format = h[0x51];
 
-	if((encoding != 0x00 || format != 0x02) && ((encoding != 0x01 && encoding != 0x03) || (format != 0x22 && format != 0x24)) && (encoding != 0x54 || format != 0x01)) {
+	// 400K disks carry format $02, or $12 as DiskCopy writes for a Lisa disk
+	if((encoding != 0x00 || (format != 0x02 && format != 0x12)) && ((encoding != 0x01 && encoding != 0x03) || (format != 0x22 && format != 0x24)) && (encoding != 0x54 || format != 0x01)) {
 		osd_printf_error("dc42: Unsupported encoding/format combination %02x/%02x\n", encoding, format);
 		return false;
 	}
