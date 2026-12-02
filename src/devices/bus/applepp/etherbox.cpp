@@ -62,6 +62,10 @@
 #include "hashing.h"
 #include "multibyte.h"
 
+#include <algorithm>
+#include <cstring>
+#include <iterator>
+
 #define LOG_REG   (1U << 1)
 #define LOG_FRAME (1U << 2)
 
@@ -76,23 +80,6 @@ namespace {
 
 class etherbox_device : public device_t, public device_applepp_interface, public device_network_interface
 {
-public:
-	etherbox_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
-
-	virtual void pd_w(u8 data) override;
-	virtual void pstrb_w(int level) override;
-	virtual void prw_w(int level) override;
-	virtual void pcmd_w(int level) override;
-	virtual void pres_w(int level) override;
-
-	virtual void send_complete_cb(int result) override;
-	virtual int recv_start_cb(u8 *buf, int len) override;
-	virtual void recv_complete_cb(int result) override;
-
-protected:
-	virtual void device_start() override ATTR_COLD;
-	virtual void device_reset() override ATTR_COLD;
-
 private:
 	enum : u8 {
 		REG_XCSR    = 0x7,  // transmit command (W) / status (R)
@@ -129,11 +116,29 @@ private:
 	// buffer numbers
 	enum : int { XMT = 0, RCV_A = 1, RCV_B = 2 };
 
-	static constexpr unsigned BUF_SIZE = 2048;
-	static constexpr unsigned PTR_MASK = BUF_SIZE - 1;
-	static constexpr unsigned MIN_FRAME = 60;    // without the FCS
-	static constexpr unsigned MAX_DATA = 2046;   // what a receive buffer keeps
+	static constexpr u32 BUF_SIZE = 2048;
+	static constexpr u32 PTR_MASK = BUF_SIZE - 1;
+	static constexpr u32 MIN_FRAME = 60;    // without the FCS
+	static constexpr u32 MAX_DATA = 2046;   // what a receive buffer keeps
 
+public:
+	etherbox_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
+
+	virtual void pd_w(u8 data) override;
+	virtual void pstrb_w(int level) override;
+	virtual void prw_w(int level) override;
+	virtual void pcmd_w(int level) override;
+	virtual void pres_w(int level) override;
+
+	virtual void send_complete_cb(int result) override;
+	virtual int recv_start_cb(u8 *buf, int len) override;
+	virtual void recv_complete_cb(int result) override;
+
+protected:
+	virtual void device_start() override ATTR_COLD;
+	virtual void device_reset() override ATTR_COLD;
+
+private:
 	TIMER_CALLBACK_MEMBER(rx_pulse_end);
 
 	u8 read_reg(u8 reg) const;
@@ -148,7 +153,7 @@ private:
 	bool switch_set(int buf) const;
 	int pick_rx_buffer() const;
 	bool address_match(const u8 *buf) const;
-	void store_frame(int buf, const u8 *frame, int len);
+	void store_frame(int buf, const u8 *frame, u32 len);
 
 	emu_timer *m_rx_pulse_timer;
 
@@ -165,13 +170,15 @@ private:
 
 	// port lines from the host
 	u8 m_host_data;
-	int m_strb, m_drw, m_cmd, m_cres;
+	u8 m_strb, m_drw, m_cmd, m_cres;
 
 	// frame on the way in (receive) or out (own broadcast looped back)
 	u8 m_rx_frame[BUF_SIZE];
-	int m_rx_len, m_rx_target;
+	u32 m_rx_len;
+	s32 m_rx_target;
 	u8 m_tx_frame[BUF_SIZE];
-	int m_tx_len;
+	u32 m_tx_len;
+	bool m_tx_underflow;   // no end of frame: nothing went on the wire
 };
 
 etherbox_device::etherbox_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock) :
@@ -188,7 +195,7 @@ void etherbox_device::device_start()
 	// PROM (spec p 5): station address, month and year of manufacture,
 	// top assembly dash number and revision, zeroes, then the one's
 	// complement of the sum of bytes 00-1E.  3Com's block, 02-60-8C.
-	static const u8 address[6] = { 0x02, 0x60, 0x8c, 0x4c, 0x15, 0xa0 };
+	static constexpr u8 address[6] = { 0x02, 0x60, 0x8c, 0x4c, 0x15, 0xa0 };
 	std::fill(std::begin(m_prom), std::end(m_prom), 0);
 	std::copy(std::begin(address), std::end(address), m_prom);
 	m_prom[6] = 9;      // September
@@ -216,6 +223,7 @@ void etherbox_device::device_start()
 	m_host_data = 0xff;
 	m_strb = m_drw = m_cmd = m_cres = 1;
 	m_rx_len = m_tx_len = 0;
+	m_tx_underflow = false;
 	m_rx_target = -1;
 
 	save_item(NAME(m_buf));
@@ -244,6 +252,7 @@ void etherbox_device::device_start()
 	save_item(NAME(m_rx_target));
 	save_item(NAME(m_tx_frame));
 	save_item(NAME(m_tx_len));
+	save_item(NAME(m_tx_underflow));
 }
 
 void etherbox_device::device_reset()
@@ -287,7 +296,7 @@ void etherbox_device::pstrb_w(int level)
 		// CMD* asserted: the SELECTION register
 		if(!m_drw) {
 			m_sel = m_host_data & 0xf;
-			LOGREG("select %x\n", m_sel);
+			LOGREG("%s: select %x\n", machine().describe_context(), m_sel);
 		}
 	} else if(m_drw)
 		read_done(m_sel);
@@ -339,7 +348,7 @@ TIMER_CALLBACK_MEMBER(etherbox_device::rx_pulse_end)
 
 bool etherbox_device::switch_set(int buf) const
 {
-	static const u8 bits[3] = { AUX_XBUFSW, AUX_RBASW, AUX_RBBSW };
+	static constexpr u8 bits[3] = { AUX_XBUFSW, AUX_RBASW, AUX_RBBSW };
 	return m_aux & bits[buf];
 }
 
@@ -374,7 +383,7 @@ u8 etherbox_device::read_reg(u8 reg) const
 // A read strobe has ended: step the pointer behind the register read
 void etherbox_device::read_done(u8 reg)
 {
-	LOGREG("read %x = %02x\n", reg, read_reg(reg));
+	LOGREG("%s: read %x = %02x\n", machine().describe_context(), reg, read_reg(reg));
 	switch(reg) {
 	case REG_XCSR:
 		// the transmit interrupt holds BSY until the status is read
@@ -394,7 +403,7 @@ void etherbox_device::read_done(u8 reg)
 
 void etherbox_device::write_reg(u8 reg, u8 data)
 {
-	LOGREG("write %x = %02x\n", reg, data);
+	LOGREG("%s: write %x = %02x\n", machine().describe_context(), reg, data);
 	switch(reg) {
 	case 0: case 1: case 2: case 3: case 4: case 5:
 		m_station[reg] = data;
@@ -452,7 +461,7 @@ void etherbox_device::write_reg(u8 reg, u8 data)
 // CRES*: all of the controller's logic
 void etherbox_device::controller_reset()
 {
-	LOG("controller reset\n");
+	LOG("%s: controller reset\n", machine().describe_context());
 	edlc_reset();
 	cancel_send();
 	m_sel = 0;
@@ -488,22 +497,23 @@ void etherbox_device::start_transmit()
 	// the packet runs from the pointer to the end of the buffer
 	m_tx_len = BUF_SIZE - m_xbp;
 	std::copy_n(&m_buf[XMT][m_xbp], m_tx_len, m_tx_frame);
-	LOGFRAME("transmit %d bytes to %02x:%02x:%02x:%02x:%02x:%02x\n", m_tx_len,
+	LOGFRAME("transmit %u bytes to %02x:%02x:%02x:%02x:%02x:%02x\n", m_tx_len,
 			m_tx_frame[0], m_tx_frame[1], m_tx_frame[2], m_tx_frame[3], m_tx_frame[4], m_tx_frame[5]);
 
 	if(m_aux & AUX_XEOFDIS) {
 		// no end of frame: the EDLC underflows and sends no CRC, which
 		// every receiver discards
-		m_tx_len = -m_tx_len;
+		m_tx_underflow = true;
 		send_complete_cb(0);
 		return;
 	}
+	m_tx_underflow = false;
 	send(m_tx_frame, m_tx_len);
 }
 
 void etherbox_device::send_complete_cb(int result)
 {
-	const bool underflow = m_tx_len < 0;
+	const bool underflow = m_tx_underflow;
 	m_aux &= ~AUX_XBUFSW;
 	if(underflow) {
 		m_txstat = XS_UNDER;
@@ -563,7 +573,7 @@ int etherbox_device::recv_start_cb(u8 *buf, int len)
 		return 0;
 	}
 
-	m_rx_len = std::min<int>(len, BUF_SIZE);
+	m_rx_len = std::min<u32>(len, BUF_SIZE);
 	std::copy_n(buf, m_rx_len, m_rx_frame);
 	m_rx_target = target;
 	return m_rx_len;
@@ -574,7 +584,7 @@ void etherbox_device::recv_complete_cb(int result)
 	const int target = m_rx_target;
 	m_rx_target = -1;
 	if(target >= 0 && switch_set(target)) {
-		LOGFRAME("receive %d bytes to buffer %c\n", m_rx_len, 'A' + target - RCV_A);
+		LOGFRAME("receive %u bytes to buffer %c\n", m_rx_len, 'A' + target - RCV_A);
 		store_frame(target, m_rx_frame, m_rx_len);
 	}
 }
@@ -582,7 +592,7 @@ void etherbox_device::recv_complete_cb(int result)
 // The EDLC writes the frame and its FCS from byte 2, then the controller
 // puts the status and the end pointer in bytes 0-1 and hands the buffer
 // back to the host (spec pp 4, 10, 17)
-void etherbox_device::store_frame(int buf, const u8 *frame, int len)
+void etherbox_device::store_frame(int buf, const u8 *frame, u32 len)
 {
 	u8 wire[BUF_SIZE + 4];
 	std::copy_n(frame, len, wire);

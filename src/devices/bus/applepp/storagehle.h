@@ -15,21 +15,15 @@
 
 #include "imagedev/harddriv.h"
 
+#include <system_error>
+
 class applepp_storage_device : public device_t, public device_applepp_interface
 {
-public:
-	virtual void pd_w(u8 data) override;
-
-	virtual void pstrb_w(int level) override;
-	virtual void prw_w(int level) override;
-	virtual void pcmd_w(int level) override;
-	virtual void pres_w(int level) override;
-
 protected:
 	// A block on the wire, 532 bytes: on the ProFile the 20 tag bytes come
 	// first, the Lisa OS sends a Widget's data first
-	static constexpr unsigned BLOCK_SIZE = 532;
-	static constexpr unsigned STATUS_SIZE = 4;
+	static constexpr u32 BLOCK_SIZE = 532;
+	static constexpr u32 STATUS_SIZE = 4;
 
 	enum : u8 {
 		IDLE,       // waiting for CMD/
@@ -39,6 +33,15 @@ protected:
 		SEND_DATA   // host strobes out the status (and block)
 	};
 
+public:
+	virtual void pd_w(u8 data) override;
+
+	virtual void pstrb_w(int level) override;
+	virtual void prw_w(int level) override;
+	virtual void pcmd_w(int level) override;
+	virtual void pres_w(int level) override;
+
+protected:
 	applepp_storage_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock);
 
 	void device_add_mconfig(machine_config &config) override ATTR_COLD;
@@ -69,7 +72,7 @@ protected:
 	emu_timer *m_respond_timer;
 	emu_timer *m_ready_timer;
 
-	int m_strb, m_rw, m_cmd, m_res;
+	u8 m_strb, m_rw, m_cmd, m_res;
 	u8 m_state;
 	u8 m_pd;  // the host's byte
 	u8 m_out; // the drive's byte
@@ -91,6 +94,14 @@ public:
 
 class applepp_widget_device : public applepp_storage_device
 {
+private:
+	enum : u8 {
+		SYS_NONE,
+		SYS_READ,      // Sys_Read: blocks left to send
+		SYS_WRITE,     // Sys_Write: blocks left to take
+		SYS_WRITE_END  // Sys_Write: all written, $27 or $A3 next
+	};
+
 public:
 	applepp_widget_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
 
@@ -107,26 +118,19 @@ protected:
 	virtual std::error_condition image_load(device_image_interface &image) override;
 
 private:
-	enum : u8 {
-		SYS_NONE,
-		SYS_READ,      // Sys_Read: blocks left to send
-		SYS_WRITE,     // Sys_Write: blocks left to take
-		SYS_WRITE_END  // Sys_Write: all written, $27 or $A3 next
-	};
-
 	void power_on();
 	u8 command_length() const;
 	bool command_valid() const;
-	bool password_ok(unsigned offset) const;
+	bool password_ok(u8 offset) const;
 	u8 abort(u16 code);
 	u8 diagnostic_response();
 	void send_block();
 	void controller_status(u8 request);
 
-	offs_t sector_index(unsigned cylinder, unsigned head, unsigned slot) const;
-	bool header_matches(const u8 *header, unsigned cylinder, unsigned head, unsigned sector) const;
-	int find_sector(unsigned cylinder, unsigned head, unsigned sector, u8 *dest);
-	bool access(unsigned cylinder, unsigned head, unsigned sector, bool write);
+	offs_t sector_index(u16 cylinder, u8 head, u8 slot) const;
+	bool header_matches(const u8 *header, u16 cylinder, u8 head, u8 sector) const;
+	int find_sector(u16 cylinder, u8 head, u8 sector, u8 *dest);
+	bool access(u16 cylinder, u8 head, u8 sector, bool write);
 	bool access_physical(u32 block, bool write);
 	void physical_status(bool ok);
 	u32 physical_block(u32 logical, u8 type) const;

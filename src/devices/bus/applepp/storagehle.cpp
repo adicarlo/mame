@@ -37,11 +37,14 @@
 
 #include "multibyte.h"
 
+#include <algorithm>
 #include <bit>
+#include <iterator>
+#include <system_error>
 
 #define LOG_COMMAND (1U << 1)
 
-#define VERBOSE (LOG_GENERAL)
+//#define VERBOSE (LOG_GENERAL)
 #include "logmacro.h"
 
 DEFINE_DEVICE_TYPE(APPLEPP_PROFILE, applepp_profile_device, "profilehle", "Apple Profile drive HLE")
@@ -52,8 +55,8 @@ namespace {
 // Inferred: the drive's Z8 answers the handshake in a few tens of
 // microseconds, and a block access costs about half a revolution at
 // 3600 rpm plus a short seek
-const attotime RESPOND_TIME = attotime::from_usec(20);
-const attotime ACCESS_TIME = attotime::from_msec(10);
+constexpr attotime RESPOND_TIME = attotime::from_usec(20);
+constexpr attotime ACCESS_TIME = attotime::from_msec(10);
 
 }
 
@@ -506,25 +509,24 @@ constexpr u16 ABORT_CHECKBYTE = 0x1204;
 constexpr u16 ABORT_SELFTEST = 0x1216;
 constexpr u16 ABORT_HOST_NAK = 0x02ea;
 constexpr u16 ABORT_BAD_BLOCK = 0x21e7;
-constexpr u16 ABORT_MAP = 0x18a8;
 constexpr u16 ABORT_RESTORE = 0x1b5f;
 constexpr u16 ABORT_SERVO = 0x2688;
 constexpr u16 ABORT_SPARE_WRITE = 0x2483;
 constexpr u16 ABORT_SPARE_FIND = 0x2493;
 
 // Widget-10 (Defs2 W_10MB)
-constexpr unsigned CYLINDERS = 514, HEADS = 2, SECTORS = 19;
+constexpr u32 CYLINDERS = 514, HEADS = 2, SECTORS = 19;
 constexpr u32 MAX_LOGICAL = 0x4bff;
-constexpr unsigned SPARES = 76;
-constexpr unsigned PARK_CYLINDER = 0x235;
-constexpr unsigned HEADER_SIZE = 6;
+constexpr u32 SPARES = 76;
+constexpr u32 PARK_CYLINDER = 0x235;
+constexpr u32 HEADER_SIZE = 6;
 constexpr u8 FORMAT_FILL = 0xc6; // Zero_Fmt
 
 // The spare table (Defs2 SpareArray)
-constexpr unsigned SPR_STAMP = 0x004, SPR_OFFSET = 0x008, SPR_INTERLEAVE = 0x009, SPR_HEADPTR = 0x00a;
-constexpr unsigned SPR_BAD = 0x08b, SPR_BITMAP = 0x08c, SPR_HEAP = 0x096;
-constexpr unsigned SPR_MAP = 0x1c6, SPR_CHECKSUM = 0x1d9, SPR_FENCE2 = 0x1db, SPR_LENGTH = 0x1df;
-constexpr unsigned SPR_BLOCKID = 512;
+constexpr u32 SPR_STAMP = 0x004, SPR_OFFSET = 0x008, SPR_INTERLEAVE = 0x009, SPR_HEADPTR = 0x00a;
+constexpr u32 SPR_BAD = 0x08b, SPR_BITMAP = 0x08c, SPR_HEAP = 0x096;
+constexpr u32 SPR_MAP = 0x1c6, SPR_CHECKSUM = 0x1d9, SPR_FENCE2 = 0x1db, SPR_LENGTH = 0x1df;
+constexpr u32 SPR_BLOCKID = 512;
 
 // The logical numbers the two copies are filed under (Spr(0), Spr(1))
 constexpr u32 SPR_BLOCKS[2] = { 0x001955, 0x0032aa };
@@ -534,11 +536,11 @@ constexpr u32 SPR_BLOCKS[2] = { 0x001955, 0x0032aa };
 constexpr u8 E_NIL = 0x80, E_USED = 0x40, E_USEABLE = 0x20, E_SPARE = 0x10, E_TYPE = 0x0e;
 constexpr u8 T_USER = 0x02, T_SPRTBL = 0x08;
 
-const u8 PASSWORD[4] = { 0xf0, 0x78, 0x3c, 0x1e };
+constexpr u8 PASSWORD[4] = { 0xf0, 0x78, 0x3c, 0x1e };
 
 // Format_Track's interleave parameter 0-6 as a step in sectors (Format
 // InterTable, 10 MB); Init_SprTbl's default map steps by Map_Dflt
-const u8 INTERLEAVE[7] = { 2, 1, 7, 10, 8, 13, 3 };
+constexpr u8 INTERLEAVE[7] = { 2, 1, 7, 10, 8, 13, 3 };
 constexpr u8 MAP_DEFAULT = 0x0c;
 
 }
@@ -628,12 +630,12 @@ bool applepp_widget_device::command_valid() const
 	if(length > std::size(m_command) || m_index < length)
 		return false;
 	u8 sum = 0;
-	for(unsigned i = 0; i != length; i++)
+	for(u8 i = 0; i != length; i++)
 		sum += m_command[i];
 	return sum == 0xff;
 }
 
-bool applepp_widget_device::password_ok(unsigned offset) const
+bool applepp_widget_device::password_ok(u8 offset) const
 {
 	return std::equal(std::begin(PASSWORD), std::end(PASSWORD), m_command + offset);
 }
@@ -1014,12 +1016,12 @@ void applepp_widget_device::controller_status(u8 request)
 }
 
 // One sector as stored: header, then block
-offs_t applepp_widget_device::sector_index(unsigned cylinder, unsigned head, unsigned slot) const
+offs_t applepp_widget_device::sector_index(u16 cylinder, u8 head, u8 slot) const
 {
 	return (cylinder * HEADS + head) * SECTORS + slot;
 }
 
-bool applepp_widget_device::header_matches(const u8 *header, unsigned cylinder, unsigned head, unsigned sector) const
+bool applepp_widget_device::header_matches(const u8 *header, u16 cylinder, u8 head, u8 sector) const
 {
 	return header[0] == u8(cylinder >> 8) && header[1] == u8(cylinder) && header[2] == ((head << 6) | sector)
 		&& header[3] == u8(~header[0]) && header[4] == u8(~header[1]) && header[5] == u8(~header[2]);
@@ -1027,11 +1029,11 @@ bool applepp_widget_device::header_matches(const u8 *header, unsigned cylinder, 
 
 // The sector on a track whose header carries this number, as the
 // controller finds it after up to two revolutions
-int applepp_widget_device::find_sector(unsigned cylinder, unsigned head, unsigned sector, u8 *dest)
+int applepp_widget_device::find_sector(u16 cylinder, u8 head, u8 sector, u8 *dest)
 {
 	if(!m_image->exists() || cylinder >= CYLINDERS)
 		return -1;
-	for(unsigned slot = 0; slot != SECTORS; slot++)
+	for(u8 slot = 0; slot != SECTORS; slot++)
 		if(m_image->read(sector_index(cylinder, head, slot), dest) && header_matches(dest, cylinder, head, sector))
 			return slot;
 	return -1;
@@ -1039,7 +1041,7 @@ int applepp_widget_device::find_sector(unsigned cylinder, unsigned head, unsigne
 
 // Read the block with this header into the buffer, or write the buffer
 // to it; false if the header isn't there
-bool applepp_widget_device::access(unsigned cylinder, unsigned head, unsigned sector, bool write)
+bool applepp_widget_device::access(u16 cylinder, u8 head, u8 sector, bool write)
 {
 	u8 raw[HEADER_SIZE + BLOCK_SIZE];
 	const int slot = find_sector(cylinder, head, sector, raw);
@@ -1057,8 +1059,8 @@ bool applepp_widget_device::access(unsigned cylinder, unsigned head, unsigned se
 // interleave map turns into the header's sector number
 bool applepp_widget_device::access_physical(u32 block, bool write)
 {
-	const unsigned cylinder = block / (HEADS * SECTORS);
-	const unsigned head = (block / SECTORS) % HEADS;
+	const u16 cylinder = block / (HEADS * SECTORS);
+	const u8 head = (block / SECTORS) % HEADS;
 	return access(cylinder, head, m_spare[SPR_MAP + block % SECTORS], write);
 }
 
@@ -1081,7 +1083,7 @@ void applepp_widget_device::physical_status(bool ok)
 u32 applepp_widget_device::physical_block(u32 logical, u8 type) const
 {
 	u8 next = m_spare[SPR_HEADPTR + ((logical >> 10) & 0x7f)];
-	for(unsigned guard = 0; !(next & 0x80) && next < SPARES && guard != SPARES; guard++) {
+	for(u8 guard = 0; !(next & 0x80) && next < SPARES && guard != SPARES; guard++) {
 		const u8 *const e = m_spare + SPR_HEAP + 4 * next;
 		const u16 token = ((e[1] & 0x03) << 8) | e[2];
 		if((e[0] & E_USED) && (e[0] & E_USEABLE) && (e[0] & E_TYPE) == type && token == (logical & 0x3ff)) {
@@ -1148,7 +1150,7 @@ void applepp_widget_device::format_track(u8 offset, u8 step)
 		return;
 	u8 raw[HEADER_SIZE + BLOCK_SIZE];
 	std::fill(std::begin(raw), std::end(raw), FORMAT_FILL);
-	for(unsigned i = 0; i != SECTORS; i++) {
+	for(u8 i = 0; i != SECTORS; i++) {
 		const u8 sector = (i * step) % SECTORS;
 		raw[0] = m_cylinder >> 8;
 		raw[1] = m_cylinder;
@@ -1180,7 +1182,7 @@ void applepp_widget_device::init_spare_table(u8 offset, u8 interleave)
 		// Inferred: the bitmap's bit order (SprUtils isn't listed)
 		m_spare[SPR_BITMAP + slot / 8] |= 0x80 >> (slot % 8);
 	}
-	for(unsigned i = 0; i != SECTORS; i++)
+	for(u8 i = 0; i != SECTORS; i++)
 		m_spare[SPR_MAP + i] = (i * MAP_DEFAULT) % SECTORS;
 	std::copy(std::begin(PASSWORD), std::end(PASSWORD), m_spare + SPR_FENCE2);
 }
@@ -1188,7 +1190,7 @@ void applepp_widget_device::init_spare_table(u8 offset, u8 interleave)
 u16 applepp_widget_device::spare_checksum(const u8 *table) const
 {
 	u16 sum = 0;
-	for(unsigned i = 0; i != SPR_CHECKSUM; i++)
+	for(u16 i = 0; i != SPR_CHECKSUM; i++)
 		sum += table[i];
 	return sum;
 }
@@ -1209,14 +1211,14 @@ bool applepp_widget_device::load_spare_table()
 	if(!m_image->exists())
 		return false;
 
-	unsigned found = 0;
+	u8 found = 0;
 	s32 best = 0;
 	u8 raw[HEADER_SIZE + BLOCK_SIZE];
-	for(unsigned slot = SPARES; slot && found < 2; slot--) {
+	for(u8 slot = SPARES; slot && found < 2; slot--) {
 		const u32 block = slot * 256;
-		const unsigned cylinder = block / (HEADS * SECTORS);
-		const unsigned head = (block / SECTORS) % HEADS;
-		for(unsigned sector = 0; sector != SECTORS && found < 2; sector++) {
+		const u16 cylinder = block / (HEADS * SECTORS);
+		const u8 head = (block / SECTORS) % HEADS;
+		for(u8 sector = 0; sector != SECTORS && found < 2; sector++) {
 			if(find_sector(cylinder, head, sector, raw) < 0)
 				continue;
 			const u8 *const table = raw + HEADER_SIZE;
@@ -1265,7 +1267,7 @@ bool applepp_widget_device::update_spare_table()
 // first two hash heads straight from the spare table
 void applepp_widget_device::build_id(u8 *dest) const
 {
-	static const u8 head[] = {
+	static constexpr u8 head[] = {
 		0x00, 0x01, 0x00,       // device type: Widget, 10 MB, system code
 		0x1a, 0x45,             // firmware revision
 		0x00, 0x4c, 0x00,       // blocks
@@ -1275,8 +1277,8 @@ void applepp_widget_device::build_id(u8 *dest) const
 		0x13,                   // sectors per track
 		0x00, 0x00, 0x4c,       // spares
 	};
-	unsigned used = 0;
-	for(unsigned i = 0; i != 10; i++)
+	u8 used = 0;
+	for(u8 i = 0; i != 10; i++)
 		used += std::popcount(m_spare[SPR_BITMAP + i]);
 
 	std::fill_n(dest, BLOCK_SIZE, 0);
