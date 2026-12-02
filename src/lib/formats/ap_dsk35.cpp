@@ -179,7 +179,8 @@ bool dc42_format::load(util::random_read &io, uint32_t form_factor, const std::v
 	uint8_t encoding = h[0x50];
 	uint8_t format = h[0x51];
 
-	// 400K disks carry format $02, or $12 as DiskCopy writes for a Lisa disk
+	// 400K images carry format $02, or $12, which DiskCopy's documentation
+	// gives for 400K; the disk itself has $02 in its address fields either way
 	if((encoding != 0x00 || (format != 0x02 && format != 0x12)) && ((encoding != 0x01 && encoding != 0x03) || (format != 0x22 && format != 0x24)) && (encoding != 0x54 || format != 0x01)) {
 		osd_printf_error("dc42: Unsupported encoding/format combination %02x/%02x\n", encoding, format);
 		return false;
@@ -228,7 +229,7 @@ bool dc42_format::load(util::random_read &io, uint32_t form_factor, const std::v
 					sectors[si].track = track;
 					sectors[si].head = head;
 					sectors[si].sector = i;
-					sectors[si].info = format;
+					sectors[si].info = format == 0x12 ? 0x02 : format;
 					if(tsize) {
 						read_at(io, pos_tag, data, 12); // FIXME: check for errors and premature EOF
 						sectors[si].tag = data;
