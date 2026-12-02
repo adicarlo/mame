@@ -260,7 +260,7 @@ void lisa_original_fdc_device::map(address_map &map)
 	map(0x0411, 0x0411).lr8(NAME([this]() -> u8 { dr1_1();  return 0; })).lw8(NAME([this](u8) { dr1_1();  }));
 	map(0x0412, 0x0412).lr8(NAME([this]() -> u8 { dr2_0();  return 0; })).lw8(NAME([this](u8) { dr2_0();  }));
 	map(0x0413, 0x0413).lr8(NAME([this]() -> u8 { dr2_1();  return 0; })).lw8(NAME([this](u8) { dr2_1();  }));
-	map(0x0414, 0x0417).lr8(NAME([this](offs_t offset) -> u8 { mt_w(offset >> 1, offset & 1); return 0; })).lw8(NAME([this](offs_t offset, u8) { mt_w(offset >> 1, offset & 1); }));
+	map(0x0414, 0x0417).lr8(NAME([this](offs_t offset) -> u8 { if(!machine().side_effects_disabled()) mt_w(offset >> 1, offset & 1); return 0; })).lw8(NAME([this](offs_t offset, u8) { mt_w(offset >> 1, offset & 1); }));
 	map(0x0418, 0x0418).lr8(NAME([this]() -> u8 { dis_0();  return 0; })).lw8(NAME([this](u8) { dis_0();  }));
 	map(0x0419, 0x0419).lr8(NAME([this]() -> u8 { dis_1();  return 0; })).lw8(NAME([this](u8) { dis_1();  }));
 	map(0x041c, 0x041c).lr8(NAME([this]() -> u8 { diag_0(); return 0; })).lw8(NAME([this](u8) { diag_0(); }));
@@ -669,8 +669,10 @@ void lisa_original_fdc_device::device_start()
 
 void lisa_original_fdc_device::device_reset()
 {
-	lisa_base_fdc_device::device_reset();
+	// Restart the state machine now, before the base reset's drive
+	// update syncs it
 	m_lss_cycles = time_to_lss_cycles(machine().time());
+	lisa_base_fdc_device::device_reset();
 	m_lss_address &= ~0x0e;
 	m_lss_data = 0;
 	m_lss_write_line = false;
