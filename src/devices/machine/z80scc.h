@@ -235,6 +235,8 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
+	u32 brg_time_constant() const;
+	u32 brg_source_clock() const;
 	unsigned int get_brg_rate();
 	unsigned int get_rtxc_rate();
 	void rx_clock_edge(int state);
@@ -266,7 +268,7 @@ protected:
 	emu_timer *m_baudtimer;
 	emu_timer *m_trxc_timer;
 	attotime m_trxc_period;
-	int m_trxc_out;
+	u8 m_trxc_out;
 	uint16_t m_brg_counter;
 	unsigned int m_brg_rate;
 	unsigned int m_delayed_tx_brg_change;

@@ -1009,6 +1009,9 @@ z80scc_channel::z80scc_channel(const machine_config &mconfig, const char *tag, d
 	: device_t(mconfig, Z80SCC_CHANNEL, tag, owner, clock),
 		device_serial_interface(mconfig, *this),
 		m_baudtimer(0),
+		m_trxc_timer(nullptr),
+		m_trxc_period(attotime::never),
+		m_trxc_out(1),
 		m_brg_counter(0),
 		m_brg_rate(0),
 		m_delayed_tx_brg_change(0),
@@ -1071,8 +1074,6 @@ void z80scc_channel::device_start()
 
 	m_baudtimer = timer_alloc(FUNC(z80scc_channel::brg_tick), this);
 	m_trxc_timer = timer_alloc(FUNC(z80scc_channel::trxc_tick), this);
-	m_trxc_period = attotime::never;
-	m_trxc_out = 1;
 	save_item(NAME(m_trxc_period));
 	save_item(NAME(m_trxc_out));
 
@@ -1189,6 +1190,14 @@ void z80scc_channel::device_reset()
 	m_brg_counter = 0;
 	m_trxc_timer->adjust(attotime::never);
 	m_trxc_period = attotime::never;
+
+	// not driving, /TRxC idles high; tell the board if that changes the line
+	if (m_trxc_out != 1)
+	{
+		m_trxc_out = 1;
+		if (!m_uart->m_out_trxc_cb[m_index].isunset())
+			m_uart->m_out_trxc_cb[m_index](m_trxc_out);
+	}
 }
 
 // /TRxC as an output echoing the baud rate generator (WR11 D2 = 1, D1-D0 =
@@ -1203,14 +1212,16 @@ TIMER_CALLBACK_MEMBER(z80scc_channel::trxc_tick)
 void z80scc_channel::update_trxc()
 {
 	attotime period = attotime::never;
+	// /TRxC is an input, whatever WR11 D2 says, when it is the receive or transmit clock source
+	// (Z8530 Technical Manual, WR11 bit 2)
 	if ((m_wr11 & WR11_TRXC_DIRECTION) && (m_wr11 & WR11_TRXSRC_SRC_MASK) == WR11_TRXSRC_SRC_BR
+		&& (m_wr11 & WR11_RCVCLK_SRC_MASK) != WR11_RCVCLK_SRC_TRXC
+		&& (m_wr11 & WR11_TRACLK_SRC_MASK) != WR11_TRACLK_SRC_TRXC
 		&& (m_wr14 & WR14_BRG_ENABLE) && !m_uart->m_out_trxc_cb[m_index].isunset())
 	{
-		const unsigned int brg_const = 2 + (m_wr13 << 8 | m_wr12);
-		const unsigned int source = (m_wr14 & WR14_BRG_SOURCE) ? owner()->clock()
-			: (m_index == z80scc_device::CHANNEL_A) ? m_uart->m_rxca : m_uart->m_rxcb;
+		const u32 source = brg_source_clock();
 		if (source)
-			period = attotime::from_hz(source) * brg_const;
+			period = attotime::from_hz(source) * brg_time_constant();
 	}
 
 	// Keep the phase when nothing changed: this runs on many register writes
@@ -1883,7 +1894,7 @@ void z80scc_channel::do_sccreg_wr0(uint8_t data)
 		  data with the special condition is held in the Receive FIFO until this command is issued. If either
 		  of these modes is selected and this command is issued before the data has been read from the
 		  Receive FIFO, the data is lost */
-		LOGCMD("WR0_ERROR_RESET - not implemented\n");
+		LOGCMD("WR0_ERROR_RESET - clears RR1 error bits, releases a held special condition\n");
 		m_rr1 &= ~(RR1_CRC_FRAMING_ERROR | RR1_RX_OVERRUN_ERROR | RR1_PARITY_ERROR);
 		{
 			int const rx = INT_RECEIVE_PRIO + (m_index == z80scc_device::CHANNEL_A ? 0 : 3);
@@ -3004,23 +3015,25 @@ void z80scc_channel::set_tx_brg_rate()
 //-------------------------------------------------
 // get_brg_rate
 //-------------------------------------------------
+u32 z80scc_channel::brg_time_constant() const
+{
+	return 2 + ((m_wr13 << 8) | m_wr12);
+}
+
+u32 z80scc_channel::brg_source_clock() const
+{
+	if (m_wr14 & WR14_BRG_SOURCE) // PCLK as baudrate source
+		return owner()->clock();
+	else // else RTxC
+		return (m_index == z80scc_device::CHANNEL_A) ? m_uart->m_rxca : m_uart->m_rxcb;
+}
+
 unsigned int z80scc_channel::get_brg_rate()
 {
-	unsigned int rate;
-	unsigned int brg_const;
-
-	brg_const = 2 + (m_wr13 << 8 | m_wr12);
-	if (m_wr14 & WR14_BRG_SOURCE) // Do we use the PCLK as baudrate source
-	{
-		rate = owner()->clock() / (brg_const == 0 ? 1 : brg_const);
-		LOG("   - BRG Source bit rate (%d) = PCLK (%d) / (%d)\n", rate, owner()->clock(), brg_const);
-	}
-	else // Else we use the RTxC as BRG source
-	{
-		unsigned int source = (m_index == z80scc_device::CHANNEL_A) ? m_uart->m_rxca : m_uart->m_rxcb;
-		rate = source / (brg_const == 0 ? 1 : brg_const);
-		LOG("   - BRG Source bit rate (%d) = RTxC (%d) / (%d)\n", rate, source, brg_const);
-	}
+	const unsigned int brg_const = brg_time_constant();
+	const unsigned int source = brg_source_clock();
+	const unsigned int rate = source / (brg_const == 0 ? 1 : brg_const);
+	LOG("   - BRG Source bit rate (%d) = %s (%d) / (%d)\n", rate, (m_wr14 & WR14_BRG_SOURCE) ? "PCLK" : "RTxC", source, brg_const);
 
 	return (rate / (2 * get_clock_mode()));
 }
@@ -3039,21 +3052,10 @@ unsigned int z80scc_channel::get_rtxc_rate()
 
 void z80scc_channel::update_baudtimer()
 {
-	unsigned int rate;
-	unsigned int brg_const;
-
 	if (m_wr14 & WR14_BRG_ENABLE)
 	{
-		brg_const = 2 + (m_wr13 << 8 | m_wr12);
-		if (m_wr14 & WR14_BRG_SOURCE) // Do we use the PCLK as baudrate source
-		{
-			rate = owner()->clock() / (brg_const == 0 ? 1 : brg_const);
-		}
-		else // Else we use the RTxC as BRG source
-		{
-			unsigned int source = (m_index == z80scc_device::CHANNEL_A) ? m_uart->m_rxca : m_uart->m_rxcb;
-			rate = source / (brg_const == 0 ? 1 : brg_const);
-		}
+		const unsigned int brg_const = brg_time_constant();
+		const unsigned int rate = brg_source_clock() / (brg_const == 0 ? 1 : brg_const);
 
 		if (m_wr15 & WR15_ZEROCOUNT)
 		{
