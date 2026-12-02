@@ -48,6 +48,9 @@ public:
 	void set_base(offs_t base) { m_base = base; }
 	auto irq_cb() { return m_irq_cb.bind(); }
 
+	// for the card to bind its interrupt output to
+	void irq_w(int state) { m_irq_cb(state); }
+
 protected:
 	virtual void device_start() override ATTR_COLD;
 
@@ -55,8 +58,6 @@ private:
 	required_address_space m_space;
 	devcb_write_line m_irq_cb;
 	offs_t m_base;
-
-	friend class device_lisa_exp_card_interface;
 };
 
 
@@ -69,15 +70,6 @@ protected:
 
 	// low: the SLn/ window, high: the SHn/ window, 8 KB each
 	virtual void install(address_space &space, offs_t low, offs_t high) ATTR_COLD = 0;
-
-	void irq_w(int state)
-	{
-		if (m_slot)
-			m_slot->m_irq_cb(state);
-	}
-
-private:
-	lisa_exp_slot_device *const m_slot;
 
 	friend class lisa_exp_slot_device;
 };

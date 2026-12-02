@@ -127,7 +127,7 @@ tiny_rom_entry const *lisa_dualpar_device::device_rom_region() const
 void lisa_dualpar_device::device_add_mconfig(machine_config &config)
 {
 	input_merger_device &irq(INPUT_MERGER_ANY_HIGH(config, "irq"));
-	irq.output_handler().set([this] (int state) { irq_w(state); });
+	irq.output_handler().set(DEVICE_SELF_OWNER, FUNC(lisa_exp_slot_device::irq_w));
 
 	// port0 is the lower connector (J1), port1 the upper (J2)
 	for (int n = 0; n < 2; n++)
@@ -135,8 +135,8 @@ void lisa_dualpar_device::device_add_mconfig(machine_config &config)
 		MOS6522(config, m_via[n], DERIVED_CLOCK(1, 4));
 		APPLEPP_CONNECTOR(config, m_port[n], applepp_intf, nullptr);
 	}
-	m_via[0]->irq_handler().set("irq", FUNC(input_merger_device::in_w<0>));
-	m_via[1]->irq_handler().set("irq", FUNC(input_merger_device::in_w<1>));
+	m_via[0]->irq_handler().set(irq, FUNC(input_merger_device::in_w<0>));
+	m_via[1]->irq_handler().set(irq, FUNC(input_merger_device::in_w<1>));
 
 	m_via[0]->writepa_handler().set(FUNC(lisa_dualpar_device::pa_w<0>));
 	m_via[1]->writepa_handler().set(FUNC(lisa_dualpar_device::pa_w<1>));

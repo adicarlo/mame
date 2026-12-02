@@ -33,7 +33,6 @@ void lisa_exp_slot_device::device_start()
 
 device_lisa_exp_card_interface::device_lisa_exp_card_interface(machine_config const &mconfig, device_t &device)
 	: device_interface(device, "lisaexp")
-	, m_slot(dynamic_cast<lisa_exp_slot_device *>(device.owner()))
 {
 }
 
