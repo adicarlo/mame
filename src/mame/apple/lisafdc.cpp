@@ -6,6 +6,8 @@
 #include "emu.h"
 #include "lisafdc.h"
 
+#include <algorithm>
+
 // Read command
 // lisa 1: 136a
 //   87 88 00 00 00 00 00 00 (wait until boot)
@@ -497,8 +499,7 @@ void lisa_original_fdc_device::latch_control(offs_t offset)
 		break;
 	case 5:
 		// "enable/disable lss clocking (4MHz exactly)": the firmware sets it
-		// around writes; the effect isn't documented, so it is only kept
-		m_lss_clock_sel = state;
+		// around writes; the effect isn't documented, so it isn't modelled
 		break;
 	case 6:
 		if(state)
@@ -654,7 +655,6 @@ void lisa_original_fdc_device::device_start()
 	m_lss_data = 0;
 	m_lss_load_data = 0;
 	m_lss_write_line = false;
-	m_lss_clock_sel = false;
 	m_speed_shift = 0;
 	m_speed_bits = 0;
 	save_item(NAME(m_speed_shift));
@@ -664,7 +664,6 @@ void lisa_original_fdc_device::device_start()
 	save_item(NAME(m_lss_data));
 	save_item(NAME(m_lss_load_data));
 	save_item(NAME(m_lss_write_line));
-	save_item(NAME(m_lss_clock_sel));
 }
 
 void lisa_original_fdc_device::device_reset()
@@ -676,7 +675,6 @@ void lisa_original_fdc_device::device_reset()
 	m_lss_address &= ~0x0e;
 	m_lss_data = 0;
 	m_lss_write_line = false;
-	m_lss_clock_sel = false;
 	m_speed_bits = 0;
 }
 
@@ -734,10 +732,6 @@ void macxl_fdc_device::device_start()
 	std::fill_n(&m_ram[0], m_ram.bytes(), 0xff);
 }
 
-void macxl_fdc_device::device_reset()
-{
-	lisa_base_fdc_device::device_reset();
-}
 
 void lisa_base_fdc_device::update_pwm()
 {

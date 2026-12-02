@@ -36,7 +36,9 @@
 
 #include "formats/ap_dsk35.h"
 
+#include <algorithm>
 #include <bit>
+#include <cstdlib>
 
 
 // LisaTest's serial port test ("Requires loopback plug") wants, per port:
@@ -45,17 +47,12 @@
 // input (pin 17) for its external clock pass; on port B, DTR back to DSR.
 // No document of Apple's plug was found: this wiring is inferred from the
 // test (SERIAL.PLT) and the port pinouts (hardware manual Fig. 3-9).
-class lisa_serial_loopback_device;
-DECLARE_DEVICE_TYPE(LISA_SERIAL_LOOPBACK, lisa_serial_loopback_device)
+namespace {
 
 class lisa_serial_loopback_device : public device_t, public device_rs232_port_interface
 {
 public:
-	lisa_serial_loopback_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
-		device_t(mconfig, LISA_SERIAL_LOOPBACK, tag, owner, clock),
-		device_rs232_port_interface(mconfig, *this)
-	{
-	}
+	lisa_serial_loopback_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock = 0);
 
 	virtual void input_txd(int state) override { if(started()) output_rxd(state); }
 	virtual void input_rts(int state) override { if(started()) { output_cts(state); output_dcd(state); } }
@@ -63,27 +60,32 @@ public:
 	virtual void input_etc(int state) override { if(started()) output_rxc(state); }
 
 protected:
-	virtual void device_start() override { }
+	virtual void device_start() override ATTR_COLD { }
 };
 
-DEFINE_DEVICE_TYPE(LISA_SERIAL_LOOPBACK, lisa_serial_loopback_device, "lisa_serial_loopback", "Apple Lisa serial loopback plug")
+} // anonymous namespace
+
+DEFINE_DEVICE_TYPE_PRIVATE(LISA_SERIAL_LOOPBACK, lisa_serial_loopback_device, lisa_serial_loopback_device, "lisa_serial_loopback", "Apple Lisa serial loopback plug")
+
+lisa_serial_loopback_device::lisa_serial_loopback_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock) :
+	device_t(mconfig, LISA_SERIAL_LOOPBACK, tag, owner, clock),
+	device_rs232_port_interface(mconfig, *this)
+{
+}
 
 
 // The mouse: the quadrature axes and the button in one device.  MAME
 // numbers players device by device, so with the button left in the
-// driver's own ports the axes became player 2, mapped to a second host
-// mouse (as acorn/riscpc_mouse.cpp found).
-class lisa_mouse_device;
-DECLARE_DEVICE_TYPE(LISA_MOUSE, lisa_mouse_device)
+// driver's own ports the axes would be player 2, mapped to a second host
+// mouse.
+INPUT_PORTS_EXTERN(quadmouse);
+
+namespace {
 
 class lisa_mouse_device : public quadmouse_device
 {
 public:
-	lisa_mouse_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock = 0) :
-		quadmouse_device(mconfig, LISA_MOUSE, tag, owner, clock),
-		m_buttons(*this, "buttons")
-	{
-	}
+	lisa_mouse_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock = 0);
 
 	ioport_value buttons_r() { return m_buttons->read(); }
 
@@ -93,8 +95,6 @@ protected:
 private:
 	required_ioport m_buttons;
 };
-
-INPUT_PORTS_EXTERN(quadmouse);
 
 static INPUT_PORTS_START( lisa_mouse )
 	PORT_INCLUDE(quadmouse)
@@ -109,7 +109,15 @@ ioport_constructor lisa_mouse_device::device_input_ports() const
 	return INPUT_PORTS_NAME(lisa_mouse);
 }
 
-DEFINE_DEVICE_TYPE(LISA_MOUSE, lisa_mouse_device, "lisa_mouse", "Apple Lisa mouse")
+} // anonymous namespace
+
+DEFINE_DEVICE_TYPE_PRIVATE(LISA_MOUSE, lisa_mouse_device, lisa_mouse_device, "lisa_mouse", "Apple Lisa mouse")
+
+lisa_mouse_device::lisa_mouse_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock) :
+	quadmouse_device(mconfig, LISA_MOUSE, tag, owner, clock),
+	m_buttons(*this, "buttons")
+{
+}
 
 namespace {
 
@@ -609,7 +617,8 @@ void lisa_state::machine_start()
 
 // The LS280 sums the VIA-side data byte (the drive's when DR/W is high,
 // the VIA's otherwise) with the drive's PARITY/ line, and the LS109
-// latches an even sum on the rising edge of PSTRB/.  The latch drives
+// (U6E, K/ pulled high, so an error sets it and stays) latches an even
+// sum on the rising edge of PSTRB/.  The latch drives
 // CB2 until PRES/ or CRES/ clears it.
 void lisa_state::pp_strb_w(int state)
 {
@@ -680,7 +689,10 @@ void lisa_state::machine_reset()
 	m_pp_parity_error = false;
 	m_via1->write_cb2(0);
 
-	// /RESET clears the contrast latch: full contrast until it's written
+	// /RESET clears the contrast latch: full contrast once reset ends,
+	// until it's written.  While /RESET is low it also grounds the
+	// contrast amplifier's bias, which blanks the screen (hardware manual
+	// Sep82 6.7.4); a reset here is instantaneous, so that isn't seen.
 	m_contrast = 0;
 	contrast_update();
 
@@ -720,8 +732,6 @@ TIMER_CALLBACK_MEMBER(lisa_state::iocop_g3_freed)
 void lisa_state::kbd_update()
 {
 	m_kbd = !(m_iocop_kbd || (m_kbcop_kbd && m_kbcop_so));
-	if(0)
-		logerror("kbd %d %d -> %d (%d)\n", m_iocop_kbd, m_kbcop_kbd, m_kbd, (machine().time().as_ticks(3932160*2)+1)/2);
 }
 
 u8 lisa_state::iocop_g_r()
@@ -995,12 +1005,8 @@ static INPUT_PORTS_START( lisa )
 	PORT_START("k03")
 	PORT_BIT(1, IP_ACTIVE_LOW, IPT_UNUSED)
 	PORT_BIT(2, IP_ACTIVE_LOW, IPT_KEYBOARD) PORT_NAME("Keypad * [\xe2\x96\xb6]") PORT_CODE(KEYCODE_MINUS_PAD) PORT_CHAR(UCHAR_MAMEKEY(ASTERISK))
-#if 1
 	/* scan code $43 is the "< >" key, not on the US keyboard */
 	PORT_BIT(4, IP_ACTIVE_LOW, IPT_UNUSED)
-#else
-	PORT_BIT(4, IP_ACTIVE_LOW, IPT_KEYBOARD) PORT_CODE(KEYCODE_BACKSLASH)         PORT_CHAR('\\') PORT_CHAR('|') // this one would be 2nd row, 3rd key from 'P'
-#endif
 	PORT_BIT(8, IP_ACTIVE_LOW, IPT_KEYBOARD) PORT_CODE(KEYCODE_8)             PORT_CHAR('8') PORT_CHAR('*')
 
 	PORT_START("k04")

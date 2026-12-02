@@ -11,6 +11,8 @@
 
 #include "cpu/m68000/m68000.h"
 
+#include <vector>
+
 
 class lisa_mmu_device : public device_t, public device_memory_interface {
 public:

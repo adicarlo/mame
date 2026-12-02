@@ -72,7 +72,6 @@ protected:
 	u8 m_lss_data;
 	u8 m_lss_load_data;
 	bool m_lss_write_line;
-	bool m_lss_clock_sel;
 	u8 m_speed_shift;
 	u8 m_speed_bits;
 
@@ -134,7 +133,6 @@ protected:
 	required_device<iwm_device> m_iwm;
 
 	void device_start() override ATTR_COLD;
-	void device_reset() override ATTR_COLD;
 	void device_add_mconfig(machine_config &config) override ATTR_COLD;
 	const tiny_rom_entry *device_rom_region() const override ATTR_COLD;
 	void map(address_map &map) ATTR_COLD;
