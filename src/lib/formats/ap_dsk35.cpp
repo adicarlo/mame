@@ -167,6 +167,10 @@ int dc42_format::identify(util::random_read &io, uint32_t form_factor, const std
 	if(form_factor != floppy_image::FF_UNKNOWN && form_factor != (twiggy ? floppy_image::FF_TWIG : floppy_image::FF_35))
 		return 0;
 
+	// A Twiggy image carries every sector's 12 tag bytes
+	if(twiggy && tsize != 2 * TWIGGY_SECTORS_PER_SIDE * 12)
+		return 0;
+
 	// Twiggy.  Images out there are slightly broken, size-wise
 	if(size == 0xda000 && dsize == 0xd4c00 && tsize == 0x4fc8 && h[0] < 64 && h[0x52] == 1 && h[0x53] == 0)
 		return FIFID_STRUCT;
@@ -254,6 +258,10 @@ bool dc42_format::load(util::random_read &io, uint32_t form_factor, const std::v
 		}
 	} else {
 		// Twiggy: side-major, tracks 0-45, sectors in order
+		if(tsize != 2 * TWIGGY_SECTORS_PER_SIDE * 12) {
+			osd_printf_error("dc42: Twiggy image with %d bytes of tags\n", tsize);
+			return false;
+		}
 		std::vector<uint8_t> tags(tsize), data(dsize);
 		read_at(io, 0x54 + dsize, tags.data(), tsize); // FIXME: check for errors and premature EOF
 		read_at(io, 0x54, data.data(), dsize); // FIXME: check for errors and premature EOF
