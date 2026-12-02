@@ -33,8 +33,9 @@
       puts CRES on PB6 and the parity reset on PB5; the schematic has
       PARITY on PB6 and CRES on the PB5 net.)
     - Parity checker: an LS280 sums the VIA-side data byte and PARITY,
-      and an LS109 wired as a D flip-flop latches the even output on
-      the rising edge of CA2; Q drives CB2.  The flip-flop's reset is the
+      and an LS109 wired as a D flip-flop (J and K/ tied, U2B) latches the
+      even output on the rising edge of CA2; Q drives CB2.  Unlike the
+      I/O board's, whose K/ is pulled high, it doesn't hold an error.  The flip-flop's reset is the
       PB5 net, which PB5 (as an output, low) and CRES (through a 7417)
       both pull low; PB5 as an input reads CRES back.
     - PB7 drives CRES through a 7417 (open collector); system RESET does
@@ -215,6 +216,7 @@ void lisa_dualpar_device::update_outputs(int n)
 	m_port[n]->prw_w(enabled(n) ? reading(n) : 1);
 	m_port[n]->pcmd_w(enabled(n) ? BIT(m_pb[n], 4) : 1);
 	m_port[n]->pres_w(cres(n));
+	m_port[n]->pstrb_w(enabled(n) ? m_ca2[n] : 1);
 }
 
 // Lines the 6522 sees
