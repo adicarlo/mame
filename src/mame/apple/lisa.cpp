@@ -1184,22 +1184,6 @@ static INPUT_PORTS_START( lisa )
 	PORT_CONFSETTING(   0x08, "1M")
 INPUT_PORTS_END
 
-// The later machines default to the most the two slots take, 2 MB; the
-// original Lisa keeps the shipped 1 MB
-static INPUT_PORTS_START( lisa2 )
-	PORT_INCLUDE(lisa)
-
-	PORT_MODIFY("memboards")
-	PORT_CONFNAME(0x03, 0x02, "Memory board, slot 1")
-	PORT_CONFSETTING(   0x00, "None")
-	PORT_CONFSETTING(   0x01, "512K")
-	PORT_CONFSETTING(   0x02, "1M")
-	PORT_CONFNAME(0x0c, 0x08, "Memory board, slot 2")
-	PORT_CONFSETTING(   0x00, "None")
-	PORT_CONFSETTING(   0x04, "512K")
-	PORT_CONFSETTING(   0x08, "1M")
-INPUT_PORTS_END
-
 	/* Note we're missing a whole bunch of lisa bootrom revisions; based on http://www.cs.dartmouth.edu/~woz/bootrom.pdf :
 	?A?(10/12/82) ?B?(11/19/82) ?C?(1/28/83) D(5/12/83) 3B(9/8/83) E(10/20/83) F(12/21/83) G(2/8/84) and H(2/24/84) are known to exist. Earlier prototypes existed as well. Only F and H are dumped. */
 	/* Based on http://www.cs.dartmouth.edu/~woz/bootrom.pdf and other information, at least the following systems existed:
@@ -1356,6 +1340,6 @@ ROM_END
 
 /*    YEAR  NAME     PARENT  COMPAT  MACHINE  INPUT  CLASS       INIT          COMPANY           FULLNAME */
 COMP( 1983, lisa,    0,      0,      lisa,    lisa,  lisa_state, empty_init,   "Apple Computer", "Lisa",         MACHINE_SUPPORTS_SAVE )
-COMP( 1984, lisa2,   0,      0,      lisa2,   lisa2, lisa_state, empty_init,   "Apple Computer", "Lisa2",        MACHINE_SUPPORTS_SAVE )
-COMP( 1984, lisa210, lisa2,  0,      lisa210, lisa2, lisa_state, empty_init,   "Apple Computer", "Lisa2/10",     MACHINE_SUPPORTS_SAVE )
-COMP( 1985, macxl,   lisa2,  0,      macxl,   lisa2, lisa_state, empty_init,   "Apple Computer", "Macintosh XL", MACHINE_SUPPORTS_SAVE )
+COMP( 1984, lisa2,   0,      0,      lisa2,   lisa,  lisa_state, empty_init,   "Apple Computer", "Lisa2",        MACHINE_SUPPORTS_SAVE )
+COMP( 1984, lisa210, lisa2,  0,      lisa210, lisa,  lisa_state, empty_init,   "Apple Computer", "Lisa2/10",     MACHINE_SUPPORTS_SAVE )
+COMP( 1985, macxl,   lisa2,  0,      macxl,   lisa,  lisa_state, empty_init,   "Apple Computer", "Macintosh XL", MACHINE_SUPPORTS_SAVE )
