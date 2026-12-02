@@ -21,6 +21,9 @@ public:
 
 	int get_interface() const { return m_intf; }
 
+	// Puts a frame on the wire.  It reaches the host when its transmission
+	// ends; a host write that fails then is reported through
+	// send_complete_cb(0), the return value only says the frame was taken.
 	int send(u8 *buf, int len, int fcs = 0);
 
 	// TODO: de-virtualise this when existing devices implement delayed receive
@@ -58,8 +61,11 @@ private:
 	emu_timer *m_send_timer;
 	emu_timer *m_recv_timer;
 
-	// frame on the wire, handed to the host when its last bit has been sent
-	std::vector<u8> m_send_buf;
+	// frame on the wire, handed to the host when its last bit has been sent;
+	// a longer one goes to the host at once
+	static constexpr u32 SEND_BUF_SIZE = 2048;
+	std::unique_ptr<u8 []> m_send_buf;
+	u32 m_send_len;
 };
 
 
