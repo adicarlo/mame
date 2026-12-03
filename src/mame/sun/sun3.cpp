@@ -347,7 +347,8 @@ private:
 
 	uint32_t *m_rom_ptr, *m_ram_ptr;
 	uint8_t *m_idprom_ptr;
-	uint32_t m_enable, m_diag, m_dvma_enable, m_parregs[8], m_irqctrl, m_ecc[4];
+	uint32_t m_enable, m_diag, m_dvma_enable, m_parregs[8], m_irqctrl;
+	uint32_t m_ecc[16];         // ecc_r/w decode 16 registers (offset & 0xf)
 	uint16_t m_scsictrl;
 	uint16_t m_scsi_count;      // byte counter, 0x140016
 	uint16_t m_scsi_pack;       // byte-pack latch, read back at 0x140014
