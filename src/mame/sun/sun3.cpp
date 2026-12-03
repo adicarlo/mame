@@ -293,6 +293,23 @@ private:
 	void rtc7170_w(offs_t offset, uint8_t data);
 	uint16_t scsictrl_r();
 	void scsictrl_w(uint16_t data);
+	uint16_t scsi_fifo_data_r();
+	uint16_t scsi_fifo_count_r();
+	void scsi_fifo_count_w(uint16_t data);
+	void sbc_irq_w(int state);
+	void sbc_drq_w(int state);
+	void udc_int_w(int state);
+	uint16_t udc_flyby_r();
+	void udc_flyby_w(uint16_t data);
+	void scsi_byte_done();
+	void scsi_dma_step();
+	void udc_request(bool state);
+	void update_irq2();
+	bool dvma_lookup(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa);
+	uint16_t dvma_r(offs_t offset, uint16_t mem_mask);
+	void dvma_w(offs_t offset, uint16_t data, uint16_t mem_mask);
+	void onboard_scsi(machine_config &config) ATTR_COLD;
+	void udc_map(address_map &map) ATTR_COLD;
 
 	template <unsigned W, unsigned H>
 	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
@@ -313,6 +330,13 @@ private:
 	uint8_t *m_idprom_ptr;
 	uint32_t m_enable, m_diag, m_dvma_enable, m_parregs[8], m_irqctrl, m_ecc[4];
 	uint16_t m_scsictrl;
+	uint16_t m_scsi_count;      // byte counter, 0x140016
+	uint16_t m_scsi_pack;       // byte-pack latch, read back at 0x140014
+	uint8_t m_scsi_packed;      // bytes in the latch not yet moved
+	bool m_sbc_irq, m_udc_irq;
+	bool m_sbc_drq;             // 5380 DRQ, held while the latch is busy
+	bool m_udc_req;             // word waiting for the UDC
+	bool m_scsi_berr;           // DVMA fault during a SCSI transfer
 	uint8_t m_buserr;
 
 	uint32_t m_context;
@@ -798,6 +822,8 @@ void sun3_state::vmetype1space_map(address_map &map)
 	map(0x00140000, 0x00140007).rw(m_sbc, FUNC(ncr5380_device::read), FUNC(ncr5380_device::write)).umask32(0xffffffff);
 	map(0x00140010, 0x00140011).rw(m_udc, FUNC(am9516_device::data_r), FUNC(am9516_device::data_w));
 	map(0x00140012, 0x00140013).rw(m_udc, FUNC(am9516_device::addr_r), FUNC(am9516_device::addr_w));
+	map(0x00140014, 0x00140015).r(FUNC(sun3_state::scsi_fifo_data_r));
+	map(0x00140016, 0x00140017).rw(FUNC(sun3_state::scsi_fifo_count_r), FUNC(sun3_state::scsi_fifo_count_w));
 	map(0x00140018, 0x00140019).rw(FUNC(sun3_state::scsictrl_r), FUNC(sun3_state::scsictrl_w));
 	map(0x001e0000, 0x001e00ff).rw(FUNC(sun3_state::ecc_r), FUNC(sun3_state::ecc_w));
 }
@@ -835,10 +861,6 @@ void sun3_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		{
 			m_maincpu->set_input_line(M68K_IRQ_1, ASSERT_LINE);
 		}
-		if (data & 0x04000000)
-		{
-			m_maincpu->set_input_line(M68K_IRQ_2, ASSERT_LINE);
-		}
 		if (data & 0x08000000)
 		{
 			m_maincpu->set_input_line(M68K_IRQ_3, ASSERT_LINE);
@@ -847,13 +869,24 @@ void sun3_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	else    // master enable clear, clear all interrupts
 	{
 		m_maincpu->set_input_line(M68K_IRQ_1, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_2, CLEAR_LINE);
 		m_maincpu->set_input_line(M68K_IRQ_3, CLEAR_LINE);
 		m_maincpu->set_input_line(M68K_IRQ_4, CLEAR_LINE);
 		m_maincpu->set_input_line(M68K_IRQ_5, CLEAR_LINE);
 		m_maincpu->set_input_line(M68K_IRQ_6, CLEAR_LINE);
 		m_maincpu->set_input_line(M68K_IRQ_7, CLEAR_LINE);
 	}
+
+	update_irq2();
+}
+
+// Level 2 is shared by the software interrupt bit and the onboard SCSI, whose
+// 5380 and UDC interrupts are gated by the CSR's INTR_EN (Sun-3 Architecture
+// Manual 5.15; NetBSD si_obio.c attaches at level 2).
+void sun3_state::update_irq2()
+{
+	bool const scsi = BIT(m_scsictrl, 2) && (m_sbc_irq || m_udc_irq);
+	bool const level2 = BIT(m_irqctrl, 24) && (BIT(m_irqctrl, 26) || scsi);
+	m_maincpu->set_input_line(M68K_IRQ_2, level2 ? ASSERT_LINE : CLEAR_LINE);
 }
 
 uint8_t sun3_state::rtc7170_r(offs_t offset)
@@ -876,20 +909,251 @@ void sun3_state::rtc7170_w(offs_t offset, uint8_t data)
 	}
 }
 
+/*
+    Onboard SCSI (3/50, 3/60), OBIO 0x140000.  The 5380 moves bytes through a
+    byte-pack latch onto a 16-bit bus, where the Am9516 UDC's channel 1 (DR1-,
+    MAME's channel 0) writes or reads them a word at a time over DVMA.  A
+    16-bit byte counter, loaded by the CPU, ends the transfer: its carry drives
+    the 5380's EOP.  There is no FIFO on the 3/60, though the registers keep
+    the names of the earlier design.  Sources: Sun-3 Architecture Manual 2.0
+    section 5.15; 3/60 schematic 501-1205-01 sheets 6-7; NetBSD sun3 sireg.h,
+    si_obio.c; Linux sun3_scsi.c.
+
+    0x140014  fifo_data   r   the latch: the odd last byte of a read in the
+                              high half, or the last word if the UDC missed it
+    0x140016  fifo_count  rw  byte count, counting down; residual on read
+    0x140018  csr         rw  bits 0-3 written, the rest status (below)
+*/
+
 uint16_t sun3_state::scsictrl_r()
 {
-	return m_scsictrl;
+	// Status per the 3/60 schematic's status latch: D8 UDC interrupt, D9 5380
+	// interrupt, D10 FIFO_EMPTY tied high (no FIFO), D13 DVMA bus error, D15
+	// transfer active.  D11, D12 (ID, 0 on OBIO) and D14 are tied low.  D15 is
+	// taken here as "a word is waiting for the UDC" (inferred: its PAL is not
+	// documented).
+	return (m_scsictrl & 0x000f) | 0x0400
+		| (m_udc_irq ? 0x0100 : 0)
+		| (m_sbc_irq ? 0x0200 : 0)
+		| (m_scsi_berr ? 0x2000 : 0)
+		| (m_udc_req ? 0x8000 : 0);
 }
 
 void sun3_state::scsictrl_w(uint16_t data)
 {
+	// bit 0 SCSI_RES-: resets the 5380 and the UDC
 	if (BIT(data ^ m_scsictrl, 0))
 	{
 		m_sbc->reset();
 		m_udc->reset();
 	}
 
-	m_scsictrl = (m_scsictrl & 0xff00) | (data & 0x000f);
+	// bit 1 FIFO_RES-: empties the byte-pack latch; the byte count survives
+	// (NetBSD and Linux both read it back after the reset).  Clearing the bus
+	// error here too is inferred.
+	if (!BIT(data, 0) || !BIT(data, 1))
+	{
+		m_scsi_packed = 0;
+		m_scsi_berr = false;
+		udc_request(false);
+	}
+
+	m_scsictrl = data & 0x000f;
+	update_irq2();
+}
+
+uint16_t sun3_state::scsi_fifo_data_r()
+{
+	return m_scsi_pack;
+}
+
+uint16_t sun3_state::scsi_fifo_count_r()
+{
+	return m_scsi_count;
+}
+
+void sun3_state::scsi_fifo_count_w(uint16_t data)
+{
+	// NetBSD si_obio.c: the count is ignored once the bus is in a data phase.
+	// Not modelled; every known driver loads it before the data phase.
+	m_scsi_count = data;
+}
+
+void sun3_state::sbc_irq_w(int state)
+{
+	m_sbc_irq = state;
+	update_irq2();
+}
+
+void sun3_state::udc_int_w(int state)
+{
+	m_udc_irq = state;
+	update_irq2();
+}
+
+void sun3_state::udc_request(bool state)
+{
+	if (state != m_udc_req)
+	{
+		m_udc_req = state;
+		m_udc->dreq_w<0>(state ? 0 : 1);
+	}
+}
+
+// One byte crossed between the 5380 and the latch.  When the count runs out,
+// its carry asserts EOP so the 5380 stops after this byte; the UDC's own word
+// count normally ends at the same point.
+void sun3_state::scsi_byte_done()
+{
+	if (m_scsi_count && !--m_scsi_count)
+		m_sbc->eop_w(1);
+}
+
+void sun3_state::sbc_drq_w(int state)
+{
+	m_sbc_drq = state;
+	scsi_dma_step();
+}
+
+// Serve the 5380's DMA request unless the latch still holds a word for the
+// UDC; udc_flyby_r comes back here once the UDC has taken it, so a request
+// raised meanwhile is not lost (the 5380 only signals DRQ edges).
+void sun3_state::scsi_dma_step()
+{
+	if (!m_sbc_drq || !BIT(m_scsictrl, 1) || m_udc_req)
+		return;
+
+	if (BIT(m_scsictrl, 3))
+	{
+		// SEND, memory to disk: fetch a word, then hand it over a byte at a
+		// time, high byte first (udc_flyby_w delivers the first)
+		if (!m_scsi_packed)
+			udc_request(true);
+		else
+		{
+			m_scsi_packed = 0;
+			m_sbc->dma_w(m_scsi_pack & 0xff);
+			scsi_byte_done();
+		}
+	}
+	else
+	{
+		// receive, disk to memory: the first byte of a pair is the high one
+		u8 const data = m_sbc->dma_r();
+		if (m_scsi_packed)
+		{
+			m_scsi_pack = (m_scsi_pack & 0xff00) | data;
+			m_scsi_packed = 2;
+		}
+		else
+		{
+			m_scsi_pack = u16(data) << 8;
+			m_scsi_packed = 1;
+		}
+		scsi_byte_done();
+
+		// a pair is complete: the UDC writes it out (an odd last byte stays
+		// in the latch for the driver to read from fifo_data)
+		if (m_scsi_packed == 2)
+			udc_request(true);
+	}
+}
+
+uint16_t sun3_state::udc_flyby_r()
+{
+	// UDC writing a received word to memory; the latch is free for the next
+	// byte only once the word has been taken
+	u16 const data = m_scsi_pack;
+	if (!machine().side_effects_disabled())
+	{
+		m_scsi_packed = 0;
+		udc_request(false);
+		scsi_dma_step();
+	}
+	return data;
+}
+
+void sun3_state::udc_flyby_w(uint16_t data)
+{
+	// UDC has read a word to send: the 5380 takes the high byte now and the
+	// low byte on its next request
+	m_scsi_pack = data;
+	m_scsi_packed = 1;
+	udc_request(false);
+	m_sbc->dma_w(data >> 8);
+	scsi_byte_done();
+}
+
+/*
+    DVMA: the UDC's 24-bit addresses are the top 16 MB of the 256 MB virtual
+    space (Sun-3 Architecture Manual 5.15), translated by the MMU in the
+    current context as supervisor data accesses.  A missing or write-protected
+    page sets the CSR's bus error bit instead of faulting the CPU.
+*/
+bool sun3_state::dvma_lookup(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa)
+{
+	offs_t const offset = va >> 2;   // 32-bit word index, as tl_mmu_r/w use
+	uint8_t const pmeg = m_segmap[m_context & 7][(offset >> 15) & 0x7ff];
+	uint32_t &pte = m_pagemap[(pmeg << 4) + ((offset >> 11) & 0xf)];
+
+	if (!(pte & PM_VALID) || (write && !(pte & PM_WRITEMASK)))
+	{
+		LOG("DVMA %s fault at %08x, page entry %08x\n", write ? "write" : "read", va, pte);
+		return false;
+	}
+
+	if (!machine().side_effects_disabled())
+		pte |= write ? (PM_ACCESSED | PM_MODIFIED) : PM_ACCESSED;
+
+	pa = ((pte & 0x7ffff) << 11) | (offset & 0x7ff);
+	switch ((pte >> 26) & 3)
+	{
+	case 0: space = m_type0space.target(); break;
+	case 1: space = m_type1space.target(); break;
+	case 2: space = m_type2space.target(); break;
+	default: space = m_type3space.target(); break;
+	}
+	return true;
+}
+
+uint16_t sun3_state::dvma_r(offs_t offset, uint16_t mem_mask)
+{
+	offs_t const va = 0x0f000000 | ((offset << 1) & 0x00fffffe);
+	address_map_bank_device *space;
+	offs_t pa;
+
+	if (!dvma_lookup(va, false, space, pa))
+	{
+		if (!machine().side_effects_disabled())
+			m_scsi_berr = true;
+		return 0xffff;
+	}
+
+	unsigned const shift = BIT(va, 1) ? 0 : 16;
+	return space->read32(pa, u32(mem_mask) << shift) >> shift;
+}
+
+void sun3_state::dvma_w(offs_t offset, uint16_t data, uint16_t mem_mask)
+{
+	offs_t const va = 0x0f000000 | ((offset << 1) & 0x00fffffe);
+	address_map_bank_device *space;
+	offs_t pa;
+
+	if (!dvma_lookup(va, true, space, pa))
+	{
+		m_scsi_berr = true;
+		return;
+	}
+
+	unsigned const shift = BIT(va, 1) ? 0 : 16;
+	space->write32(pa, u32(data) << shift, u32(mem_mask) << shift);
+}
+
+// The UDC's address-space bits (system/normal, memory/I/O) are not decoded:
+// NetBSD sets "memory" in its chain table and Linux does not, and both work.
+void sun3_state::udc_map(address_map &map)
+{
+	map(0x000000, 0xffffff).rw(FUNC(sun3_state::dvma_r), FUNC(sun3_state::dvma_w));
 }
 
 uint32_t sun3_state::ecc_r(offs_t offset)
@@ -1001,6 +1265,23 @@ void sun3_state::machine_start()
 	m_ram_size_words = m_ram_size >> 2;
 	std::fill(std::begin(m_parregs), std::end(m_parregs), 0);
 	m_scsictrl = 0;
+	m_scsi_count = 0;
+	m_scsi_pack = 0;
+	m_scsi_packed = 0;
+	m_sbc_irq = m_udc_irq = false;
+	m_sbc_drq = false;
+	m_udc_req = false;
+	m_scsi_berr = false;
+
+	save_item(NAME(m_scsictrl));
+	save_item(NAME(m_scsi_count));
+	save_item(NAME(m_scsi_pack));
+	save_item(NAME(m_scsi_packed));
+	save_item(NAME(m_sbc_irq));
+	save_item(NAME(m_udc_irq));
+	save_item(NAME(m_sbc_drq));
+	save_item(NAME(m_udc_req));
+	save_item(NAME(m_scsi_berr));
 }
 
 void sun3_state::machine_reset()
@@ -1013,6 +1294,31 @@ void sun3_state::machine_reset()
 	m_bInBusErr = false;
 
 	scsictrl_w(0);
+}
+
+// 5380, UDC and their DMA path (see scsictrl_r)
+void sun3_state::onboard_scsi(machine_config &config)
+{
+	auto &scsi(NSCSI_BUS(config, "scsibus"));
+	NSCSI_CONNECTOR(config, "scsibus:0", scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:1", scsi_devices, "harddisk");
+	NSCSI_CONNECTOR(config, "scsibus:2", scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:3", scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:4", scsi_devices, "tape");
+	NSCSI_CONNECTOR(config, "scsibus:5", scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:6", scsi_devices, "cdrom");
+
+	NCR5380(config, m_sbc);
+	scsi.set_external_device(7, m_sbc);
+	m_sbc->irq_handler().set(FUNC(sun3_state::sbc_irq_w));
+	m_sbc->drq_handler().set(FUNC(sun3_state::sbc_drq_w));
+
+	AM9516(config, m_udc, 16_MHz_XTAL / 2);
+	for (unsigned space : { am9516_device::SYSTEM_IO, am9516_device::SYSTEM_MEM, am9516_device::NORMAL_IO, am9516_device::NORMAL_MEM })
+		m_udc->set_addrmap(space, &sun3_state::udc_map);
+	m_udc->out_int().set(FUNC(sun3_state::udc_int_w)).invert();
+	m_udc->flyby_word_r<0>().set(FUNC(sun3_state::udc_flyby_r));
+	m_udc->flyby_word_w<0>().set(FUNC(sun3_state::udc_flyby_w));
 }
 
 // The base Sun 3004 CPU board
@@ -1070,19 +1376,7 @@ void sun3_state::sun3(machine_config &config)
 
 	AM79C90(config, m_lance, 10'000'000); // clock is a guess
 
-	auto &scsi(NSCSI_BUS(config, "scsibus"));
-	NSCSI_CONNECTOR(config, "scsibus:0", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:1", scsi_devices, "harddisk");
-	NSCSI_CONNECTOR(config, "scsibus:2", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:3", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:4", scsi_devices, "tape");
-	NSCSI_CONNECTOR(config, "scsibus:5", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:6", scsi_devices, "cdrom");
-
-	NCR5380(config, m_sbc);
-	scsi.set_external_device(7, m_sbc);
-
-	AM9516(config, m_udc, 16_MHz_XTAL / 2);
+	onboard_scsi(config);
 }
 
 // Sun 3/60
@@ -1178,19 +1472,7 @@ void sun3_state::sun3_50(machine_config &config)
 	rs232b.dcd_handler().set(m_scc2, FUNC(z80scc_device::dcdb_w));
 	rs232b.cts_handler().set(m_scc2, FUNC(z80scc_device::ctsb_w));
 
-	auto &scsi(NSCSI_BUS(config, "scsibus"));
-	NSCSI_CONNECTOR(config, "scsibus:0", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:1", scsi_devices, "harddisk");
-	NSCSI_CONNECTOR(config, "scsibus:2", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:3", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:4", scsi_devices, "tape");
-	NSCSI_CONNECTOR(config, "scsibus:5", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:6", scsi_devices, "cdrom");
-
-	NCR5380(config, m_sbc);
-	scsi.set_external_device(7, m_sbc);
-
-	AM9516(config, m_udc, 16_MHz_XTAL / 2);
+	onboard_scsi(config);
 }
 
 /* ROM definition */
