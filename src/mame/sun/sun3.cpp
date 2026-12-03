@@ -952,21 +952,14 @@ void sun3_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	LOG("sun3: %08x to interrupt control (mask %08x)\n", data, mem_mask);
 	COMBINE_DATA(&m_irqctrl);
 
-	if (data & 0x01000000)
+	// the software interrupt bits SOFT1 and SOFT3 drive levels 1 and 3 for as
+	// long as they are set; handlers clear their bit to drop the level
+	bool const all = BIT(m_irqctrl, 24);
+	m_maincpu->set_input_line(M68K_IRQ_1, (all && BIT(m_irqctrl, 25)) ? ASSERT_LINE : CLEAR_LINE);
+	m_maincpu->set_input_line(M68K_IRQ_3, (all && BIT(m_irqctrl, 27)) ? ASSERT_LINE : CLEAR_LINE);
+
+	if (!all)    // master enable clear, clear all interrupts
 	{
-		if (data & 0x02000000)
-		{
-			m_maincpu->set_input_line(M68K_IRQ_1, ASSERT_LINE);
-		}
-		if (data & 0x08000000)
-		{
-			m_maincpu->set_input_line(M68K_IRQ_3, ASSERT_LINE);
-		}
-	}
-	else    // master enable clear, clear all interrupts
-	{
-		m_maincpu->set_input_line(M68K_IRQ_1, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_3, CLEAR_LINE);
 		m_maincpu->set_input_line(M68K_IRQ_4, CLEAR_LINE);
 		m_maincpu->set_input_line(M68K_IRQ_6, CLEAR_LINE);
 		m_parity_irq = false;
