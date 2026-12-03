@@ -103,7 +103,7 @@
                         Optional color frame buffer (can run mono and
                         color simultaneously) on P4 connector. Onboard
                         SCSI. SIMM memory (100ns 1M x 9 SIMMs). High
-                        (1600 * 1100) or low (1152 * 900) resolution
+                        (1600 * 1280) or low (1152 * 900) resolution
                         mono selectable by jumper. Thin coax or AUI
                         Ethernet. Code-named "Ferrari". 4M stock on
                         501-1205/1322, 0M stock on 501-1322/1345.
@@ -1593,7 +1593,7 @@ void sun3_state::sun3(machine_config &config)
 
 	screen_device &bwtwo(SCREEN(config, "bwtwo"));
 	bwtwo.set_screen_update(NAME((&sun3_state::bw2_update<1152, 900>)));
-	bwtwo.set_size(1600,1100);
+	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
 	bwtwo.set_refresh_hz(72);
 
@@ -1660,9 +1660,9 @@ void sun3_state::sun3_60(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
-	bwtwo.set_screen_update(NAME((&sun3_state::bw2_update<1600, 1100>)));
-	bwtwo.set_size(1600,1100);
-	bwtwo.set_visarea(0, 1600-1, 0, 1100-1);
+	bwtwo.set_screen_update(NAME((&sun3_state::bw2_update<1600, 1280>)));
+	bwtwo.set_size(1600,1280);
+	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
 	bwtwo.set_refresh_hz(72);
 }
 
@@ -1687,9 +1687,9 @@ void sun3_state::sun3200(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
-	bwtwo.set_screen_update(NAME((&sun3_state::bw2_update<1600, 1100>)));
-	bwtwo.set_size(1600,1100);
-	bwtwo.set_visarea(0, 1600-1, 0, 1100-1);
+	bwtwo.set_screen_update(NAME((&sun3_state::bw2_update<1600, 1280>)));
+	bwtwo.set_size(1600,1280);
+	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
 	bwtwo.set_refresh_hz(72);
 
 	m_ram->set_default_size("32M").set_extra_options("64M,96M,128M");
@@ -1710,7 +1710,7 @@ void sun3_state::sun3_50(machine_config &config)
 
 	screen_device &bwtwo(SCREEN(config, "bwtwo"));
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_350_update));
-	bwtwo.set_size(1600,1100);
+	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
 	bwtwo.set_refresh_hz(72);
 
