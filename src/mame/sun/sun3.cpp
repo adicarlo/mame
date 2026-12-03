@@ -1619,7 +1619,7 @@ void sun3_state::sun3(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
-	bwtwo.set_refresh_hz(72);
+	bwtwo.set_refresh_hz(66);
 
 	RAM(config, m_ram).set_default_size("4M").set_extra_options("6M,8M,12M,16M,20M,24M,28M,32M").set_default_value(0x00);
 
@@ -1687,7 +1687,7 @@ void sun3_state::sun3_60(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
-	bwtwo.set_refresh_hz(72);
+	bwtwo.set_refresh_hz(66);
 }
 
 // Sun 3/E
@@ -1714,7 +1714,7 @@ void sun3_state::sun3200(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
-	bwtwo.set_refresh_hz(72);
+	bwtwo.set_refresh_hz(66);
 
 	m_ram->set_default_size("32M").set_extra_options("64M,96M,128M");
 }
@@ -1736,7 +1736,7 @@ void sun3_state::sun3_50(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_350_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
-	bwtwo.set_refresh_hz(72);
+	bwtwo.set_refresh_hz(66);
 
 	NVRAM(config, "nvram", nvram_device::DEFAULT_ALL_0);
 
