@@ -898,19 +898,21 @@ void sun3_state::bw2_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 // completes.  OBIO: the empty 128K device slots, so the kernel does not
 // attach e.g. an Intel Ethernet at 0xc0000.  TIMEOUT rather than VMEBERR for
 // VME is inferred.  Devices added to these maps take precedence.
-// Raise a bus error for the CPU access in progress.  The 68020's exception
-// frame carries the faulting address, read/write and function code, which
-// the MMU fault handlers need (NetBSD's sun3 pmap resolves faults from the
-// frame's address); without set_buserror_details the core leaves it stale.
+// Raise a bus error for the CPU access in progress.  The Sun MMU sits outside
+// the 68020, so this goes through the core's external-MMU path: the faulting
+// instruction is abandoned with its registers as they were at its start, and
+// the frame carries its PC and the fault's address, read/write and function
+// code.  Kernels page-fault in the middle of instructions such as
+// "moves.b d2,(a1)+" (copyout to a fresh user stack) and resume them after
+// mapping the page; raising M68K_LINE_BUSERROR instead lets the instruction
+// finish, post-increment included, so the resumed copy lands a byte late.
 void sun3_state::bus_error(uint8_t type)
 {
 	if (machine().side_effects_disabled())
 		return;
 
 	m_buserr = type;
-	m_maincpu->set_buserror_details(m_fault_va, m_fault_write ? 0 : 1, m_maincpu->get_fc());
-	m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
-	m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
+	m_maincpu->set_buserror_details(m_fault_va, m_fault_write ? 0 : 1, m_maincpu->get_fc(), true);
 }
 
 uint32_t sun3_state::bus_timeout_r(offs_t offset)
@@ -1394,6 +1396,8 @@ void sun3_state::machine_start()
 
 void sun3_state::machine_reset()
 {
+	m_maincpu->set_emmu_enable(true);
+
 	m_enable = 0;
 	m_buserr = 0;
 	m_diag = 1;
