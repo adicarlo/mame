@@ -320,8 +320,14 @@ private:
 	void update_irq6();
 	template <unsigned N> void scc_irq_w(int state) { m_scc_irq[N] = state; update_irq6(); }
 	bool dvma_lookup(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa);
+	bool dvma_read(offs_t addr, uint16_t mem_mask, uint16_t &data);
+	bool dvma_write(offs_t addr, uint16_t data, uint16_t mem_mask);
 	uint16_t dvma_r(offs_t offset, uint16_t mem_mask);
 	void dvma_w(offs_t offset, uint16_t data, uint16_t mem_mask);
+	uint16_t lance_dma_r(offs_t offset, uint16_t mem_mask);
+	void lance_dma_w(offs_t offset, uint16_t data, uint16_t mem_mask);
+	void lance_irq_w(int state) { m_lance_irq = !state; update_irq3(); }
+	void update_irq3();
 	void onboard_scsi(machine_config &config) ATTR_COLD;
 	void udc_map(address_map &map) ATTR_COLD;
 
@@ -355,6 +361,7 @@ private:
 	bool m_rtc_irq;             // 7170 interrupt output
 	bool m_clk5, m_clk7;        // clock interrupt latches, levels 5 and 7
 	bool m_scc_irq[2];
+	bool m_lance_irq;
 	bool m_parity_irq;          // parity error NMI
 	uint8_t m_buserr;
 	offs_t m_fault_va;          // virtual address of the access in progress
@@ -965,7 +972,7 @@ void sun3_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	// long as they are set; handlers clear their bit to drop the level
 	bool const all = BIT(m_irqctrl, 24);
 	m_maincpu->set_input_line(M68K_IRQ_1, (all && BIT(m_irqctrl, 25)) ? ASSERT_LINE : CLEAR_LINE);
-	m_maincpu->set_input_line(M68K_IRQ_3, (all && BIT(m_irqctrl, 27)) ? ASSERT_LINE : CLEAR_LINE);
+	update_irq3();
 
 	if (!all)    // master enable clear, clear all interrupts
 	{
@@ -992,6 +999,13 @@ void sun3_state::update_irq2()
 	bool const scsi = BIT(m_scsictrl, 2) && (m_sbc_irq || m_udc_irq);
 	bool const level2 = BIT(m_irqctrl, 24) && (BIT(m_irqctrl, 26) || scsi);
 	m_maincpu->set_input_line(M68K_IRQ_2, level2 ? ASSERT_LINE : CLEAR_LINE);
+}
+
+// Level 3 is SOFT3 or the LANCE's INTR (NetBSD attaches le0 at ipl 3).
+void sun3_state::update_irq3()
+{
+	bool const level3 = BIT(m_irqctrl, 24) && (BIT(m_irqctrl, 27) || m_lance_irq);
+	m_maincpu->set_input_line(M68K_IRQ_3, level3 ? ASSERT_LINE : CLEAR_LINE);
 }
 
 // Level 6 is the two 8530s' INT outputs, wire-ORed and autovectored (NetBSD
@@ -1268,37 +1282,71 @@ bool sun3_state::dvma_lookup(offs_t va, bool write, address_map_bank_device *&sp
 	return true;
 }
 
-uint16_t sun3_state::dvma_r(offs_t offset, uint16_t mem_mask)
+// One 16-bit DVMA cycle at a 24-bit master address; false on an MMU fault.
+bool sun3_state::dvma_read(offs_t addr, uint16_t mem_mask, uint16_t &data)
 {
-	offs_t const va = 0x0f000000 | ((offset << 1) & 0x00fffffe);
+	offs_t const va = 0x0f000000 | (addr & 0x00fffffe);
 	address_map_bank_device *space;
 	offs_t pa;
 
 	if (!dvma_lookup(va, false, space, pa))
+		return false;
+
+	unsigned const shift = BIT(va, 1) ? 0 : 16;
+	data = space->read32(pa, u32(mem_mask) << shift) >> shift;
+	return true;
+}
+
+bool sun3_state::dvma_write(offs_t addr, uint16_t data, uint16_t mem_mask)
+{
+	offs_t const va = 0x0f000000 | (addr & 0x00fffffe);
+	address_map_bank_device *space;
+	offs_t pa;
+
+	if (!dvma_lookup(va, true, space, pa))
+		return false;
+
+	unsigned const shift = BIT(va, 1) ? 0 : 16;
+	space->write32(pa, u32(data) << shift, u32(mem_mask) << shift);
+	return true;
+}
+
+uint16_t sun3_state::dvma_r(offs_t offset, uint16_t mem_mask)
+{
+	uint16_t data;
+	if (!dvma_read(offset << 1, mem_mask, data))
 	{
 		if (!machine().side_effects_disabled())
 			m_scsi_berr = true;
 		return 0xffff;
 	}
-
-	unsigned const shift = BIT(va, 1) ? 0 : 16;
-	return space->read32(pa, u32(mem_mask) << shift) >> shift;
+	return data;
 }
 
 void sun3_state::dvma_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 {
-	offs_t const va = 0x0f000000 | ((offset << 1) & 0x00fffffe);
-	address_map_bank_device *space;
-	offs_t pa;
-
-	if (!dvma_lookup(va, true, space, pa))
-	{
+	if (!dvma_write(offset << 1, data, mem_mask))
 		m_scsi_berr = true;
-		return;
-	}
+}
 
-	unsigned const shift = BIT(va, 1) ? 0 : 16;
-	space->write32(pa, u32(data) << shift, u32(mem_mask) << shift);
+// The LANCE masters the same top-16 MB DVMA window with 24-bit byte
+// addresses.  A fault should give it MERR; am79c90 has no input for that yet,
+// so it is only logged.
+uint16_t sun3_state::lance_dma_r(offs_t offset, uint16_t mem_mask)
+{
+	uint16_t data;
+	if (!dvma_read(offset, mem_mask, data))
+	{
+		logerror("LANCE DVMA read fault at %06x\n", offset);
+		return 0xffff;
+	}
+	return data;
+}
+
+void sun3_state::lance_dma_w(offs_t offset, uint16_t data, uint16_t mem_mask)
+{
+	if (!dvma_write(offset, data, mem_mask))
+		logerror("LANCE DVMA write fault at %06x\n", offset);
 }
 
 // The UDC's address-space bits (system/normal, memory/I/O) are not decoded:
@@ -1435,8 +1483,10 @@ void sun3_state::machine_start()
 	save_item(NAME(m_clk7));
 	save_item(NAME(m_parity_irq));
 	save_item(NAME(m_scc_irq));
+	save_item(NAME(m_lance_irq));
 
 	m_scc_irq[0] = m_scc_irq[1] = false;
+	m_lance_irq = false;
 	m_fault_va = 0;
 	m_fault_write = false;
 	save_item(NAME(m_fault_va));
@@ -1540,6 +1590,9 @@ void sun3_state::sun3(machine_config &config)
 	rs232b.cts_handler().set(m_scc2, FUNC(z80scc_device::ctsb_w));
 
 	AM79C90(config, m_lance, 10'000'000); // clock is a guess
+	m_lance->intr_out().set(FUNC(sun3_state::lance_irq_w));
+	m_lance->dma_in().set(FUNC(sun3_state::lance_dma_r));
+	m_lance->dma_out().set(FUNC(sun3_state::lance_dma_w));
 
 	onboard_scsi(config);
 }
@@ -1590,6 +1643,9 @@ void sun3_state::sun3_50(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	AM79C90(config, m_lance, 10'000'000); // clock is a guess
+	m_lance->intr_out().set(FUNC(sun3_state::lance_irq_w));
+	m_lance->dma_in().set(FUNC(sun3_state::lance_dma_r));
+	m_lance->dma_out().set(FUNC(sun3_state::lance_dma_w));
 
 	screen_device &bwtwo(SCREEN(config, "bwtwo"));
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_350_update));
