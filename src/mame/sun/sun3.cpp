@@ -317,6 +317,8 @@ private:
 	TIMER_CALLBACK_MEMBER(scsi_final_dack);
 	void udc_request(bool state);
 	void update_irq2();
+	void update_irq6();
+	template <unsigned N> void scc_irq_w(int state) { m_scc_irq[N] = state; update_irq6(); }
 	bool dvma_lookup(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa);
 	uint16_t dvma_r(offs_t offset, uint16_t mem_mask);
 	void dvma_w(offs_t offset, uint16_t data, uint16_t mem_mask);
@@ -352,6 +354,7 @@ private:
 	uint16_t m_bw2_ctrl;        // bwtwo video control, as last written
 	bool m_rtc_irq;             // 7170 interrupt output
 	bool m_clk5, m_clk7;        // clock interrupt latches, levels 5 and 7
+	bool m_scc_irq[2];
 	bool m_parity_irq;          // parity error NMI
 	uint8_t m_buserr;
 	offs_t m_fault_va;          // virtual address of the access in progress
@@ -967,7 +970,6 @@ void sun3_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	if (!all)    // master enable clear, clear all interrupts
 	{
 		m_maincpu->set_input_line(M68K_IRQ_4, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_6, CLEAR_LINE);
 		m_parity_irq = false;
 	}
 
@@ -979,6 +981,7 @@ void sun3_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 
 	update_irq2();
 	update_irq5_7();
+	update_irq6();
 }
 
 // Level 2 is shared by the software interrupt bit and the onboard SCSI, whose
@@ -989,6 +992,14 @@ void sun3_state::update_irq2()
 	bool const scsi = BIT(m_scsictrl, 2) && (m_sbc_irq || m_udc_irq);
 	bool const level2 = BIT(m_irqctrl, 24) && (BIT(m_irqctrl, 26) || scsi);
 	m_maincpu->set_input_line(M68K_IRQ_2, level2 ? ASSERT_LINE : CLEAR_LINE);
+}
+
+// Level 6 is the two 8530s' INT outputs, wire-ORed and autovectored (NetBSD
+// attaches zsc0/zsc1 at ipl 6), gated by ALL_ENAB like the other levels.
+void sun3_state::update_irq6()
+{
+	bool const level6 = BIT(m_irqctrl, 24) && (m_scc_irq[0] || m_scc_irq[1]);
+	m_maincpu->set_input_line(M68K_IRQ_6, level6 ? ASSERT_LINE : CLEAR_LINE);
 }
 
 // The 7170's interrupt output is latched by the interrupt register on its
@@ -1423,7 +1434,9 @@ void sun3_state::machine_start()
 	save_item(NAME(m_clk5));
 	save_item(NAME(m_clk7));
 	save_item(NAME(m_parity_irq));
+	save_item(NAME(m_scc_irq));
 
+	m_scc_irq[0] = m_scc_irq[1] = false;
 	m_fault_va = 0;
 	m_fault_write = false;
 	save_item(NAME(m_fault_va));
@@ -1503,6 +1516,7 @@ void sun3_state::sun3(machine_config &config)
 	m_rtc->irq().set(FUNC(sun3_state::rtc_irq_w));
 
 	SCC8530(config, m_scc1, 4.9152_MHz_XTAL);
+	m_scc1->out_int_callback().set(FUNC(sun3_state::scc_irq_w<0>));
 	m_scc1->out_txda_callback().set(KEYBOARD_TAG, FUNC(sun_keyboard_port_device::write_txd));
 	m_scc1->out_txdb_callback().set(MOUSE_TAG, FUNC(sun_mouse_port_device::write_txd));
 
@@ -1511,6 +1525,7 @@ void sun3_state::sun3(machine_config &config)
 	SUNMOUSE_PORT(config, MOUSE_TAG, default_sun_mouse_devices, "hle1200").rxd_handler().set(m_scc1, FUNC(z80scc_device::rxb_w));
 
 	SCC8530(config, m_scc2, 4.9152_MHz_XTAL);
+	m_scc2->out_int_callback().set(FUNC(sun3_state::scc_irq_w<1>));
 	m_scc2->out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
 	m_scc2->out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
 
@@ -1602,6 +1617,7 @@ void sun3_state::sun3_50(machine_config &config)
 	ADDRESS_MAP_BANK(config, "type3").set_map(&sun3_state::vmetype3space_map).set_options(ENDIANNESS_BIG, 32, 32, 0x80000000);
 
 	SCC8530(config, m_scc1, 4.9152_MHz_XTAL);
+	m_scc1->out_int_callback().set(FUNC(sun3_state::scc_irq_w<0>));
 	m_scc1->out_txda_callback().set(KEYBOARD_TAG, FUNC(sun_keyboard_port_device::write_txd));
 	m_scc1->out_txdb_callback().set(MOUSE_TAG, FUNC(sun_mouse_port_device::write_txd));
 
@@ -1610,6 +1626,7 @@ void sun3_state::sun3_50(machine_config &config)
 	SUNMOUSE_PORT(config, MOUSE_TAG, default_sun_mouse_devices, "hle1200").rxd_handler().set(m_scc1, FUNC(z80scc_device::rxb_w));
 
 	SCC8530(config, m_scc2, 4.9152_MHz_XTAL);
+	m_scc2->out_int_callback().set(FUNC(sun3_state::scc_irq_w<1>));
 	m_scc2->out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
 	m_scc2->out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
 
