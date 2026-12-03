@@ -1083,14 +1083,15 @@ void hle_device_base::device_reset()
 	m_leds[LED_KANA] = 0;
 
 	// no click; the self-test beep sounds at power-on only, not on a host
-	// reset command or a soft reset (Adam's 3/60; length not measured)
+	// reset command or a soft reset: a recorded 3/60 power-on has one ~2075 Hz
+	// tone of about 0.7 s and no beep at the PROM's or kernel's reset
 	m_click_timer->reset();
 	m_bell_timer->reset();
 	if (m_power_on)
 	{
 		m_power_on = false;
 		m_beeper_state |= uint8_t(BEEPER_BELL);
-		m_bell_timer->adjust(attotime::from_msec(200));
+		m_bell_timer->adjust(attotime::from_msec(700));
 	}
 	m_beeper->set_state(m_beeper_state ? 1 : 0);
 
