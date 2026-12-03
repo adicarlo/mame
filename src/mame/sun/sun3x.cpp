@@ -525,7 +525,8 @@ TIMER_DEVICE_CALLBACK_MEMBER(sun3x_state::sun380_timer)
 
 uint32_t sun3x_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
-	static const uint32_t palette[2] = { 0, 0xffffff };
+	// a set bit is black: Sun monochrome is black ink on a white page
+	static const uint32_t palette[2] = { 0xffffff, 0 };
 	auto const vram = util::big_endian_cast<uint8_t const>(m_bw2_vram.target());
 
 	for (int y = 0; y < 900; y++)
@@ -651,6 +652,7 @@ void sun3x_state::sun3_460(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3x_state::sun3_460_mem);
 
 	ICM7170(config, "rtc", 32768).irq().set_inputline(m_maincpu, M68K_IRQ_7);
+	subdevice<icm7170_device>("rtc")->set_epoch(1968);   // Sun counts the year register from 1968
 
 	SCC8530(config, m_scc1, 4.9152_MHz_XTAL);
 	SCC8530(config, m_scc2, 4.9152_MHz_XTAL);

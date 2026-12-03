@@ -1388,7 +1388,8 @@ void sun3_state::ecc_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 template <unsigned W, unsigned H>
 uint32_t sun3_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
-	static const uint32_t palette[2] = { 0, 0xffffff };
+	// a set bit is black: Sun monochrome is black ink on a white page
+	static const uint32_t palette[2] = { 0xffffff, 0 };
 	auto const vram = util::big_endian_cast<uint8_t const>(m_bw2_vram.target());
 
 	for (int y = 0; y < H; y++)
@@ -1413,7 +1414,8 @@ uint32_t sun3_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, con
 
 uint32_t sun3_state::bw2_350_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
-	static const uint32_t palette[2] = { 0, 0xffffff };
+	// a set bit is black: Sun monochrome is black ink on a white page
+	static const uint32_t palette[2] = { 0xffffff, 0 };
 	auto const vram = util::big_endian_cast<uint8_t const>(m_ram_ptr + (0x100000 >> 2));
 
 	for (int y = 0; y < 900; y++)
@@ -1563,6 +1565,7 @@ void sun3_state::sun3(machine_config &config)
 	ADDRESS_MAP_BANK(config, "type3").set_map(&sun3_state::vmetype3space_map).set_options(ENDIANNESS_BIG, 32, 32, 0x80000000);
 
 	ICM7170(config, m_rtc, 32.768_kHz_XTAL);
+	m_rtc->set_epoch(1968);   // Sun counts the year register from 1968
 	m_rtc->irq().set(FUNC(sun3_state::rtc_irq_w));
 
 	SCC8530(config, m_scc1, 4.9152_MHz_XTAL);
@@ -1656,6 +1659,7 @@ void sun3_state::sun3_50(machine_config &config)
 	NVRAM(config, "nvram", nvram_device::DEFAULT_ALL_0);
 
 	ICM7170(config, m_rtc, 32.768_kHz_XTAL);
+	m_rtc->set_epoch(1968);   // Sun counts the year register from 1968
 	m_rtc->irq().set(FUNC(sun3_state::rtc_irq_w));
 
 	RAM(config, m_ram).set_default_size("4M").set_default_value(0x00);
