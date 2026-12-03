@@ -225,6 +225,7 @@ namespace {
 #define PM_ACCESSED (0x02000000)    // accessed flag
 #define PM_MODIFIED (0x01000000)    // modified flag
 
+#define BE_WATCHDOG (0x01)  // last reset was a watchdog reset (NetBSD buserr.h)
 #define BE_FPENABLE (0x04)  // FPU not enabled
 #define BE_FPBERR   (0x08)  // FPU encountered a bus error
 #define BE_VMEBERR  (0x10)  // VME encountered a bus error
@@ -329,6 +330,7 @@ private:
 	void lance_irq_w(int state) { m_lance_irq = !state; update_irq3(); }
 	void update_irq3();
 	void cpu_reset_w(int state);
+	void cpu_halt_w(int state);
 	void onboard_scsi(machine_config &config) ATTR_COLD;
 	void udc_map(address_map &map) ATTR_COLD;
 
@@ -368,6 +370,7 @@ private:
 	uint8_t m_buserr;
 	offs_t m_fault_va;          // virtual address of the access in progress
 	bool m_fault_write;
+	bool m_watchdog = false;    // a watchdog reset is pending
 
 	uint32_t m_context;
 	uint8_t m_segmap[8][2048];
@@ -1005,6 +1008,20 @@ void sun3_state::cpu_reset_w(int state)
 	irqctrl_w(0, 0);
 }
 
+// The watchdog turns a CPU halted by a double bus fault into a reset that
+// clears the same devices as power-on (Sun-3 Architecture Manual, chapter 7).
+// The bus error register isn't initialized by it; bit 0 comes up set, which
+// is how the PROM tells a watchdog reset from a cold start and prints
+// "Watchdog Reset!" (PROM 3.0.1 at 0x0fef011e).
+void sun3_state::cpu_halt_w(int state)
+{
+	if (!state || m_watchdog)
+		return;
+	logerror("double bus fault at %08x, watchdog reset\n", m_maincpu->pc());
+	m_watchdog = true;
+	machine().schedule_soft_reset();
+}
+
 // Level 2 is shared by the software interrupt bit and the onboard SCSI, whose
 // 5380 and UDC interrupts are gated by the CSR's INTR_EN (Sun-3 Architecture
 // Manual 5.15; NetBSD si_obio.c attaches at level 2).
@@ -1507,6 +1524,7 @@ void sun3_state::machine_start()
 	m_fault_write = false;
 	save_item(NAME(m_fault_va));
 	save_item(NAME(m_fault_write));
+
 }
 
 void sun3_state::machine_reset()
@@ -1514,7 +1532,8 @@ void sun3_state::machine_reset()
 	m_maincpu->set_emmu_enable(true);
 
 	m_enable = 0;
-	m_buserr = 0;
+	m_buserr = m_watchdog ? BE_WATCHDOG : 0;
+	m_watchdog = false;
 	m_diag = 1;
 	m_dvma_enable = 0;
 	m_irqctrl = 0;
@@ -1555,6 +1574,7 @@ void sun3_state::sun3(machine_config &config)
 	/* basic machine hardware */
 	M68020(config, m_maincpu, 16670000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
+	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(SCREEN(config, "bwtwo"));
@@ -1622,6 +1642,7 @@ void sun3_state::sun3_60(machine_config &config)
 	// the 68881 is standard on every 3/60 (501-1205/1322/1334/1345)
 	M68020FPU(config.replace(), m_maincpu, 20000000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
+	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
@@ -1638,6 +1659,7 @@ void sun3_state::sun3e(machine_config &config)
 
 	M68020(config.replace(), m_maincpu, 20000000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
+	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 }
 
@@ -1647,6 +1669,7 @@ void sun3_state::sun3200(machine_config &config)
 	sun3(config);
 	M68020(config.replace(), m_maincpu, 25000000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
+	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
@@ -1663,6 +1686,7 @@ void sun3_state::sun3_50(machine_config &config)
 	/* basic machine hardware */
 	M68020(config, m_maincpu, 15700000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
+	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	AM79C90(config, m_lance, 10'000'000); // clock is a guess
