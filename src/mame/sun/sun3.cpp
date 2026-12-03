@@ -285,6 +285,11 @@ private:
 	void ram_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t parity_r(offs_t offset);
 	void parity_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
+	uint16_t bw2_ctrl_r();
+	void bw2_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask);
+	uint32_t bus_timeout_r(offs_t offset);
+	void bus_timeout_w(offs_t offset, uint32_t data);
+	void bus_timeout(offs_t offset);
 	uint32_t ecc_r(offs_t offset);
 	void ecc_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t irqctrl_r();
@@ -337,6 +342,7 @@ private:
 	bool m_sbc_drq;             // 5380 DRQ, held while the latch is busy
 	bool m_udc_req;             // word waiting for the UDC
 	bool m_scsi_berr;           // DVMA fault during a SCSI transfer
+	uint16_t m_bw2_ctrl;        // bwtwo video control, as last written
 	uint8_t m_buserr;
 
 	uint32_t m_context;
@@ -799,14 +805,17 @@ void sun3_state::sun3_mem(address_map &map)
 void sun3_state::vmetype0space_map(address_map &map)
 {
 	map(0x00000000, 0x08ffffff).rw(FUNC(sun3_state::ram_r), FUNC(sun3_state::ram_w));
+	map(0x09000000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 	map(0xfe400000, 0xfe41ffff).ram(); // not sure what's going on here (3/110)
 	map(0xff000000, 0xff03ffff).ram().share(m_bw2_vram);
+	map(0xff1c0000, 0xff1c0001).rw(FUNC(sun3_state::bw2_ctrl_r), FUNC(sun3_state::bw2_ctrl_w));
 }
 
 // type 0 without VRAM (3/50)
 void sun3_state::vmetype0space_novram_map(address_map &map)
 {
 	map(0x00000000, 0x08ffffff).rw(FUNC(sun3_state::ram_r), FUNC(sun3_state::ram_w));
+	map(0x09000000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 }
 
 // type 1 device space
@@ -827,16 +836,71 @@ void sun3_state::vmetype1space_map(address_map &map)
 	map(0x00140016, 0x00140017).rw(FUNC(sun3_state::scsi_fifo_count_r), FUNC(sun3_state::scsi_fifo_count_w));
 	map(0x00140018, 0x00140019).rw(FUNC(sun3_state::scsictrl_r), FUNC(sun3_state::scsictrl_w));
 	map(0x001e0000, 0x001e00ff).rw(FUNC(sun3_state::ecc_r), FUNC(sun3_state::ecc_w));
+
+	// empty device slots: Intel Ethernet, color map, unassigned
+	map(0x000c0000, 0x000fffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+	map(0x00160000, 0x001dffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+	map(0x00200000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 }
 
-// type 2 device space
+// type 2 device space (VME D16)
 void sun3_state::vmetype2space_map(address_map &map)
 {
+	map(0x00000000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 }
 
-// type 3 device space
+// type 3 device space (VME D32)
 void sun3_state::vmetype3space_map(address_map &map)
 {
+	map(0x00000000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+}
+
+// bwtwo video control register, obmem 0xff1c0000 (NetBSD sun3 bw2reg.h): D15
+// video enable, D14 copy enable, D13 interrupt enable, D12 interrupt pending,
+// D11-D8 configuration jumpers.  On the 3/60 a read of the top bit gives the
+// resolution jumper, 0 = 1600x1280 (NetBSD bw2.c), so reads return the
+// jumpers rather than the enables: all 0, the default board configuration,
+// hi-res, which is what this driver's 1600-wide screen shows (inferred; no
+// interrupt modelled).  Writes are latched for the debugger only: video
+// enable is not modelled.
+uint16_t sun3_state::bw2_ctrl_r()
+{
+	return 0;
+}
+
+void sun3_state::bw2_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask)
+{
+	LOG("bwtwo control <- %04x & %04x\n", data, mem_mask);
+	COMBINE_DATA(&m_bw2_ctrl);
+}
+
+// An access nothing answers ends in a bus timeout, which the PROM and SunOS
+// probe with.  VME space: the 3/50 and 3/60 have no VMEbus and no VME boards
+// are emulated for the others; SunOS startup() pokes VME pages 0-896KB,
+// where VME masters see DVMA, and panics "dvma collision" if any write
+// completes.  OBIO: the empty 128K device slots, so the kernel does not
+// attach e.g. an Intel Ethernet at 0xc0000.  TIMEOUT rather than VMEBERR for
+// VME is inferred.  Devices added to these maps take precedence.
+uint32_t sun3_state::bus_timeout_r(offs_t offset)
+{
+	bus_timeout(offset);
+	return 0xffffffff;
+}
+
+void sun3_state::bus_timeout_w(offs_t offset, uint32_t data)
+{
+	bus_timeout(offset);
+}
+
+void sun3_state::bus_timeout(offs_t offset)
+{
+	if (machine().side_effects_disabled())
+		return;
+
+	LOG("bus timeout at %08x, PC=%x\n", offset << 2, m_maincpu->pc());
+	m_buserr = BE_TIMEOUT;
+	m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
+	m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
 }
 
 uint32_t sun3_state::enable_r()
@@ -1283,6 +1347,9 @@ void sun3_state::machine_start()
 	save_item(NAME(m_sbc_drq));
 	save_item(NAME(m_udc_req));
 	save_item(NAME(m_scsi_berr));
+
+	m_bw2_ctrl = 0;
+	save_item(NAME(m_bw2_ctrl));
 }
 
 void sun3_state::machine_reset()
