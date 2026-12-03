@@ -530,8 +530,9 @@ uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 		}
 	}
 
-	// boot mode?
-	if ((fc == M68K_FC_SUPERVISOR_PROGRAM) && !(enable_r() & 0x80))
+	// boot state: until the PROM sets NOTBOOT (enable register bit 7, the
+	// top byte of the longword here), supervisor program fetches go to the PROM
+	if ((fc == M68K_FC_SUPERVISOR_PROGRAM) && !BIT(enable_r(), 31))
 	{
 		return m_rom_ptr[offset & 0x3fff];
 	}
