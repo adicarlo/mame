@@ -759,6 +759,7 @@ void m68000_musashi_device::m68k_cause_bus_error()
 	if (m_run_mode == RUN_MODE_BERR_AERR_RESET_WSF)
 	{
 		m_stopped = STOP_LEVEL_HALT;
+		m_halt_cb(ASSERT_LINE);
 		return;
 	}
 
@@ -1181,6 +1182,7 @@ void m68000_musashi_device::device_reset()
 
 	/* Clear all stop levels and eat up all remaining cycles */
 	m_stopped = 0;
+	m_halt_cb(CLEAR_LINE);
 	if (m_icount > 0)
 		m_icount = 0;
 

@@ -1774,6 +1774,7 @@ inline void m68ki_exception_address_error()
 	{
 		m_read8(0x00ffff01);
 		m_stopped = STOP_LEVEL_HALT;
+		m_halt_cb(ASSERT_LINE);
 		return;
 	}
 
