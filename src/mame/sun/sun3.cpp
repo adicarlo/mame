@@ -328,6 +328,7 @@ private:
 	void lance_dma_w(offs_t offset, uint16_t data, uint16_t mem_mask);
 	void lance_irq_w(int state) { m_lance_irq = !state; update_irq3(); }
 	void update_irq3();
+	void cpu_reset_w(int state);
 	void onboard_scsi(machine_config &config) ATTR_COLD;
 	void udc_map(address_map &map) ATTR_COLD;
 
@@ -991,6 +992,18 @@ void sun3_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	update_irq6();
 }
 
+// The 68020's RESET instruction resets the 68881, the interrupt register and
+// the Ethernet interface, nothing else (Sun-3 Architecture Manual, chapter 7
+// "CPU Reset", chart).  The PROM executes it on the way back from a reboot;
+// without it the LANCE keeps receiving and interrupting into the new kernel.
+void sun3_state::cpu_reset_w(int state)
+{
+	if (!state)
+		return;
+	m_lance->reset();
+	irqctrl_w(0, 0);
+}
+
 // Level 2 is shared by the software interrupt bit and the onboard SCSI, whose
 // 5380 and UDC interrupts are gated by the CSR's INTR_EN (Sun-3 Architecture
 // Manual 5.15; NetBSD si_obio.c attaches at level 2).
@@ -1540,6 +1553,7 @@ void sun3_state::sun3(machine_config &config)
 {
 	/* basic machine hardware */
 	M68020(config, m_maincpu, 16670000);
+	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(SCREEN(config, "bwtwo"));
@@ -1606,6 +1620,7 @@ void sun3_state::sun3_60(machine_config &config)
 	sun3(config);
 	// the 68881 is standard on every 3/60 (501-1205/1322/1334/1345)
 	M68020FPU(config.replace(), m_maincpu, 20000000);
+	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
@@ -1621,6 +1636,7 @@ void sun3_state::sun3e(machine_config &config)
 	sun3(config);
 
 	M68020(config.replace(), m_maincpu, 20000000);
+	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 }
 
@@ -1629,6 +1645,7 @@ void sun3_state::sun3200(machine_config &config)
 {
 	sun3(config);
 	M68020(config.replace(), m_maincpu, 25000000);
+	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
@@ -1644,6 +1661,7 @@ void sun3_state::sun3_50(machine_config &config)
 {
 	/* basic machine hardware */
 	M68020(config, m_maincpu, 15700000);
+	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	AM79C90(config, m_lance, 10'000'000); // clock is a guess
