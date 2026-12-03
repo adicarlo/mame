@@ -190,11 +190,11 @@ fefc34a - start of mem_size, which queries ECC registers for each memory board
 #include "machine/am79c90.h"
 #include "machine/am9516.h"
 #include "machine/bankdev.h"
+#include "machine/icm7170.h"
 #include "machine/ncr5380.h"
 #include "machine/nvram.h"
 #include "machine/ram.h"
 #include "machine/timekpr.h"
-#include "machine/timer.h"
 #include "machine/z80scc.h"
 
 #include "screen.h"
@@ -239,6 +239,7 @@ public:
 		m_maincpu(*this, "maincpu"),
 		m_scc1(*this, SCC1_TAG),
 		m_scc2(*this, SCC2_TAG),
+		m_rtc(*this, "rtc"),
 		m_sbc(*this, "sbc"),
 		m_udc(*this, "udc"),
 		m_p_ram(*this, "p_ram"),
@@ -268,6 +269,7 @@ private:
 	required_device<m68020_device> m_maincpu;
 	required_device<z80scc_device> m_scc1;
 	required_device<z80scc_device> m_scc2;
+	required_device<icm7170_device> m_rtc;
 	required_device<ncr5380_device> m_sbc;
 	required_device<am9516_device> m_udc;
 
@@ -290,12 +292,13 @@ private:
 	uint32_t bus_timeout_r(offs_t offset);
 	void bus_timeout_w(offs_t offset, uint32_t data);
 	void bus_timeout(offs_t offset);
+	void bus_error(uint8_t type);
 	uint32_t ecc_r(offs_t offset);
 	void ecc_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t irqctrl_r();
 	void irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
-	uint8_t rtc7170_r(offs_t offset);
-	void rtc7170_w(offs_t offset, uint8_t data);
+	void rtc_irq_w(int state);
+	void update_irq5_7();
 	uint16_t scsictrl_r();
 	void scsictrl_w(uint16_t data);
 	uint16_t scsi_fifo_data_r();
@@ -320,8 +323,6 @@ private:
 	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	uint32_t bw2_350_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 
-	TIMER_DEVICE_CALLBACK_MEMBER(sun3_timer);
-
 	void sun3_mem(address_map &map) ATTR_COLD;
 	void vmetype0space_map(address_map &map) ATTR_COLD;
 	void vmetype0space_novram_map(address_map &map) ATTR_COLD;
@@ -343,7 +344,12 @@ private:
 	bool m_udc_req;             // word waiting for the UDC
 	bool m_scsi_berr;           // DVMA fault during a SCSI transfer
 	uint16_t m_bw2_ctrl;        // bwtwo video control, as last written
+	bool m_rtc_irq;             // 7170 interrupt output
+	bool m_clk5, m_clk7;        // clock interrupt latches, levels 5 and 7
+	bool m_parity_irq;          // parity error NMI
 	uint8_t m_buserr;
+	offs_t m_fault_va;          // virtual address of the access in progress
+	bool m_fault_write;
 
 	uint32_t m_context;
 	uint8_t m_segmap[8][2048];
@@ -394,9 +400,7 @@ uint32_t sun3_state::ram_r(offs_t offset)
 	if (!m_bInBusErr)
 	{
 		LOG("ram_r: bus error on timeout, access to invalid addr %08x, PC=%x\n", offset<<2, m_maincpu->pc());
-		m_buserr = BE_TIMEOUT;
-		m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
-		m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
+		bus_error(BE_TIMEOUT);
 	}
 
 	return 0xffffffff;
@@ -453,7 +457,8 @@ void sun3_state::ram_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		if (m_parregs[0] & 0x40000000)
 		{
 			m_bInBusErr = true; // prevent recursion
-			m_maincpu->set_input_line(M68K_IRQ_7, ASSERT_LINE);
+			m_parity_irq = true;
+			update_irq5_7();
 		}
 	}
 
@@ -467,15 +472,26 @@ void sun3_state::ram_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	{
 		LOG("ram_w: bus error on timeout, access to invalid addr %08x, PC=%x\n", offset<<2, m_maincpu->pc());
 		fflush(stdout);
-		m_buserr = BE_TIMEOUT;
-		m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
-		m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
+		bus_error(BE_TIMEOUT);
 	}
+}
+
+// byte offset, big-endian, of the first byte a 32-bit access touches
+static offs_t first_byte_lane(uint32_t mem_mask)
+{
+	return (mem_mask & 0xff000000) ? 0 : (mem_mask & 0x00ff0000) ? 1 : (mem_mask & 0x0000ff00) ? 2 : 3;
 }
 
 uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 {
 	uint8_t fc = m_maincpu->get_fc();
+
+	// remembered for the bus error frame if this access faults
+	if (!machine().side_effects_disabled())
+	{
+		m_fault_va = (offset << 2) | first_byte_lane(mem_mask);
+		m_fault_write = false;
+	}
 
 	if ((fc == 3) && !machine().side_effects_disabled())
 	{
@@ -559,9 +575,7 @@ uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 	{
 		if ((m_pagemap[entry] & PM_SYSMASK) && (fc < M68K_FC_SUPERVISOR_DATA))
 		{
-			m_buserr = BE_PROTERR;
-			m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
-			m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
+			bus_error(BE_PROTERR);
 			m_bInBusErr = true;
 			return 0xffffffff;
 		}
@@ -600,9 +614,7 @@ uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 	{
 		if (!machine().side_effects_disabled())
 			LOG("sun3: pagemap entry not valid! (PC=%x)\n", m_maincpu->pc());
-		m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
-		m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
-		m_buserr = BE_INVALID;
+		bus_error(BE_INVALID);
 		m_bInBusErr = true;
 		return 0xffffffff;
 	}
@@ -615,6 +627,13 @@ uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 void sun3_state::tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 {
 	uint8_t fc = m_maincpu->get_fc();
+
+	// remembered for the bus error frame if this access faults
+	if (!machine().side_effects_disabled())
+	{
+		m_fault_va = (offset << 2) | first_byte_lane(mem_mask);
+		m_fault_write = true;
+	}
 
 	LOG("sun3: Write %08x (FC %d, mask %08x, PC=%x) to %08x\n", data, fc, mem_mask, m_maincpu->pc(), offset<<1);
 
@@ -713,9 +732,7 @@ void sun3_state::tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 			((m_pagemap[entry] & PM_SYSMASK) && (fc < M68K_FC_SUPERVISOR_DATA)))
 		{
 			LOG("sun3: write protect MMU error (PC=%x)\n", m_maincpu->pc());
-			m_buserr = BE_PROTERR;
-			m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
-			m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
+			bus_error(BE_PROTERR);
 			m_bInBusErr = true;
 			return;
 		}
@@ -752,9 +769,7 @@ void sun3_state::tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	{
 		if (!machine().side_effects_disabled())
 			LOG("sun3: pagemap entry not valid!\n");
-		m_buserr = BE_INVALID;
-		m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
-		m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
+		bus_error(BE_INVALID);
 		m_bInBusErr = true;
 		return;
 	}
@@ -768,7 +783,8 @@ uint32_t sun3_state::parity_r(offs_t offset)
 
 	if (offset == 0)    // clear interrupt if any
 	{
-		m_maincpu->set_input_line(M68K_IRQ_7, CLEAR_LINE);
+		m_parity_irq = false;
+		update_irq5_7();
 		m_parregs[offset] &= ~0x8f000000;
 	}
 
@@ -785,7 +801,8 @@ void sun3_state::parity_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 
 		if ((m_parregs[0] & 0x80000000) && (data & 0x40000000))
 		{
-			m_maincpu->set_input_line(M68K_IRQ_7, ASSERT_LINE);
+			m_parity_irq = true;
+			update_irq5_7();
 		}
 
 		m_parregs[0] |= (data & 0x70000000);
@@ -824,7 +841,7 @@ void sun3_state::vmetype1space_map(address_map &map)
 	map(0x00000000, 0x0000000f).rw(m_scc1, FUNC(z80scc_device::ab_dc_r), FUNC(z80scc_device::ab_dc_w)).umask32(0xff00ff00);
 	map(0x00020000, 0x0002000f).rw(m_scc2, FUNC(z80scc_device::ab_dc_r), FUNC(z80scc_device::ab_dc_w)).umask32(0xff00ff00);
 	map(0x00040000, 0x000407ff).ram().share("nvram");   // type 2816 parallel EEPROM
-	map(0x00060000, 0x0006ffff).rw(FUNC(sun3_state::rtc7170_r), FUNC(sun3_state::rtc7170_w));
+	map(0x00060000, 0x0006ffff).rw(m_rtc, FUNC(icm7170_device::read), FUNC(icm7170_device::write));
 	map(0x00080000, 0x0008000f).rw(FUNC(sun3_state::parity_r), FUNC(sun3_state::parity_w));
 	map(0x000a0000, 0x000a0003).rw(FUNC(sun3_state::irqctrl_r), FUNC(sun3_state::irqctrl_w));
 	map(0x00100000, 0x0010ffff).rom().region("user1", 0);
@@ -881,6 +898,21 @@ void sun3_state::bw2_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 // completes.  OBIO: the empty 128K device slots, so the kernel does not
 // attach e.g. an Intel Ethernet at 0xc0000.  TIMEOUT rather than VMEBERR for
 // VME is inferred.  Devices added to these maps take precedence.
+// Raise a bus error for the CPU access in progress.  The 68020's exception
+// frame carries the faulting address, read/write and function code, which
+// the MMU fault handlers need (NetBSD's sun3 pmap resolves faults from the
+// frame's address); without set_buserror_details the core leaves it stale.
+void sun3_state::bus_error(uint8_t type)
+{
+	if (machine().side_effects_disabled())
+		return;
+
+	m_buserr = type;
+	m_maincpu->set_buserror_details(m_fault_va, m_fault_write ? 0 : 1, m_maincpu->get_fc());
+	m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
+	m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
+}
+
 uint32_t sun3_state::bus_timeout_r(offs_t offset)
 {
 	bus_timeout(offset);
@@ -898,9 +930,7 @@ void sun3_state::bus_timeout(offs_t offset)
 		return;
 
 	LOG("bus timeout at %08x, PC=%x\n", offset << 2, m_maincpu->pc());
-	m_buserr = BE_TIMEOUT;
-	m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
-	m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
+	bus_error(BE_TIMEOUT);
 }
 
 uint32_t sun3_state::enable_r()
@@ -936,12 +966,18 @@ void sun3_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		m_maincpu->set_input_line(M68K_IRQ_1, CLEAR_LINE);
 		m_maincpu->set_input_line(M68K_IRQ_3, CLEAR_LINE);
 		m_maincpu->set_input_line(M68K_IRQ_4, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_5, CLEAR_LINE);
 		m_maincpu->set_input_line(M68K_IRQ_6, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_7, CLEAR_LINE);
+		m_parity_irq = false;
 	}
 
+	// a clock enable bit held low clears its latch
+	if (!BIT(m_irqctrl, 29))
+		m_clk5 = false;
+	if (!BIT(m_irqctrl, 31))
+		m_clk7 = false;
+
 	update_irq2();
+	update_irq5_7();
 }
 
 // Level 2 is shared by the software interrupt bit and the onboard SCSI, whose
@@ -954,24 +990,29 @@ void sun3_state::update_irq2()
 	m_maincpu->set_input_line(M68K_IRQ_2, level2 ? ASSERT_LINE : CLEAR_LINE);
 }
 
-uint8_t sun3_state::rtc7170_r(offs_t offset)
+// The 7170's interrupt output is latched by the interrupt register on its
+// rising edge, into level 5 if CLOCK_ENAB_5 (bit 5) is set and level 7 if
+// CLOCK_ENAB_7 (bit 7) is; software clears a latch by taking its enable bit
+// low, and the 7170 by reading its interrupt status (NetBSD sun3 clock.c
+// clock_intr, interreg.h).  ALL_ENAB gates both levels.
+void sun3_state::rtc_irq_w(int state)
 {
-	LOG("read 7170 @ %x, PC=%x\n", offset, m_maincpu->pc());
-
-	return 0xff;
+	if (state && !m_rtc_irq)
+	{
+		if (BIT(m_irqctrl, 29))
+			m_clk5 = true;
+		if (BIT(m_irqctrl, 31))
+			m_clk7 = true;
+	}
+	m_rtc_irq = state;
+	update_irq5_7();
 }
 
-void sun3_state::rtc7170_w(offs_t offset, uint8_t data)
+void sun3_state::update_irq5_7()
 {
-	LOG("%02x to 7170 @ %x\n", data, offset);
-
-	if ((offset == 0x11) && (data == 0x1c))
-	{
-		if ((m_irqctrl & 0x21000000) == 0x21000000)
-		{
-			m_maincpu->set_input_line(M68K_IRQ_5, ASSERT_LINE);
-		}
-	}
+	bool const all = BIT(m_irqctrl, 24);
+	m_maincpu->set_input_line(M68K_IRQ_5, (all && m_clk5) ? ASSERT_LINE : CLEAR_LINE);
+	m_maincpu->set_input_line(M68K_IRQ_7, ((all && m_clk7) || m_parity_irq) ? ASSERT_LINE : CLEAR_LINE);
 }
 
 /*
@@ -1232,9 +1273,7 @@ uint32_t sun3_state::ecc_r(offs_t offset)
 
 	if (offset >= beoff)
 	{
-		m_buserr = BE_TIMEOUT;
-		m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
-		m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
+		bus_error(BE_TIMEOUT);
 	}
 
 	uint32_t rv = m_ecc[offset & 0xf];
@@ -1250,16 +1289,6 @@ void sun3_state::ecc_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 
 	offset &= 0xf;
 	m_ecc[offset] = data;
-}
-
-TIMER_DEVICE_CALLBACK_MEMBER(sun3_state::sun3_timer)
-{
-	if ((m_irqctrl & 0x81000000) == 0x81000000)
-	{
-		LOG("NMI tick\n");
-		m_maincpu->set_input_line(M68K_IRQ_7, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_7, ASSERT_LINE);
-	}
 }
 
 template <unsigned W, unsigned H>
@@ -1350,6 +1379,17 @@ void sun3_state::machine_start()
 
 	m_bw2_ctrl = 0;
 	save_item(NAME(m_bw2_ctrl));
+
+	m_rtc_irq = m_clk5 = m_clk7 = m_parity_irq = false;
+	save_item(NAME(m_rtc_irq));
+	save_item(NAME(m_clk5));
+	save_item(NAME(m_clk7));
+	save_item(NAME(m_parity_irq));
+
+	m_fault_va = 0;
+	m_fault_write = false;
+	save_item(NAME(m_fault_va));
+	save_item(NAME(m_fault_write));
 }
 
 void sun3_state::machine_reset()
@@ -1359,6 +1399,7 @@ void sun3_state::machine_reset()
 	m_diag = 1;
 	m_dvma_enable = 0;
 	m_irqctrl = 0;
+	m_clk5 = m_clk7 = m_parity_irq = false;
 	m_bInBusErr = false;
 
 	scsictrl_w(0);
@@ -1418,7 +1459,8 @@ void sun3_state::sun3(machine_config &config)
 	// MMU Type 3 device space
 	ADDRESS_MAP_BANK(config, "type3").set_map(&sun3_state::vmetype3space_map).set_options(ENDIANNESS_BIG, 32, 32, 0x80000000);
 
-	TIMER(config, "timer").configure_periodic(FUNC(sun3_state::sun3_timer), attotime::from_hz(100));
+	ICM7170(config, m_rtc, 32.768_kHz_XTAL);
+	m_rtc->irq().set(FUNC(sun3_state::rtc_irq_w));
 
 	SCC8530(config, m_scc1, 4.9152_MHz_XTAL);
 	m_scc1->out_txda_callback().set(KEYBOARD_TAG, FUNC(sun_keyboard_port_device::write_txd));
@@ -1502,7 +1544,8 @@ void sun3_state::sun3_50(machine_config &config)
 
 	NVRAM(config, "nvram", nvram_device::DEFAULT_ALL_0);
 
-	TIMER(config, "timer").configure_periodic(FUNC(sun3_state::sun3_timer), attotime::from_hz(100));
+	ICM7170(config, m_rtc, 32.768_kHz_XTAL);
+	m_rtc->irq().set(FUNC(sun3_state::rtc_irq_w));
 
 	RAM(config, m_ram).set_default_size("4M").set_default_value(0x00);
 
