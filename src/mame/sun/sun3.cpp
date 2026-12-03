@@ -1525,6 +1525,20 @@ void sun3_state::machine_start()
 	save_item(NAME(m_fault_va));
 	save_item(NAME(m_fault_write));
 
+	// the MMU and system registers: without them a saved state restores
+	// with an empty segment map
+	save_item(NAME(m_enable));
+	save_item(NAME(m_diag));
+	save_item(NAME(m_dvma_enable));
+	save_item(NAME(m_irqctrl));
+	save_item(NAME(m_buserr));
+	save_item(NAME(m_context));
+	save_item(NAME(m_segmap));
+	save_item(NAME(m_pagemap));
+	save_item(NAME(m_ecc));
+	save_item(NAME(m_parregs));
+	save_item(NAME(m_watchdog));
+
 }
 
 void sun3_state::machine_reset()
