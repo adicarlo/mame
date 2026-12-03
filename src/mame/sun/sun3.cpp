@@ -255,7 +255,9 @@ public:
 		m_idprom(*this, "idprom"),
 		m_ram(*this, RAM_TAG),
 		m_lance(*this, "lance"),
-		m_diagsw(*this, "diagsw")
+		m_diagsw(*this, "diagsw"),
+		m_resjmp(*this, "resjmp"),
+		m_bwtwo(*this, "bwtwo")
 	{ }
 
 	void sun3(machine_config &config);
@@ -284,6 +286,8 @@ private:
 	required_device<ram_device> m_ram;
 	required_device<am79c90_device> m_lance;
 	required_ioport m_diagsw;
+	optional_ioport m_resjmp;               // 3/60 resolution jumper
+	optional_device<screen_device> m_bwtwo;
 
 	uint32_t tl_mmu_r(offs_t offset, uint32_t mem_mask = ~0);
 	void tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
@@ -334,7 +338,6 @@ private:
 	void onboard_scsi(machine_config &config) ATTR_COLD;
 	void udc_map(address_map &map) ATTR_COLD;
 
-	template <unsigned W, unsigned H>
 	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	uint32_t bw2_350_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 
@@ -903,7 +906,7 @@ void sun3_state::vmetype3space_map(address_map &map)
 // enable is not modelled.
 uint16_t sun3_state::bw2_ctrl_r()
 {
-	return 0;
+	return m_resjmp ? (m_resjmp->read() & 0x80) << 8 : 0;
 }
 
 void sun3_state::bw2_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask)
@@ -1416,9 +1419,12 @@ void sun3_state::ecc_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	m_ecc[offset] = data;
 }
 
-template <unsigned W, unsigned H>
+// the frame buffer is packed at the displayed width, so the visible area
+// gives both the size and the row stride
 uint32_t sun3_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
+	int const W = screen.visible_area().width();
+	int const H = screen.visible_area().height();
 	// a set bit is black: Sun monochrome is black ink on a white page
 	static const uint32_t palette[2] = { 0xffffff, 0 };
 	auto const vram = util::big_endian_cast<uint8_t const>(m_bw2_vram.target());
@@ -1475,6 +1481,17 @@ static INPUT_PORTS_START( sun3 )
 	PORT_CONFNAME(1, 0, "Diagnostic Switch")
 	PORT_CONFSETTING(0, "Normal")
 	PORT_CONFSETTING(1, "Diagnostic")
+INPUT_PORTS_END
+
+// The 3/60's resolution jumper is read back as the top bit of the bwtwo
+// control register, clear for 1600x1280 (NetBSD bw2.c).  The PROM sizes the
+// console from it at reset, so a change takes effect on the next reset.
+static INPUT_PORTS_START( sun3_60 )
+	PORT_INCLUDE(sun3)
+	PORT_START("resjmp")
+	PORT_CONFNAME(0x80, 0x00, "Monochrome Resolution")
+	PORT_CONFSETTING(0x00, "1600x1280 (high)")
+	PORT_CONFSETTING(0x80, "1152x900 (low)")
 INPUT_PORTS_END
 
 void sun3_state::machine_start()
@@ -1545,6 +1562,13 @@ void sun3_state::machine_reset()
 {
 	m_maincpu->set_emmu_enable(true);
 
+	if (m_resjmp)
+	{
+		bool const low = m_resjmp->read() & 0x80;
+		int const w = low ? 1152 : 1600, h = low ? 900 : 1280;
+		m_bwtwo->configure(1600, 1280, rectangle(0, w - 1, 0, h - 1), m_bwtwo->frame_period());
+	}
+
 	m_enable = 0;
 	m_buserr = m_watchdog ? BE_WATCHDOG : 0;
 	m_watchdog = false;
@@ -1592,7 +1616,7 @@ void sun3_state::sun3(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(SCREEN(config, "bwtwo"));
-	bwtwo.set_screen_update(NAME((&sun3_state::bw2_update<1152, 900>)));
+	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
 	bwtwo.set_refresh_hz(72);
@@ -1660,7 +1684,7 @@ void sun3_state::sun3_60(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
-	bwtwo.set_screen_update(NAME((&sun3_state::bw2_update<1600, 1280>)));
+	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
 	bwtwo.set_refresh_hz(72);
@@ -1687,7 +1711,7 @@ void sun3_state::sun3200(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
-	bwtwo.set_screen_update(NAME((&sun3_state::bw2_update<1600, 1280>)));
+	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
 	bwtwo.set_refresh_hz(72);
@@ -1902,7 +1926,7 @@ ROM_END
 
 //    YEAR  NAME      PARENT  COMPAT  MACHINE  INPUT  CLASS       INIT        COMPANY             FULLNAME                    FLAGS
 COMP( 1986, sun3_50,  0,      0,      sun3_50, sun3,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 MACHINE_NOT_WORKING | MACHINE_NO_SOUND ) // Model 25
-COMP( 1987, sun3_60,  0,      0,      sun3_60, sun3,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
+COMP( 1987, sun3_60,  0,      0,      sun3_60, sun3_60,sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
 COMP( 1986, sun3_110, 0,      0,      sun3,    sun3,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                MACHINE_NOT_WORKING | MACHINE_NO_SOUND ) // Prism
 COMP( 1985, sun3_150, 0,      0,      sun3,    sun3,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/75/140/150/160/180", MACHINE_NOT_WORKING | MACHINE_NO_SOUND ) // AKA Carrera
 COMP( 1986, sun3_260, 0,      0,      sun3200, sun3,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            MACHINE_NOT_WORKING | MACHINE_NO_SOUND ) // Prism
