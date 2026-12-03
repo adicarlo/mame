@@ -268,7 +268,7 @@ protected:
 	virtual void machine_reset() override ATTR_COLD;
 
 private:
-	required_device<m68020_device> m_maincpu;
+	required_device<m68000_musashi_device> m_maincpu;
 	required_device<z80scc_device> m_scc1;
 	required_device<z80scc_device> m_scc2;
 	required_device<icm7170_device> m_rtc;
@@ -1604,7 +1604,8 @@ void sun3_state::sun3(machine_config &config)
 void sun3_state::sun3_60(machine_config &config)
 {
 	sun3(config);
-	M68020(config.replace(), m_maincpu, 20000000);
+	// the 68881 is standard on every 3/60 (501-1205/1322/1334/1345)
+	M68020FPU(config.replace(), m_maincpu, 20000000);
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
