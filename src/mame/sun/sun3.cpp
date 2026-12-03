@@ -189,6 +189,7 @@ fefc34a - start of mem_size, which queries ECC registers for each memory board
 #include "cpu/m68000/m68020.h"
 #include "machine/am79c90.h"
 #include "machine/am9516.h"
+#include "machine/nscsi_bus.h"
 #include "machine/bankdev.h"
 #include "machine/icm7170.h"
 #include "machine/ncr5380.h"
@@ -242,6 +243,7 @@ public:
 		m_rtc(*this, "rtc"),
 		m_sbc(*this, "sbc"),
 		m_udc(*this, "udc"),
+		m_scsibus(*this, "scsibus"),
 		m_p_ram(*this, "p_ram"),
 		m_bw2_vram(*this, "bw2_vram"),
 		m_type0space(*this, "type0"),
@@ -272,6 +274,7 @@ private:
 	required_device<icm7170_device> m_rtc;
 	required_device<ncr5380_device> m_sbc;
 	required_device<am9516_device> m_udc;
+	required_device<nscsi_bus_device> m_scsibus;
 
 	optional_shared_ptr<uint32_t> m_p_ram;
 	optional_shared_ptr<uint32_t> m_bw2_vram;
@@ -311,6 +314,7 @@ private:
 	void udc_flyby_w(uint16_t data);
 	void scsi_byte_done();
 	void scsi_dma_step();
+	TIMER_CALLBACK_MEMBER(scsi_final_dack);
 	void udc_request(bool state);
 	void update_irq2();
 	bool dvma_lookup(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa);
@@ -343,6 +347,8 @@ private:
 	bool m_sbc_drq;             // 5380 DRQ, held while the latch is busy
 	bool m_udc_req;             // word waiting for the UDC
 	bool m_scsi_berr;           // DVMA fault during a SCSI transfer
+	bool m_scsi_final;          // a write reached its count; the closing DACK is due
+	emu_timer *m_scsi_dack_timer;
 	uint16_t m_bw2_ctrl;        // bwtwo video control, as last written
 	bool m_rtc_irq;             // 7170 interrupt output
 	bool m_clk5, m_clk7;        // clock interrupt latches, levels 5 and 7
@@ -1056,6 +1062,8 @@ void sun3_state::scsictrl_w(uint16_t data)
 	{
 		m_scsi_packed = 0;
 		m_scsi_berr = false;
+		m_scsi_final = false;
+		m_scsi_dack_timer->adjust(attotime::never);
 		udc_request(false);
 	}
 
@@ -1101,13 +1109,45 @@ void sun3_state::udc_request(bool state)
 	}
 }
 
-// One byte crossed between the 5380 and the latch.  When the count runs out,
-// its carry asserts EOP so the 5380 stops after this byte; the UDC's own word
-// count normally ends at the same point.
+// One byte crossed between the 5380 and the latch.  On a write, the count
+// running out asserts EOP with this byte (the counter's carry, S.CO-, feeds the
+// SCSI4 PAL that drives S.EOP-); a read is ended by the target's phase change
+// instead ("EOP will only be asserted on a write operation", Sun-3/E SCSI board
+// manual 800-8027 4.1, same si design).
 void sun3_state::scsi_byte_done()
 {
-	if (m_scsi_count && !--m_scsi_count)
+	if (m_scsi_count && !--m_scsi_count && BIT(m_scsictrl, 3))
+	{
 		m_sbc->eop_w(1);
+		m_scsi_final = true;
+		m_scsi_dack_timer->adjust(attotime::from_hz(16_MHz_XTAL / 4));
+	}
+}
+
+// After the last byte of a write the 5380 holds ACK until DACK cycles once
+// more (SP-1051 10.5.2), and the target can't move to STATUS until it drops.
+// The glue makes that extra cycle: the 3/E board manual notes "one additional
+// cycle" at the end of every write.  Its timing here -- once the target has
+// taken the byte and dropped REQ -- is inferred from the SCSI PALs watching
+// S.REQ and S.ACK; that the 3/60's count stays at 0 rather than wrapping as
+// the 3/E's does is inferred from NetBSD si_obio.c, which reads the residual
+// straight from it.
+TIMER_CALLBACK_MEMBER(sun3_state::scsi_final_dack)
+{
+	if (!m_scsi_final)
+		return;
+
+	u32 const ctrl = m_scsibus->ctrl_r();
+	if (ctrl & nscsi_device_interface::S_REQ)
+	{
+		// the target hasn't taken the last byte yet
+		m_scsi_dack_timer->adjust(attotime::from_hz(16_MHz_XTAL / 4));
+		return;
+	}
+
+	m_scsi_final = false;
+	if (ctrl & nscsi_device_interface::S_ACK)
+		m_sbc->dma_w(0);
 }
 
 void sun3_state::sbc_drq_w(int state)
@@ -1361,8 +1401,11 @@ void sun3_state::machine_start()
 	m_sbc_drq = false;
 	m_udc_req = false;
 	m_scsi_berr = false;
+	m_scsi_final = false;
+	m_scsi_dack_timer = timer_alloc(FUNC(sun3_state::scsi_final_dack), this);
 
 	save_item(NAME(m_scsictrl));
+	save_item(NAME(m_scsi_final));
 	save_item(NAME(m_scsi_count));
 	save_item(NAME(m_scsi_pack));
 	save_item(NAME(m_scsi_packed));
