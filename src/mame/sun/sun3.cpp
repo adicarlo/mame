@@ -2077,7 +2077,9 @@ void sun3_state::sun3200(machine_config &config)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
-	M68020(config.replace(), m_maincpu, 25000000);
+	// the 68881 is standard on the Sun 3200 CPU (501-1100, 501-1206): FEH Vol 1
+	// CPU-42 gives both an FPP clock jumper (J200, 20 or 25 MHz)
+	M68020FPU(config.replace(), m_maincpu, 25000000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
