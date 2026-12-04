@@ -1654,6 +1654,10 @@ void sun3_state::sun3(machine_config &config)
 	m_scc2->out_int_callback().set(FUNC(sun3_state::scc_irq_w<1>));
 	m_scc2->out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
 	m_scc2->out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
+	m_scc2->out_rtsa_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_rts));
+	m_scc2->out_dtra_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_dtr));
+	m_scc2->out_rtsb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_rts));
+	m_scc2->out_dtrb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_dtr));
 
 	rs232_port_device &rs232a(RS232_PORT(config, RS232A_TAG, default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(m_scc2, FUNC(z80scc_device::rxa_w));
@@ -1771,6 +1775,10 @@ void sun3_state::sun3_50(machine_config &config)
 	m_scc2->out_int_callback().set(FUNC(sun3_state::scc_irq_w<1>));
 	m_scc2->out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
 	m_scc2->out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
+	m_scc2->out_rtsa_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_rts));
+	m_scc2->out_dtra_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_dtr));
+	m_scc2->out_rtsb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_rts));
+	m_scc2->out_dtrb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_dtr));
 
 	rs232_port_device &rs232a(RS232_PORT(config, RS232A_TAG, default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(m_scc2, FUNC(z80scc_device::rxa_w));
