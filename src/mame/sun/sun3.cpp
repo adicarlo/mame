@@ -188,6 +188,7 @@ fefc34a - start of mem_size, which queries ECC registers for each memory board
 #include "bus/sunmouse/sunmouse.h"
 #include "cpu/m68000/m68020.h"
 #include "machine/am79c90.h"
+#include "machine/i82586.h"
 #include "machine/am9516.h"
 #include "machine/nscsi_bus.h"
 #include "machine/bankdev.h"
@@ -258,6 +259,7 @@ public:
 		m_idprom(*this, "idprom"),
 		m_ram(*this, RAM_TAG),
 		m_lance(*this, "lance"),
+		m_edlc(*this, "ie"),
 		m_vme(*this, "vme"),
 		m_diagsw(*this, "diagsw"),
 		m_resjmp(*this, "resjmp"),
@@ -288,7 +290,8 @@ private:
 	optional_device<address_map_bank_device> m_type0space, m_type1space, m_type2space, m_type3space;
 	required_memory_region m_rom, m_idprom;
 	required_device<ram_device> m_ram;
-	required_device<am79c90_device> m_lance;
+	optional_device<am79c90_device> m_lance;
+	optional_device<i82586_device> m_edlc;
 	optional_device<vme_bus_device> m_vme;   // VME models only
 	required_ioport m_diagsw;
 	optional_ioport m_resjmp;               // 3/60 resolution jumper
@@ -339,6 +342,15 @@ private:
 	void lance_dma_w(offs_t offset, uint16_t data, uint16_t mem_mask);
 	void lance_irq_w(int state) { m_lance_irq = !state; update_irq3(); }
 	void update_irq3();
+	u8 ie_ctrl_r();
+	void ie_ctrl_w(u8 data);
+	void ie_irq_w(int state) { m_ie_int = state; update_irq3(); }
+	u16 ie_dma_r(offs_t offset, u16 mem_mask);
+	void ie_dma_w(offs_t offset, u16 data, u16 mem_mask);
+	bool ie_dma_check(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa);
+	void ie_map(address_map &map) ATTR_COLD;
+	void lance(machine_config &config) ATTR_COLD;
+	void ie(machine_config &config) ATTR_COLD;
 	void cpu_reset_w(int state);
 	void cpu_halt_w(int state);
 	void onboard_scsi(machine_config &config) ATTR_COLD;
@@ -366,6 +378,8 @@ private:
 	void vmetype0space_map(address_map &map) ATTR_COLD;
 	void vmetype0space_novram_map(address_map &map) ATTR_COLD;
 	void vmetype1space_map(address_map &map) ATTR_COLD;
+	void vmetype1space_lance_map(address_map &map) ATTR_COLD;
+	void vmetype1space_ie_map(address_map &map) ATTR_COLD;
 	void vmetype1space_scsi_map(address_map &map) ATTR_COLD;
 	void vmetype2space_map(address_map &map) ATTR_COLD;
 	void vmetype3space_map(address_map &map) ATTR_COLD;
@@ -391,6 +405,9 @@ private:
 	bool m_clk5, m_clk7;        // clock interrupt latches, levels 5 and 7
 	bool m_scc_irq[2];
 	bool m_lance_irq;
+	u8 m_ie_ctrl;           // ie control register, D7:D4 as written
+	bool m_ie_int;          // the 82586 INT pin
+	bool m_ie_err;          // a DVMA error stopped the 82586's transfers
 	bool m_parity_irq;          // parity error NMI
 	uint8_t m_buserr;
 	offs_t m_fault_va;          // virtual address of the access in progress
@@ -899,15 +916,32 @@ void sun3_state::vmetype1space_map(address_map &map)
 	map(0x00080000, 0x0008000f).rw(FUNC(sun3_state::parity_r), FUNC(sun3_state::parity_w));
 	map(0x000a0000, 0x000a0003).rw(FUNC(sun3_state::irqctrl_r), FUNC(sun3_state::irqctrl_w));
 	map(0x00100000, 0x0010ffff).rom().region("user1", 0);
-	map(0x00120000, 0x00120003).rw(m_lance, FUNC(am79c90_device::regs_r), FUNC(am79c90_device::regs_w));
 	map(0x001e0000, 0x001e00ff).rw(FUNC(sun3_state::ecc_r), FUNC(sun3_state::ecc_w));
 
 	// empty device slots: Intel Ethernet, color map, unassigned, and the
 	// onboard SCSI on the boards without it
 	map(0x000c0000, 0x000fffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+	map(0x00110000, 0x0013ffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 	map(0x00140000, 0x0015ffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 	map(0x00160000, 0x001dffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 	map(0x00200000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+}
+
+// type 1 with the AMD Ethernet (3/50, 3/60; the 3/E keeps it until its own
+// SCSI/Ethernet board exists)
+void sun3_state::vmetype1space_lance_map(address_map &map)
+{
+	vmetype1space_map(map);
+	map(0x00120000, 0x00120003).rw(m_lance, FUNC(am79c90_device::regs_r), FUNC(am79c90_device::regs_w));
+}
+
+// type 1 with the Intel Ethernet (3/1xx, 3/2xx): the 2060 board's device
+// table has the 82586 control register at 0xc0000 and no AMD Ethernet
+// (2060 Hardware Reference p24)
+void sun3_state::vmetype1space_ie_map(address_map &map)
+{
+	vmetype1space_map(map);
+	map(0x000c0000, 0x000c0003).rw(FUNC(sun3_state::ie_ctrl_r), FUNC(sun3_state::ie_ctrl_w)).umask32(0xff000000);
 }
 
 // type 1 with the onboard SCSI (3/50, 3/60): the 2060 CPU board of the
@@ -915,7 +949,7 @@ void sun3_state::vmetype1space_map(address_map &map)
 // taken to match (verify)
 void sun3_state::vmetype1space_scsi_map(address_map &map)
 {
-	vmetype1space_map(map);
+	vmetype1space_lance_map(map);
 	// the rest of the slot answers and ignores the cycle: the PROM's si-style
 	// probe writes the vector/AM register at +0x1c, which the onboard
 	// logic doesn't have (decode size inferred)
@@ -1293,7 +1327,10 @@ void sun3_state::cpu_reset_w(int state)
 {
 	if (!state)
 		return;
-	m_lance->reset();
+	if (m_lance.found())
+		m_lance->reset();
+	if (m_edlc.found())
+		ie_ctrl_w(0);
 	irqctrl_w(0, 0);
 }
 
@@ -1321,11 +1358,92 @@ void sun3_state::update_irq2()
 	set_irq(2, level2);
 }
 
-// Level 3 is SOFT3 or the LANCE's INTR (NetBSD attaches le0 at ipl 3).
+// Level 3 is SOFT3 or the Ethernet: the LANCE's INTR, or the 82586's INT or
+// a DMA error gated by the ie control register's INTEN (2060 Hardware
+// Reference p29; NetBSD attaches le0 and ie0 at ipl 3).
 void sun3_state::update_irq3()
 {
-	bool const level3 = BIT(m_irqctrl, 24) && (BIT(m_irqctrl, 27) || m_lance_irq);
+	bool const ie = BIT(m_ie_ctrl, 4) && (m_ie_int || m_ie_err);
+	bool const level3 = BIT(m_irqctrl, 24) && (BIT(m_irqctrl, 27) || m_lance_irq || ie);
 	set_irq(3, level3);
+}
+
+/*
+    ie control register, OBIO 0xc0000 (2060 Hardware Reference p29; NetBSD
+    if_iereg.h IEOB_*): D7 RESET- (0 resets the 82586 and clears ERR), D6
+    LOOPB- (0 = loopback), D5 CA, D4 INTEN; read back with D3:D2 0, D1 ERR
+    and D0 the 82586's INT, which shows whatever INTEN is.  Power-on and the
+    RESET instruction clear it.  CA reaches the chip on the 0->1 edge: the
+    i82586 device acts on every assertion, and drivers rewrite the register
+    with CA still set.
+*/
+u8 sun3_state::ie_ctrl_r()
+{
+	return (m_ie_ctrl & 0xf0) | (m_ie_err ? 0x02 : 0) | (m_ie_int ? 0x01 : 0);
+}
+
+void sun3_state::ie_ctrl_w(u8 data)
+{
+	u8 const old = m_ie_ctrl;
+	m_ie_ctrl = data & 0xf0;
+	m_edlc->reset_w(!BIT(data, 7));
+	m_edlc->set_loopback(!BIT(data, 6));
+	if (!BIT(data, 7))
+		m_ie_err = false;
+	if (BIT(data, 5) && !BIT(old, 5))
+		m_edlc->ca(1);
+	update_irq3();
+}
+
+/*
+    The 82586 masters the top 16 MB of virtual space in the current context
+    as supervisor data, like the other onboard DMA, with the bytes of each
+    word swapped so that it sees its little-endian structures (2060 Hardware
+    Reference p30; its SCP at 0xfffff4 lands at 0x0ffffff4).  It may only
+    reach type 0 memory: a fault, another space or a memory error sets ERR
+    and stops its transfers until RESET- (p30); the CPU sees no bus error.
+*/
+bool sun3_state::ie_dma_check(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa)
+{
+	if (!m_ie_err && dvma_lookup(va, write, space, pa) && space == m_type0space.target())
+		return true;
+	if (!m_ie_err)
+	{
+		logerror("ie DVMA %s error at %08x\n", write ? "write" : "read", va);
+		m_ie_err = true;
+		update_irq3();
+	}
+	return false;
+}
+
+u16 sun3_state::ie_dma_r(offs_t offset, u16 mem_mask)
+{
+	if (machine().side_effects_disabled())
+		return 0xffff;
+	offs_t const va = 0x0f000000 | ((offset << 1) & 0x00fffffe);
+	address_map_bank_device *space;
+	offs_t pa;
+	if (!ie_dma_check(va, false, space, pa))
+		return 0xffff;
+	unsigned const shift = BIT(va, 1) ? 0 : 16;
+	u16 const data = space->read32(pa, u32(swapendian_int16(mem_mask)) << shift) >> shift;
+	return swapendian_int16(data);
+}
+
+void sun3_state::ie_dma_w(offs_t offset, u16 data, u16 mem_mask)
+{
+	offs_t const va = 0x0f000000 | ((offset << 1) & 0x00fffffe);
+	address_map_bank_device *space;
+	offs_t pa;
+	if (!ie_dma_check(va, true, space, pa))
+		return;
+	unsigned const shift = BIT(va, 1) ? 0 : 16;
+	space->write32(pa, u32(swapendian_int16(data)) << shift, u32(swapendian_int16(mem_mask)) << shift);
+}
+
+void sun3_state::ie_map(address_map &map)
+{
+	map(0x000000, 0xffffff).rw(FUNC(sun3_state::ie_dma_r), FUNC(sun3_state::ie_dma_w));
 }
 
 // Level 6 is the two 8530s' INT outputs, wire-ORed and autovectored (NetBSD
@@ -1824,9 +1942,14 @@ void sun3_state::machine_start()
 	save_item(NAME(m_parity_irq));
 	save_item(NAME(m_scc_irq));
 	save_item(NAME(m_lance_irq));
+	save_item(NAME(m_ie_ctrl));
+	save_item(NAME(m_ie_int));
+	save_item(NAME(m_ie_err));
 
 	m_scc_irq[0] = m_scc_irq[1] = false;
 	m_lance_irq = false;
+	m_ie_ctrl = 0;
+	m_ie_int = m_ie_err = false;
 	m_fault_va = 0;
 	m_fault_write = false;
 	save_item(NAME(m_fault_va));
@@ -1905,6 +2028,8 @@ void sun3_state::machine_reset()
 	m_irqctrl = 0;
 	m_clk5 = m_clk7 = m_parity_irq = false;
 	m_bInBusErr = false;
+	if (m_edlc.found())
+		ie_ctrl_w(0);
 
 	if (m_sbc)
 		scsictrl_w(0);
@@ -1941,6 +2066,7 @@ void sun3_state::sun3(machine_config &config)
 	sun3_base(config);
 	m_scc_vectored = true;
 	vme(config, 6, "sun_si");
+	ie(config);
 }
 
 // The VMEbus, its slots and the CPU board as system controller.  Slot
@@ -2033,10 +2159,6 @@ void sun3_state::sun3_base(machine_config &config)
 	rs232b.dcd_handler().set(m_scc2, FUNC(z80scc_device::dcdb_w));
 	rs232b.cts_handler().set(m_scc2, FUNC(z80scc_device::ctsb_w));
 
-	AM79C90(config, m_lance, 10'000'000); // clock is a guess
-	m_lance->intr_out().set(FUNC(sun3_state::lance_irq_w));
-	m_lance->dma_in().set(FUNC(sun3_state::lance_dma_r));
-	m_lance->dma_out().set(FUNC(sun3_state::lance_dma_w));
 }
 
 // Sun 3/60
@@ -2057,6 +2179,24 @@ void sun3_state::sun3_60(machine_config &config)
 
 	onboard_scsi(config);
 	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_scsi_map);
+	lance(config);
+}
+
+void sun3_state::lance(machine_config &config)
+{
+	AM79C90(config, m_lance, 10'000'000); // clock is a guess
+	m_lance->intr_out().set(FUNC(sun3_state::lance_irq_w));
+	m_lance->dma_in().set(FUNC(sun3_state::lance_dma_r));
+	m_lance->dma_out().set(FUNC(sun3_state::lance_dma_w));
+}
+
+// the 82586 runs at 8 MHz (2060 Hardware Reference p28; as the Sun-2's)
+void sun3_state::ie(machine_config &config)
+{
+	I82586(config, m_edlc, 16_MHz_XTAL / 2);
+	m_edlc->set_addrmap(0, &sun3_state::ie_map);
+	m_edlc->out_irq_cb().set(FUNC(sun3_state::ie_irq_w));
+	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_ie_map);
 }
 
 // Sun 3/E
@@ -2070,6 +2210,8 @@ void sun3_state::sun3e(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	vme(config, 5);
+	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_lance_map);
+	lance(config);
 }
 
 // 3/260 and 3/280 (the Sun 3200 board)
@@ -2084,6 +2226,7 @@ void sun3_state::sun3200(machine_config &config)
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 	vme(config, 11, "sun_si");
+	ie(config);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
@@ -2102,10 +2245,7 @@ void sun3_state::sun3_50(machine_config &config)
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
-	AM79C90(config, m_lance, 10'000'000); // clock is a guess
-	m_lance->intr_out().set(FUNC(sun3_state::lance_irq_w));
-	m_lance->dma_in().set(FUNC(sun3_state::lance_dma_r));
-	m_lance->dma_out().set(FUNC(sun3_state::lance_dma_w));
+	lance(config);
 
 	screen_device &bwtwo(SCREEN(config, "bwtwo"));
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_350_update));
