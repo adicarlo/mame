@@ -1150,9 +1150,10 @@ void z80scc_channel::device_reset()
 {
 	LOGSETUP("%s\n", FUNCNAME);
 
-	// a channel or hardware reset forces TxD marking; done first so a
-	// break ending on a looped-back line leaves nothing in the receiver
-	out_txd_cb(1);
+	// a channel or hardware reset forces TxD marking; done first, while
+	// Local Loopback is still selected, so a break ending on a looped-back
+	// line leaves nothing in the receiver
+	set_txd(1);
 
 	// Reset RS232 emulation
 	receive_register_reset();
@@ -1226,10 +1227,7 @@ void z80scc_channel::tra_callback()
 
 		LOGTX("%s: transmit data bit %d m_wr5:%02x\n", FUNCNAME, db, m_wr5);
 		// transmit data
-		out_txd_cb(db);
-
-		if ((m_wr14 & (WR14_AUTO_ECHO | WR14_LOCAL_LOOPBACK)) == WR14_LOCAL_LOOPBACK)
-			write_rx(db, true);
+		set_txd(db);
 	}
 	else
 	{
@@ -2071,13 +2069,21 @@ void z80scc_channel::do_sccreg_wr5(uint8_t data)
 			update_serial();
 			safe_transmit_register_reset();
 		}
-		// a disabled transmitter sends continuous 1s, not the last bit
-		// shifted out, unless Auto Echo or Loop mode drives TxD
-		if ((changed & WR5_TX_ENABLE) && !(data & (WR5_TX_ENABLE | WR5_SEND_BREAK))
-				&& !(m_wr14 & WR14_AUTO_ECHO) && !(m_wr10 & WR10_LOOP_MODE))
-			set_txd(1);
 		if (changed & WR5_SEND_BREAK)
+		{
 			set_txd((data & WR5_SEND_BREAK) ? 0 : 1);
+		}
+		else if ((changed & WR5_TX_ENABLE) && !(data & (WR5_TX_ENABLE | WR5_SEND_BREAK)))
+		{
+			// a disabled transmitter sends continuous 1s unless Auto Echo or
+			// SDLC Loop mode drives TxD
+			bool const sdlc_loop = !(m_wr4 & WR4_STOP_BITS_MASK)
+					&& ((m_wr4 & WR4_SYNC_MODE_MASK) == WR4_SYNC_MODE_SDLC) && (m_wr10 & WR10_LOOP_MODE);
+			if (m_wr14 & WR14_AUTO_ECHO)
+				logerror("Transmitter disabled in Auto Echo mode: echo not implemented, TxD left as is\n");
+			else if (!sdlc_loop)
+				set_txd(1);
+		}
 		update_rts(); // Will also update DTR accordingly
 		resume_transmit();
 
