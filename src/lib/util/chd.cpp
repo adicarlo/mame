@@ -1308,16 +1308,20 @@ std::error_condition chd_file::write_hunk(uint32_t hunknum, const void *buffer)
 	// if not, allocate one now
 	if (rawentry == 0)
 	{
-		// first make sure we need to allocate it
-		const auto *scan = static_cast<const uint8_t *>(buffer);
-		const bool all_zeros = std::all_of(
-				scan,
-				scan + m_hunkbytes,
-				[] (uint8_t value) { return value == 0; });
-
-		// if it's all zeros, do nothing more
-		if (all_zeros)
-			return std::error_condition();
+		// an unallocated hunk reads as zeros, so an all-zero hunk needn't be
+		// stored -- unless there's a parent: then an unallocated hunk reads
+		// from the parent, and skipping the write would leave the parent's
+		// data in place of the zeros
+		if (!m_parent)
+		{
+			const auto *scan = static_cast<const uint8_t *>(buffer);
+			const bool all_zeros = std::all_of(
+					scan,
+					scan + m_hunkbytes,
+					[] (uint8_t value) { return value == 0; });
+			if (all_zeros)
+				return std::error_condition();
+		}
 
 		// wrap this for clean reporting
 		try
