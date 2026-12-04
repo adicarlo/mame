@@ -1312,15 +1312,23 @@ std::error_condition chd_file::write_hunk(uint32_t hunknum, const void *buffer)
 		// an unallocated hunk reads as zeros, or as the parent's hunk when
 		// there's a parent, so an all-zero hunk needn't be stored if that
 		// would read back zeros as well
-		auto const is_zero = [] (uint8_t const *data, uint32_t bytes) { return std::all_of(data, data + bytes, [] (uint8_t value) { return value == 0; }); };
+		auto const is_zero =
+				[] (uint8_t const *data, uint32_t bytes)
+				{
+					return std::all_of(data, data + bytes, [] (uint8_t value) { return value == 0; });
+				};
 		if (!m_parent_missing && is_zero(static_cast<uint8_t const *>(buffer), m_hunkbytes))
 		{
 			if (!m_parent)
 				return std::error_condition();
 
-			std::vector<uint8_t> parent(m_hunkbytes);
-			if (!m_parent->read_hunk(hunknum, parent.data()) && is_zero(parent.data(), m_hunkbytes))
-				return std::error_condition();
+			// if the parent's hunk can't be read or compared, store the zeros
+			if (m_parent->hunk_bytes() == m_hunkbytes)
+			{
+				std::vector<uint8_t> parent_hunk(m_hunkbytes);
+				if (!m_parent->read_hunk(hunknum, parent_hunk.data()) && is_zero(parent_hunk.data(), m_hunkbytes))
+					return std::error_condition();
+			}
 		}
 
 		// wrap this for clean reporting
