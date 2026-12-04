@@ -27,10 +27,23 @@ public:
 	void vtmsk_1();
 
 	bool vint_r() { return m_vint_masked; }
+
+	// The I/O COP's power line: the CRT goes dark with the rest
+	void power_w(int state) { m_power = state; }
+	// Intensity of a white pixel, 0-255, from the I/O board's contrast
+	// voltage; black stays black (the video board has no grey levels)
+	void white_w(u8 level) { m_white = level; }
 	bool sn_r();
 
+	// RAM byte addresses of the current video fetch and of the frame
+	// buffer, for the memory error logic
+	u32 fetch_address() const;
+	u32 frame_start() const;
+	u32 frame_bytes() const { return m_frame_words * 2; }
+	attotime frame_period() const;
+
 protected:
-	lisa_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock);
+	lisa_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, bool frame_end_gated);
 
 	void device_config_complete() override ATTR_COLD;
 	void device_start() override ATTR_COLD;
@@ -64,18 +77,24 @@ private:
 
 	devcb_write_line m_vint_cb;
 
+	// The frame ends on a PROM zero-address state only with address bit 7
+	// set (Lisa); the Mac XL's PROM is used as it is
+	const bool m_frame_end_gated;
+
 	required_region_ptr<u8> m_vprom;
 	required_shared_ptr<u16> m_ram;
 	required_device<screen_device> m_screen;
 
 	int m_max_vx, m_max_vy;
 	u32 m_vsint_start;
+	u32 m_frame_words;
 	emu_timer *m_vint_timer;
 
 	std::vector<video_state> m_video_states;
 
 	u8 m_base;
-	bool m_vint_raw, m_vint_masked, m_vtmsk;
+	bool m_vint_raw, m_vint_masked, m_vtmsk, m_power;
+	u8 m_white;
 
 	void analyze_video_rom();
 	u32 current_state_index() const;

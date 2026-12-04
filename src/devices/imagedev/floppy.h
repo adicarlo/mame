@@ -344,7 +344,31 @@ DECLARE_FLOPPY_IMAGE_DEVICE(TEAC_FD_55F,         teac_fd_55f,         "floppy_5_
 DECLARE_FLOPPY_IMAGE_DEVICE(TEAC_FD_55G,         teac_fd_55g,         "floppy_5_25")
 DECLARE_FLOPPY_IMAGE_DEVICE(ALPS_3255190X,       alps_3255190x,       "floppy_5_25")
 DECLARE_FLOPPY_IMAGE_DEVICE(IBM_6360,            ibm_6360,            "floppy_8")
-DECLARE_FLOPPY_IMAGE_DEVICE(FLOPPY_TWIGGY,       floppy_twiggy,       "floppy_twiggy")
+
+// Apple's Twiggy (FileWare) drive, as on the original Lisa.  Track -1,
+// the speed synchronisation track, is cylinder 0; tracks 0-45 are
+// cylinders 1-46.
+class floppy_twiggy : public floppy_image_device {
+public:
+	floppy_twiggy(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
+	virtual ~floppy_twiggy();
+	virtual const char *image_interface() const noexcept override { return "floppy_twiggy"; }
+
+	virtual bool wpt_r() override;
+	virtual void seek_phase_w(int phases) override;
+	virtual bool writing_disabled() const override;
+
+protected:
+	virtual void device_start() override ATTR_COLD;
+	virtual void setup_characteristics() override;
+
+private:
+	int m_pos; // carriage position, 1/16 track units
+
+	void update_track();
+};
+
+DECLARE_DEVICE_TYPE(FLOPPY_TWIGGY, floppy_twiggy)
 
 class mac_floppy_device : public floppy_image_device {
 public:

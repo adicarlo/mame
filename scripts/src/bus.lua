@@ -711,6 +711,8 @@ if BUSES["APPLEPP"] then
 	files {
 		MAME_DIR .. "src/devices/bus/applepp/applepp.cpp",
 		MAME_DIR .. "src/devices/bus/applepp/applepp.h",
+		MAME_DIR .. "src/devices/bus/applepp/etherbox.cpp",
+		MAME_DIR .. "src/devices/bus/applepp/etherbox.h",
 		MAME_DIR .. "src/devices/bus/applepp/storagehle.cpp",
 		MAME_DIR .. "src/devices/bus/applepp/storagehle.h",
 	}
@@ -3494,6 +3496,20 @@ if BUSES["LEAPSTER"] then
 		MAME_DIR .. "src/devices/bus/leapster/slot.h",
 		MAME_DIR .. "src/devices/bus/leapster/rom.cpp",
 		MAME_DIR .. "src/devices/bus/leapster/rom.h",
+	}
+end
+
+---------------------------------------------------
+--
+--@src/devices/bus/lisa/slot.h,BUSES["LISA"] = true
+---------------------------------------------------
+
+if BUSES["LISA"] then
+	files {
+		MAME_DIR .. "src/devices/bus/lisa/dualpar.cpp",
+		MAME_DIR .. "src/devices/bus/lisa/dualpar.h",
+		MAME_DIR .. "src/devices/bus/lisa/slot.cpp",
+		MAME_DIR .. "src/devices/bus/lisa/slot.h",
 	}
 end
 

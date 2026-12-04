@@ -45,6 +45,7 @@ public:
 	virtual space_config_vector memory_logical_space_config() const override;
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
+	virtual void device_post_load() override ATTR_COLD;
 	virtual bool memory_translate(int spacenum, int intention, offs_t &address, address_space *&target_space) override;
 
 	void enable_mmu(bool disable_spaces = true);

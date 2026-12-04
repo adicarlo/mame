@@ -2997,8 +2997,36 @@ bool mfd75w_device::is_2m() const
 //  5.25" twiggy drive
 //-------------------------------------------------
 
+// The carriage is a linear stepper: the four phase lines step it in 1/8
+// track (Lisa Hardware Manual, Sep 1982, 6.3.5), so the eight states of
+// the phase ring (two phases on, then one) are 1/16 track apart.  Track
+// centres sit on two-phase detents, at m_pos = 16 * cylinder + 7.
+//
+// An optical sensor marks the calibration point by track -1.  The I/O
+// ROM (341-0138-F, $1D41) steps toward it until it asserts, steps back
+// until it clears, then twelve steps toward it: with the sensor edge
+// anywhere in RECAL_EDGE-3..RECAL_EDGE+4 that ends on track -1.  The edge
+// position itself is not documented; this one is placed by that routine.
+//
+// Ejecting: "move the heads away from the disk until the disk-in-place
+// signal becomes deasserted ... then nine tracks further" (manual 9.4.1).
+// Where the clamp lets go is not documented either; RELEASE is a guess
+// two tracks out from track -1, and the disk leaves the drive there.
+
+namespace {
+constexpr int TRACK_POS = 16;
+constexpr int TRACK_CENTRE = 7;
+constexpr int RECAL_EDGE = TRACK_CENTRE + 12;
+constexpr int RELEASE = TRACK_CENTRE - 2*TRACK_POS;
+constexpr int OUTER_STOP = RELEASE - 10*TRACK_POS;
+// The I/O ROM retries 1/8 track off centre (manual 6.3.2), so a head that
+// far off still reads
+constexpr int TRACK_WIDTH = 2;
+}
+
 floppy_twiggy::floppy_twiggy(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
-	floppy_image_device(mconfig, FLOPPY_TWIGGY, tag, owner, clock)
+	floppy_image_device(mconfig, FLOPPY_TWIGGY, tag, owner, clock),
+	m_pos(TRACK_CENTRE)
 {
 }
 
@@ -3009,9 +3037,94 @@ floppy_twiggy::~floppy_twiggy()
 void floppy_twiggy::setup_characteristics()
 {
 	m_form_factor = floppy_image::FF_TWIG;
-	m_tracks = 46;
+	m_tracks = 47; // track -1 and tracks 0-45
 	m_sides = 2;
 	set_rpm(218); // Variable between 218 and 320
 
 	add_variant(floppy_image::DSHD);
+}
+
+void floppy_twiggy::device_start()
+{
+	floppy_image_device::device_start();
+	save_item(NAME(m_pos));
+	update_track();
+}
+
+// One status line, SNS, multiplexed by the head select line and phase 0
+// (manual 6.3.5 and 9.4).  All four are asserted high.  The eject button
+// is never pressed; the disk-in-place switch follows the disk.
+bool floppy_twiggy::wpt_r()
+{
+	switch((m_actual_ss ? 2 : 0) | (m_phases & 1)) {
+	case 0: return m_wpt;
+	case 1: return m_pos <= RECAL_EDGE;
+	case 2: return false;
+	default: return exists();
+	}
+}
+
+// No write inhibit in the drive (manual 9.4.4): the controller checks
+// the write protect sense itself.
+bool floppy_twiggy::writing_disabled() const
+{
+	return false;
+}
+
+void floppy_twiggy::seek_phase_w(int phases)
+{
+	m_phases = phases;
+
+	int req;
+	switch(phases) {
+	case 0x1: req = 0; break;
+	case 0x3: req = 1; break;
+	case 0x2: req = 2; break;
+	case 0x6: req = 3; break;
+	case 0x4: req = 4; break;
+	case 0xc: req = 5; break;
+	case 0x8: req = 6; break;
+	case 0x9: req = 7; break;
+	default: return;
+	}
+
+	// The opposite state holds the carriage where it is
+	if(((m_pos ^ req) & 7) == 4)
+		return;
+
+	int next = (m_pos & ~7) | req;
+	if(next < m_pos - 4)
+		next += 8;
+	else if(next > m_pos + 4)
+		next -= 8;
+	next = std::clamp(next, OUTER_STOP, TRACK_POS * (m_tracks - 1) + TRACK_CENTRE);
+	if(next == m_pos)
+		return;
+
+	bool const release = m_pos > RELEASE && next <= RELEASE;
+	m_pos = next;
+	update_track();
+
+	if(release && exists())
+		unload();
+}
+
+void floppy_twiggy::update_track()
+{
+	int cyl = (m_pos - TRACK_CENTRE + TRACK_POS / 2) / TRACK_POS;
+	if(m_pos - TRACK_CENTRE + TRACK_POS / 2 < 0)
+		cyl = -1;
+	int off = m_pos - (TRACK_POS * cyl + TRACK_CENTRE);
+
+	int new_cyl = std::max(cyl, 0);
+	int new_subcyl = (cyl >= 0 && std::abs(off) <= TRACK_WIDTH) ? 0 : 1;
+	if(new_cyl == m_cyl && new_subcyl == m_subcyl)
+		return;
+
+	m_cyl = new_cyl;
+	m_subcyl = new_subcyl;
+	cache_clear();
+	LOGMASKED(LOG_STEP, "twiggy pos %d cyl %d%s [%f]\n", m_pos, m_cyl, m_subcyl ? " off track" : "", machine().time().as_double());
+	if(m_make_sound)
+		m_sound_out->step(m_cyl, m_subcyl);
 }

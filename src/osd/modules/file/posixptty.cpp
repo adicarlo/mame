@@ -61,6 +61,14 @@ public:
 
 	virtual std::error_condition read(void *buffer, std::uint64_t offset, std::uint32_t count, std::uint32_t &actual) noexcept override
 	{
+		if (m_stopped)
+			update_stopped(nullptr, 0);
+		if (m_stopped)
+		{
+			actual = 0;
+			return std::error_condition();
+		}
+
 		ssize_t const result = ::read(m_fd, buffer, count);
 		if (result < 0)
 			return std::error_condition(errno, std::generic_category());
@@ -76,6 +84,7 @@ public:
 			return std::error_condition(errno, std::generic_category());
 
 		actual = std::uint32_t(size_t(result));
+		update_stopped(reinterpret_cast<std::uint8_t const *>(buffer), actual);
 		return std::error_condition();
 	}
 
@@ -92,7 +101,32 @@ public:
 	}
 
 private:
+	// What the slave wrote before its flow control (IXON) stopped its output can stay readable
+	// from the master, as on Linux, where a terminal's XOFF then has no effect on it.  So follow
+	// the stop here, from the characters on their way to the slave, and leave what was written
+	// queued until the restart.  IXON may have been turned off in the meantime.
+	void update_stopped(std::uint8_t const *data, std::uint32_t count) noexcept
+	{
+		struct termios tios;
+		if ((::tcgetattr(m_fd, &tios) < 0) || !(tios.c_iflag & IXON))
+		{
+			m_stopped = false;
+			return;
+		}
+
+		auto const is = [&tios] (std::uint8_t c, int index) { return (tios.c_cc[index] != _POSIX_VDISABLE) && (c == tios.c_cc[index]); };
+		for (std::uint32_t i = 0; count > i; ++i)
+		{
+			std::uint8_t const c = data[i];
+			if (is(c, VSTOP))
+				m_stopped = true;
+			else if (is(c, VSTART) || (tios.c_iflag & IXANY) || ((tios.c_lflag & ISIG) && (is(c, VINTR) || is(c, VQUIT) || is(c, VSUSP))))
+				m_stopped = false;
+		}
+	}
+
 	int m_fd;
+	bool m_stopped = false; // slave output stopped by its flow control
 };
 
 } // anonymous namespace
