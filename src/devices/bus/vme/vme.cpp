@@ -118,6 +118,7 @@ vme_bus_device::vme_bus_device(machine_config const &mconfig, char const *tag, d
 	}
 	, m_irq(*this)
 	, m_berr(*this)
+	, m_bto(*this)
 	, m_irq_count{}
 	, m_iack(false)
 {
@@ -178,6 +179,7 @@ u32 vme_bus_device::read_berr(address_space &space, offs_t offset, u32 mem_mask)
 	{
 		LOG("read_berr %s 0x%08x data 0x%08x mem_mask 0x%08x /BERR asserted (%s)\n", space.name(), offset << 2, data, mem_mask, machine().describe_context());
 
+		m_bto(0);
 		m_berr(0);
 	}
 
@@ -191,6 +193,7 @@ void vme_bus_device::write_berr(address_space &space, offs_t offset, u32 data, u
 	{
 		LOG("write_berr %s 0x%08x data 0x%08x mem_mask 0x%08x /BERR asserted (%s)\n", space.name(), offset << 2, data, mem_mask, machine().describe_context());
 
+		m_bto(0);
 		m_berr(0);
 	}
 }
