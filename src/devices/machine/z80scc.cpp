@@ -399,6 +399,14 @@ inline void z80scc_channel::out_txd_cb(int state)
 	m_uart->m_out_txd_cb[m_index](state);
 }
 
+// drive TxD, and the receiver too in Local Loopback
+void z80scc_channel::set_txd(int state)
+{
+	out_txd_cb(state);
+	if ((m_wr14 & (WR14_AUTO_ECHO | WR14_LOCAL_LOOPBACK)) == WR14_LOCAL_LOOPBACK)
+		write_rx(state, true);
+}
+
 inline void z80scc_channel::out_rts_cb(int state)
 {
 	m_uart->m_out_rts_cb[m_index](state);
@@ -1142,6 +1150,10 @@ void z80scc_channel::device_reset()
 {
 	LOGSETUP("%s\n", FUNCNAME);
 
+	// a channel or hardware reset forces TxD marking; done first so a
+	// break ending on a looped-back line leaves nothing in the receiver
+	out_txd_cb(1);
+
 	// Reset RS232 emulation
 	receive_register_reset();
 	transmit_register_reset();
@@ -1172,8 +1184,7 @@ void z80scc_channel::device_reset()
 	m_rr1  |= RR1_ALL_SENT; // It is a don't care in the SCC user manual but drivers hangs without it set
 	m_rr10 &= 0x40;
 
-	// reset external lines; a channel or hardware reset forces TxD marking
-	out_txd_cb(1);
+	// reset external lines
 	out_rts_cb(m_rts = m_wr5 & WR5_RTS ? 0 : 1);
 	out_dtr_cb(m_dtr = m_wr14 & WR14_DTR_REQ_FUNC ? 0 : (m_wr5 & WR5_DTR ? 0 : 1));
 	// reset interrupts
@@ -2060,17 +2071,13 @@ void z80scc_channel::do_sccreg_wr5(uint8_t data)
 			update_serial();
 			safe_transmit_register_reset();
 		}
-		// with the transmitter disabled and nothing left to shift out, TxD
-		// sends continuous 1s; otherwise it would keep the last bit sent,
-		// which after an SDLC frame (LocalTalk) can be a 0
-		if ((changed & WR5_TX_ENABLE) && !(data & (WR5_TX_ENABLE | WR5_SEND_BREAK)) && is_transmit_register_empty())
-			out_txd_cb(1);
+		// a disabled transmitter sends continuous 1s, not the last bit
+		// shifted out, unless Auto Echo or Loop mode drives TxD
+		if ((changed & WR5_TX_ENABLE) && !(data & (WR5_TX_ENABLE | WR5_SEND_BREAK))
+				&& !(m_wr14 & WR14_AUTO_ECHO) && !(m_wr10 & WR10_LOOP_MODE))
+			set_txd(1);
 		if (changed & WR5_SEND_BREAK)
-		{
-			out_txd_cb((data & WR5_SEND_BREAK) ? 0 : 1);
-			if ((m_wr14 & (WR14_AUTO_ECHO | WR14_LOCAL_LOOPBACK)) == WR14_LOCAL_LOOPBACK)
-				write_rx((data & WR5_SEND_BREAK) ? 0 : 1, true);
-		}
+			set_txd((data & WR5_SEND_BREAK) ? 0 : 1);
 		update_rts(); // Will also update DTR accordingly
 		resume_transmit();
 

@@ -314,6 +314,7 @@ protected:
 private:
 	// helpers
 	void out_txd_cb(int state);
+	void set_txd(int state);
 	void out_rts_cb(int state);
 	void out_dtr_cb(int state);
 
