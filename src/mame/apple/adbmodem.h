@@ -69,6 +69,7 @@ private:
 	void porta_w(u8 data);
 	u8 portb_r();
 	void portb_w(u8 data);
+	void via_data_sync(s32 param);
 
 	u8 m_via_data;
 	u8 m_via_clock;
@@ -78,7 +79,6 @@ private:
 	bool m_adb_in;
 	int m_reset_line;
 	int m_adb_dtime;
-	int m_last_via_clock;
 
 	#if USE_BUS_ADB
 	optional_device <adb_connector> m_adb_connector[2];

@@ -332,6 +332,14 @@ bool nscsi_cdrom_device::check_media_change()
 	cur_sector = -1;
 	sequence_counter = image->sequence_counter();
 
+	// REQUEST SENSE reports the unit attention in its sense data instead of
+	// failing with CHECK CONDITION (SCSI-2 7.9)
+	if (m_scsi_cmdbuf[0] == SC_REQUEST_SENSE)
+	{
+		sense(false, SK_UNIT_ATTENTION, 0x28); // not ready to ready change, medium may have changed
+		return false;
+	}
+
 	// report unit attention condition
 	return_media_changed();
 	return true;

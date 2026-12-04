@@ -237,6 +237,24 @@ u8 egret_device::pa_r()
 	return rv;
 }
 
+// The host CPU can be several microseconds ahead of the MCU in its timeslice.  Let the
+// MCU catch up before a line it samples changes, or it reads the new level too early.
+void egret_device::sync_host_line(int line, u8 val)
+{
+	machine().scheduler().synchronize(timer_expired_delegate(FUNC(egret_device::host_line_w), this), (line << 8) | val);
+}
+
+void egret_device::host_line_w(s32 param)
+{
+	u8 const val = param & 0xff;
+	switch (param >> 8)
+	{
+	case HOST_VIA_FULL:     m_via_full = val;    break;
+	case HOST_SYS_SESSION:  m_sys_session = val; break;
+	case HOST_VIA_DATA:     m_via_data = val;    break;
+	}
+}
+
 u8 egret_device::pb_r()
 {
 	u8 rv = 0;

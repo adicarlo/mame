@@ -49,6 +49,8 @@ namespace {
 
 static constexpr XTAL C15M = 31.3344_MHz_XTAL / 2;
 static constexpr XTAL C7M = 31.3344_MHz_XTAL / 4;
+// 3.672 MHz from the RBV for the ADB transceiver and the SCC's baud rates (Guide to the Macintosh Family Hardware 2nd ed. p. 116)
+static constexpr XTAL C3_7M = C15M * 15 / 64;
 
 class maciici_state : public driver_device
 {
@@ -141,8 +143,6 @@ private:
 
 	u16 scsi_r(offs_t offset, u16 mem_mask = ~0);
 	void scsi_w(offs_t offset, u16 data, u16 mem_mask = ~0);
-	u32 scsi_drq_r(offs_t offset, u32 mem_mask = ~0);
-	void scsi_drq_w(offs_t offset, u32 data, u32 mem_mask = ~0);
 
 	void scsi_berr_w(u8 data)
 	{
@@ -410,9 +410,9 @@ void maciici_state::maciici_map(address_map &map)
 
 	map(0x50000000, 0x50001fff).rw(FUNC(maciici_state::via_r), FUNC(maciici_state::via_w)).mirror(0x00f00000);
 	map(0x50004000, 0x50005fff).rw(FUNC(maciici_state::scc_r), FUNC(maciici_state::scc_w)).mirror(0x00f00000);
-	map(0x50006000, 0x50007fff).rw(FUNC(maciici_state::scsi_drq_r), FUNC(maciici_state::scsi_drq_w)).mirror(0x00f00000);
+	map(0x50006000, 0x50007fff).rw(m_scsihelp, FUNC(mac_scsi_helper_device::pseudo_dma_r), FUNC(mac_scsi_helper_device::pseudo_dma_w)).mirror(0x00f00000);
 	map(0x50010000, 0x50011fff).rw(FUNC(maciici_state::scsi_r), FUNC(maciici_state::scsi_w)).mirror(0x00f00000);
-	map(0x50012000, 0x50013fff).rw(FUNC(maciici_state::scsi_drq_r), FUNC(maciici_state::scsi_drq_w)).mirror(0x00f00000);
+	map(0x50012000, 0x50013fff).rw(m_scsihelp, FUNC(mac_scsi_helper_device::pseudo_dma_r), FUNC(mac_scsi_helper_device::pseudo_dma_w)).mirror(0x00f00000);
 	map(0x50014000, 0x50015fff).rw(m_asc, FUNC(asc_device::read), FUNC(asc_device::write)).mirror(0x00f00000);
 	map(0x50016000, 0x50017fff).rw(FUNC(maciici_state::iwm_r), FUNC(maciici_state::iwm_w)).mirror(0x00f00000);
 	map(0x50024000, 0x50027fff).m(m_rbv, FUNC(rbv_device::map)).mirror(0x00f00000);
@@ -433,52 +433,6 @@ void maciici_state::scsi_w(offs_t offset, u16 data, u16 mem_mask)
 	const bool pseudo_dma = (reg == 0) && (offset == 0x100);
 
 	m_scsihelp->write_wrapper(pseudo_dma, reg, data >> 8);
-}
-
-u32 maciici_state::scsi_drq_r(offs_t offset, u32 mem_mask)
-{
-	switch (mem_mask)
-	{
-	case 0xff000000:
-		return m_scsihelp->read_wrapper(true, 6) << 24;
-
-	case 0xffff0000:
-		return (m_scsihelp->read_wrapper(true, 6) << 24) | (m_scsihelp->read_wrapper(true, 6) << 16);
-
-	case 0xffffffff:
-		return (m_scsihelp->read_wrapper(true, 6) << 24) | (m_scsihelp->read_wrapper(true, 6) << 16) | (m_scsihelp->read_wrapper(true, 6) << 8) | m_scsihelp->read_wrapper(true, 6);
-
-	default:
-		logerror("scsi_drq_r: unknown mem_mask %08x\n", mem_mask);
-	}
-
-	return 0;
-}
-
-void maciici_state::scsi_drq_w(offs_t offset, u32 data, u32 mem_mask)
-{
-	switch (mem_mask)
-	{
-	case 0xff000000:
-		m_scsihelp->write_wrapper(true, 0, data >> 24);
-		break;
-
-	case 0xffff0000:
-		m_scsihelp->write_wrapper(true, 0, data >> 24);
-		m_scsihelp->write_wrapper(true, 0, data >> 16);
-		break;
-
-	case 0xffffffff:
-		m_scsihelp->write_wrapper(true, 0, data >> 24);
-		m_scsihelp->write_wrapper(true, 0, data >> 16);
-		m_scsihelp->write_wrapper(true, 0, data >> 8);
-		m_scsihelp->write_wrapper(true, 0, data & 0xff);
-		break;
-
-	default:
-		logerror("scsi_drq_w: unknown mem_mask %08x\n", mem_mask);
-		break;
-	}
 }
 
 void maciici_state::phases_w(uint8_t phases)
@@ -542,7 +496,7 @@ void maciici_state::maciixi_base(machine_config &config)
 	SOFTWARE_LIST(config, "flop35hd_list").set_original("mac_hdflop");
 
 	SCC85C30(config, m_scc, C7M);
-	m_scc->configure_channels(3'686'400, 3'686'400, 3'686'400, 3'686'400);
+	m_scc->configure_channels(C3_7M.value(), C3_7M.value(), C3_7M.value(), C3_7M.value());
 	m_scc->out_int_callback().set(FUNC(maciici_state::scc_irq_w));
 	m_scc->out_txda_callback().set("modem", FUNC(rs232_port_device::write_txd));
 	m_scc->out_txdb_callback().set("printer", FUNC(rs232_port_device::write_txd));
@@ -554,12 +508,13 @@ void maciici_state::maciixi_base(machine_config &config)
 	rs232_port_device &rs232a(RS232_PORT(config, "modem", default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(m_scc, FUNC(z80scc_device::rxa_w));
 	rs232a.dcd_handler().set(m_scc, FUNC(z80scc_device::dcda_w));
-	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w));
+	// HSKi reaches /CTS uninverted: asserted reads as CTS off in RR0 (Guide 2nd ed. Table 10-1)
+	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w)).invert();
 
 	rs232_port_device &rs232b(RS232_PORT(config, "printer", default_rs232_devices, nullptr));
 	rs232b.rxd_handler().set(m_scc, FUNC(z80scc_device::rxb_w));
 	rs232b.dcd_handler().set(m_scc, FUNC(z80scc_device::dcdb_w));
-	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w));
+	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w)).invert();
 
 	SPEAKER(config, "speaker", 2).front();
 	ASC(config, m_asc, C15M);
@@ -599,7 +554,7 @@ void maciici_state::maciixi_base(machine_config &config)
 	m_scsihelp->scsi_write_callback().set(m_ncr5380, FUNC(ncr53c80_device::write));
 	m_scsihelp->scsi_dma_read_callback().set(m_ncr5380, FUNC(ncr53c80_device::dma_r));
 	m_scsihelp->scsi_dma_write_callback().set(m_ncr5380, FUNC(ncr53c80_device::dma_w));
-	m_scsihelp->cpu_halt_callback().set_inputline(m_maincpu, INPUT_LINE_HALT);
+	m_scsihelp->set_maincpu(m_maincpu);
 	m_scsihelp->timeout_error_callback().set(FUNC(maciici_state::scsi_berr_w));
 
 	SOFTWARE_LIST(config, "hdd_list").set_original("mac_hdd");
@@ -639,7 +594,7 @@ void maciici_state::maciici(machine_config &config)
 {
 	maciixi_base(config);
 
-	ADBMODEM(config, m_adbmodem, C7M);
+	ADBMODEM(config, m_adbmodem, C3_7M);
 	m_adbmodem->via_clock_callback().set(m_via1, FUNC(via6522_device::write_cb1));
 	m_adbmodem->via_data_callback().set(m_via1, FUNC(via6522_device::write_cb2));
 	m_adbmodem->linechange_callback().set(m_adbbus, FUNC(adb_bus_device::adb_host_line_w));

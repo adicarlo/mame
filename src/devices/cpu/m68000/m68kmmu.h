@@ -565,11 +565,20 @@ u32 pmmu_translate_addr_with_fc(u32 addr_in, u8 fc, bool rw, const int limit = 7
 
 	m_mmu_last_logical_addr = addr_in;
 
-	if (pmmu_match_tt(addr_in, fc, m_mmu_tt0, rw) ||
-		pmmu_match_tt(addr_in, fc, m_mmu_tt1, rw) ||
-		fc == 7)
+	// PTEST of the ATC (level 0) reports a transparent match in the T bit;
+	// PTEST with a level of 1-7 searches the tables whatever the TTx registers
+	// say (MC68030 User's Manual, 3rd ed., table 9-3)
+	if (!ptest || limit == 0)
 	{
-		return addr_in;
+		const bool transparent = pmmu_match_tt(addr_in, fc, m_mmu_tt0, rw) || pmmu_match_tt(addr_in, fc, m_mmu_tt1, rw);
+		if (transparent || fc == 7)
+		{
+			if (ptest && transparent)
+			{
+				m_mmu_tmp_sr = M68K_MMU_SR_TRANSPARENT;
+			}
+			return addr_in;
+		}
 	}
 
 	if (ptest && limit == 0)

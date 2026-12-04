@@ -84,7 +84,6 @@ public:
 		m_ram_ptr(nullptr), m_rom_ptr(nullptr),
 		m_ram_mask(0), m_ram_size(0), m_rom_size(0),
 		m_overlay(0),
-		m_via2_ca1_hack(0),
 		m_nubus_irq_state(0),
 		m_via_interrupt(0), m_via2_interrupt(0), m_scc_interrupt(0), m_last_taken_interrupt(0)
 	{
@@ -154,7 +153,7 @@ private:
 	void devsel_w(u8 devsel);
 	u8 mac_prom(offs_t index) const;
 
-	int m_via2_ca1_hack, m_nubus_irq_state;
+	int m_nubus_irq_state;
 	int m_via_interrupt, m_via2_interrupt, m_scc_interrupt, m_last_taken_interrupt;
 };
 
@@ -271,7 +270,6 @@ void quadrax00_state::machine_start()
 	m_via_interrupt = m_via2_interrupt = m_scc_interrupt = 0;
 	m_last_taken_interrupt = -1;
 
-	save_item(NAME(m_via2_ca1_hack));
 	save_item(NAME(m_nubus_irq_state));
 	save_item(NAME(m_adb_irq_pending));
 	save_item(NAME(m_hdsel));
@@ -285,7 +283,6 @@ void quadrax00_state::machine_start()
 void quadrax00_state::machine_reset()
 {
 	m_nubus_irq_state = 0xff;
-	m_via2_ca1_hack = 1;
 	m_via2->write_ca1(1);
 	m_via2->write_cb1(1);
 	m_overlay = true;
@@ -334,21 +331,8 @@ void quadrax00_state::nubus_slot_interrupt(u8 slot, u32 state)
 		m_nubus_irq_state |= masks[slot];
 	}
 
-	if ((m_nubus_irq_state & mask) != mask)
-	{
-		// HACK: sometimes we miss an ack (possible misbehavior in the VIA?)
-		if (m_via2_ca1_hack == 0)
-		{
-			m_via2->write_ca1(1);
-		}
-		m_via2_ca1_hack = 0;
-		m_via2->write_ca1(0);
-	}
-	else
-	{
-		m_via2_ca1_hack = 1;
-		m_via2->write_ca1(1);
-	}
+	// CA1 is low while any slot interrupt is asserted
+	m_via2->write_ca1(((m_nubus_irq_state & mask) != mask) ? 0 : 1);
 }
 
 void quadrax00_state::nubus_irq_9_w(int state) { nubus_slot_interrupt(9, state); }
@@ -741,16 +725,19 @@ void eclipse_state::via2_out_b_q900(u8 data)
 		m_scc->configure_channels(3'686'400, 3'686'400, 3'686'400, 3'686'400);
 		m_scc->out_txda_callback().set("modem", FUNC(rs232_port_device::write_txd));
 		m_scc->out_txdb_callback().set("printer", FUNC(rs232_port_device::write_txd));
+		// HSKo is driven from /DTR (Guide to the Macintosh Family Hardware 2nd ed. Table 10-1)
+		m_scc->out_dtra_callback().set("modem", FUNC(rs232_port_device::write_dtr));
+		m_scc->out_dtrb_callback().set("printer", FUNC(rs232_port_device::write_dtr));
 
 		rs232_port_device &rs232a(RS232_PORT(config, "modem", default_rs232_devices, nullptr));
 		rs232a.rxd_handler().set(m_scc, FUNC(z80scc_device::rxa_w));
 		rs232a.dcd_handler().set(m_scc, FUNC(z80scc_device::dcda_w));
-		rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w));
+		rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w)).invert(); // HSKi reaches /CTS uninverted (Guide to the Macintosh Family Hardware 2nd ed. Table 10-1)
 
 		rs232_port_device &rs232b(RS232_PORT(config, "printer", default_rs232_devices, nullptr));
 		rs232b.rxd_handler().set(m_scc, FUNC(z80scc_device::rxb_w));
 		rs232b.dcd_handler().set(m_scc, FUNC(z80scc_device::dcdb_w));
-		rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w));
+		rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w)).invert();
 
 		// SCSI bus and devices
 		NSCSI_BUS(config, m_scsibus1);
@@ -835,7 +822,7 @@ void eclipse_state::via2_out_b_q900(u8 data)
 		RTC3430042(config, m_rtc, XTAL(32'768));
 		m_rtc->cko_cb().set(m_via1, FUNC(via6522_device::write_ca2));
 
-		ADBMODEM(config, m_adbmodem, C7M);
+		ADBMODEM(config, m_adbmodem, 3.6864_MHz_XTAL);
 		m_adbmodem->via_clock_callback().set(m_via1, FUNC(via6522_device::write_cb1));
 		m_adbmodem->via_data_callback().set(m_via1, FUNC(via6522_device::write_cb2));
 		m_adbmodem->linechange_callback().set(m_adbbus, FUNC(adb_bus_device::adb_host_line_w));
