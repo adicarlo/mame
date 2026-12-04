@@ -200,6 +200,9 @@ fefc34a - start of mem_size, which queries ECC registers for each memory board
 
 #include "screen.h"
 
+#include "bus/vme/vme.h"
+#include "bus/vme/vme_cards.h"
+
 #include "endianness.h"
 
 //#define VERBOSE 1
@@ -255,6 +258,7 @@ public:
 		m_idprom(*this, "idprom"),
 		m_ram(*this, RAM_TAG),
 		m_lance(*this, "lance"),
+		m_vme(*this, "vme"),
 		m_diagsw(*this, "diagsw"),
 		m_resjmp(*this, "resjmp"),
 		m_bwtwo(*this, "bwtwo")
@@ -285,6 +289,7 @@ private:
 	required_memory_region m_rom, m_idprom;
 	required_device<ram_device> m_ram;
 	required_device<am79c90_device> m_lance;
+	optional_device<vme_bus_device> m_vme;   // VME models only
 	required_ioport m_diagsw;
 	optional_ioport m_resjmp;               // 3/60 resolution jumper
 	optional_device<screen_device> m_bwtwo;
@@ -324,7 +329,7 @@ private:
 	void update_irq2();
 	void update_irq6();
 	template <unsigned N> void scc_irq_w(int state) { m_scc_irq[N] = state; update_irq6(); }
-	bool dvma_lookup(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa);
+	bool dvma_lookup(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa, int ctx = -1, bool user = false);
 	bool dvma_read(offs_t addr, uint16_t mem_mask, uint16_t &data);
 	bool dvma_write(offs_t addr, uint16_t data, uint16_t mem_mask);
 	uint16_t dvma_r(offs_t offset, uint16_t mem_mask);
@@ -336,6 +341,21 @@ private:
 	void cpu_reset_w(int state);
 	void cpu_halt_w(int state);
 	void onboard_scsi(machine_config &config) ATTR_COLD;
+	void sun3_base(machine_config &config) ATTR_COLD;
+	void vme(machine_config &config, unsigned slots) ATTR_COLD;
+	void set_irq(unsigned level, bool state);
+	template <unsigned L> void vme_irq_w(int state);
+	u8 iack_r(offs_t offset);
+	int vme_am(offs_t pa, offs_t &addr);
+	u32 vme_master(offs_t offset, u32 data, u32 mem_mask, bool d16, bool write);
+	u32 vme_d16_r(offs_t offset, u32 mem_mask) { return vme_master(offset, 0, mem_mask, true, false); }
+	void vme_d16_w(offs_t offset, u32 data, u32 mem_mask) { vme_master(offset, data, mem_mask, true, true); }
+	u32 vme_d32_r(offs_t offset, u32 mem_mask) { return vme_master(offset, 0, mem_mask, false, false); }
+	void vme_d32_w(offs_t offset, u32 data, u32 mem_mask) { vme_master(offset, data, mem_mask, false, true); }
+	bool vme_slave(offs_t va, int ctx, bool user, bool write, u32 &data, u32 mem_mask);
+	void cpu_space_map(address_map &map) ATTR_COLD;
+	void vmetype2space_vme_map(address_map &map) ATTR_COLD;
+	void vmetype3space_vme_map(address_map &map) ATTR_COLD;
 	void udc_map(address_map &map) ATTR_COLD;
 
 	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
@@ -374,6 +394,12 @@ private:
 	offs_t m_fault_va;          // virtual address of the access in progress
 	bool m_fault_write;
 	bool m_watchdog = false;    // a watchdog reset is pending
+	u8 m_onboard_irq = 0;       // onboard sources asserting each level (bit L)
+	u8 m_vme_irq = 0;           // VME /IRQ lines asserted (bit L)
+	bool m_vme_cycle = false;   // the CPU (or onboard DVMA) is mastering VME
+	bool m_vme_berr = false;    // ... and a slave asserted /BERR
+	bool m_vme_bto = false;     // ... and nobody answered
+	bool m_dvma_cycle = false;  // onboard DVMA in progress (AM: supervisor data)
 
 	uint32_t m_context;
 	uint8_t m_segmap[8][2048];
@@ -896,6 +922,195 @@ void sun3_state::vmetype3space_map(address_map &map)
 	map(0x00000000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 }
 
+// type 2 and 3 on the VME models: the bus itself, D16 and D32
+void sun3_state::vmetype2space_vme_map(address_map &map)
+{
+	map(0x00000000, 0xffffffff).rw(FUNC(sun3_state::vme_d16_r), FUNC(sun3_state::vme_d16_w));
+}
+
+void sun3_state::vmetype3space_vme_map(address_map &map)
+{
+	map(0x00000000, 0xffffffff).rw(FUNC(sun3_state::vme_d32_r), FUNC(sun3_state::vme_d32_w));
+}
+
+/*
+    VMEbus (3/110, 3/150, 3/260, 3/E), from the 2060 CPU Hardware Reference
+    800-1370-02 and Engineering Manual 800-1386-13 and the Sun-3 Architecture
+    Manual 2.0 (5.16-5.17, 8).
+
+    Master: page types 2 (D16) and 3 (D32).  Physical 0-FEFFFFFF is A32,
+    FF000000-FFFEFFFF A24, FFFF0000 up A16.  The address modifier is AM5:4
+    from that range, then 1, then the 68020's FC2:0 (ENG table 29-2), so
+    supervisor data is 0d/3d/2d and user program 0a/3a.  A type 2 long is
+    two word cycles, as the 68020's dynamic bus sizing splits it.  A slave's
+    /BERR gives VMEBERR in the bus error register, no answer TIMEOUT.  The
+    2060's 737 us bus timeout is not modelled: the bus error is immediate.
+*/
+int sun3_state::vme_am(offs_t pa, offs_t &addr)
+{
+	// onboard DVMA reaching VME through the MMU runs as supervisor data
+	// (inferred: the DVMA path has no FC of its own)
+	unsigned const fc = m_dvma_cycle ? 5 : (m_maincpu->get_fc() & 7);
+	unsigned range;
+	if (pa < 0xff000000)
+	{
+		addr = pa;
+		range = 0x00;
+	}
+	else if (pa < 0xffff0000)
+	{
+		addr = pa & 0x00ffffff;
+		range = 0x30;
+	}
+	else
+	{
+		addr = pa & 0x0000ffff;
+		range = 0x20;
+	}
+
+	// FC 1/2/5/6 are data and program, FC 3 and 7 the block transfer codes
+	// (3 is user-defined on the 68020 and only reachable through MOVES); A16
+	// has no program or block AM, so those fold to its data AM (inferred).
+	// FC 0 and 4 make AMs nothing on the bus decodes.
+	if (fc == 0 || fc == 4)
+		return -1;
+	if (range == 0x20)
+		return 0x29 | (fc & 4);
+	return range | 0x08 | fc;
+}
+
+u32 sun3_state::vme_master(offs_t offset, u32 data, u32 mem_mask, bool d16, bool write)
+{
+	offs_t addr;
+	int const am = vme_am(offset << 2, addr);
+	if (am < 0)
+	{
+		bus_timeout(offset);
+		return 0xffffffff;
+	}
+
+	address_space &space = m_vme->space(vme::address_modifier(am));
+	m_vme_cycle = true;
+	m_vme_berr = m_vme_bto = false;
+	if (!d16)
+	{
+		if (write)
+			space.write_dword(addr, data, mem_mask);
+		else
+			data = space.read_dword(addr, mem_mask);
+	}
+	else
+	{
+		// one word cycle per half the CPU asked for, high half first; a bus
+		// error on the first ends the access
+		for (unsigned half = 0; half < 2 && !m_vme_berr && !m_vme_bto; half++)
+		{
+			unsigned const shift = half ? 0 : 16;
+			u16 const mask = u16(mem_mask >> shift);
+			if (!mask)
+				continue;
+			if (write)
+				space.write_word(addr + half * 2, u16(data >> shift), mask);
+			else
+				data = (data & ~(u32(0xffff) << shift)) | (u32(space.read_word(addr + half * 2, mask)) << shift);
+		}
+	}
+	m_vme_cycle = false;
+
+	if (m_vme_bto)
+		bus_timeout(offset);
+	else if (m_vme_berr)
+		bus_error(BE_VMEBERR);
+
+	return data;
+}
+
+/*
+    Slave (VME DVMA), ARCH 5.17: system DVMA, A24 or A32 0-FFFFF, is the top
+    megabyte of virtual space in the current context, supervisor, enabled by
+    EN.SDVMA (system enable D5).  User DVMA, A32 with A31 set, takes the
+    context from A30:28 and the address from A27:0, with user protection, for
+    the contexts enabled in the user DVMA enable register.  A fault, or the
+    slave being disabled, gives the master /BERR; the CPU sees nothing.  The
+    slave decodes AM5:4 (A32 or A24) and not the rest of the AM.  A DVMA page
+    that maps back onto VME is refused the same way, since the board can't
+    master the bus while a card holds it (inferred).
+*/
+bool sun3_state::vme_slave(offs_t va, int ctx, bool user, bool write, u32 &data, u32 mem_mask)
+{
+	if (machine().side_effects_disabled())
+		return false;
+
+	address_map_bank_device *space;
+	offs_t pa;
+	bool const enabled = user ? BIT(m_dvma_enable, ctx) : BIT(m_enable, 24 + 5);
+	if (m_vme_cycle || !enabled)
+	{
+		// not answering: the bus timer ends the cycle
+		LOG("VME slave %s %08x not enabled\n", write ? "write" : "read", va);
+		m_vme->berr_w(0);
+		data = 0xffffffff;
+		return false;
+	}
+	if (!dvma_lookup(va, write, space, pa, ctx, user) || space == m_type2space.target() || space == m_type3space.target())
+	{
+		m_vme->berr_w(0);
+		data = 0xffffffff;
+		return false;
+	}
+
+	if (write)
+		space->write32(pa, data, mem_mask);
+	else
+		data = space->read32(pa, mem_mask);
+	return true;
+}
+
+// The CPU's interrupt level is any onboard source or the VME line at it.
+void sun3_state::set_irq(unsigned level, bool state)
+{
+	if (state)
+		m_onboard_irq |= 1U << level;
+	else
+		m_onboard_irq &= ~(1U << level);
+	m_maincpu->set_input_line(INPUT_LINE_IRQ0 + level, BIT(m_onboard_irq | m_vme_irq, level) ? ASSERT_LINE : CLEAR_LINE);
+}
+
+template <unsigned L> void sun3_state::vme_irq_w(int state)
+{
+	if (!state)
+		m_vme_irq |= 1U << L;
+	else
+		m_vme_irq &= ~(1U << L);
+	m_maincpu->set_input_line(INPUT_LINE_IRQ0 + L, BIT(m_onboard_irq | m_vme_irq, L) ? ASSERT_LINE : CLEAR_LINE);
+}
+
+// Interrupt acknowledge: an onboard source at the level wins and is
+// autovectored (HW p19); otherwise the VME card at the level returns its
+// vector on an IACK cycle with the level on A3:1.  If none answers, the
+// cycle ends in a bus error and the 68020 takes the spurious interrupt
+// (ARCH 8.2).
+u8 sun3_state::iack_r(offs_t offset)
+{
+	unsigned const level = offset >> 1;
+	if (machine().side_effects_disabled() || BIT(m_onboard_irq, level) || !m_vme || !BIT(m_vme_irq, level))
+		return m68000_base_device::autovector(level);
+
+	u32 const vector = m_vme->space(vme::IACK).read_dword(level << 1);
+	if (!m_vme->iackin_r())
+	{
+		m_vme->iackout_w(1);
+		LOG("VME IACK level %u: no response, spurious\n", level);
+		return 0x18;
+	}
+	return u8(vector);
+}
+
+void sun3_state::cpu_space_map(address_map &map)
+{
+	map(0xfffffff0, 0xffffffff).r(FUNC(sun3_state::iack_r));
+}
+
 // bwtwo video control register, obmem 0xff1c0000 (NetBSD sun3 bw2reg.h): D15
 // video enable, D14 copy enable, D13 interrupt enable, D12 interrupt pending,
 // D11-D8 configuration jumpers.  On the 3/60 a read of the top bit gives the
@@ -979,12 +1194,12 @@ void sun3_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	// the software interrupt bits SOFT1 and SOFT3 drive levels 1 and 3 for as
 	// long as they are set; handlers clear their bit to drop the level
 	bool const all = BIT(m_irqctrl, 24);
-	m_maincpu->set_input_line(M68K_IRQ_1, (all && BIT(m_irqctrl, 25)) ? ASSERT_LINE : CLEAR_LINE);
+	set_irq(1, all && BIT(m_irqctrl, 25));
 	update_irq3();
 
 	if (!all)    // master enable clear, clear all interrupts
 	{
-		m_maincpu->set_input_line(M68K_IRQ_4, CLEAR_LINE);
+		set_irq(4, false);
 		m_parity_irq = false;
 	}
 
@@ -1032,14 +1247,14 @@ void sun3_state::update_irq2()
 {
 	bool const scsi = BIT(m_scsictrl, 2) && (m_sbc_irq || m_udc_irq);
 	bool const level2 = BIT(m_irqctrl, 24) && (BIT(m_irqctrl, 26) || scsi);
-	m_maincpu->set_input_line(M68K_IRQ_2, level2 ? ASSERT_LINE : CLEAR_LINE);
+	set_irq(2, level2);
 }
 
 // Level 3 is SOFT3 or the LANCE's INTR (NetBSD attaches le0 at ipl 3).
 void sun3_state::update_irq3()
 {
 	bool const level3 = BIT(m_irqctrl, 24) && (BIT(m_irqctrl, 27) || m_lance_irq);
-	m_maincpu->set_input_line(M68K_IRQ_3, level3 ? ASSERT_LINE : CLEAR_LINE);
+	set_irq(3, level3);
 }
 
 // Level 6 is the two 8530s' INT outputs, wire-ORed and autovectored (NetBSD
@@ -1047,7 +1262,7 @@ void sun3_state::update_irq3()
 void sun3_state::update_irq6()
 {
 	bool const level6 = BIT(m_irqctrl, 24) && (m_scc_irq[0] || m_scc_irq[1]);
-	m_maincpu->set_input_line(M68K_IRQ_6, level6 ? ASSERT_LINE : CLEAR_LINE);
+	set_irq(6, level6);
 }
 
 // The 7170's interrupt output is latched by the interrupt register on its
@@ -1071,8 +1286,8 @@ void sun3_state::rtc_irq_w(int state)
 void sun3_state::update_irq5_7()
 {
 	bool const all = BIT(m_irqctrl, 24);
-	m_maincpu->set_input_line(M68K_IRQ_5, (all && m_clk5) ? ASSERT_LINE : CLEAR_LINE);
-	m_maincpu->set_input_line(M68K_IRQ_7, ((all && m_clk7) || m_parity_irq) ? ASSERT_LINE : CLEAR_LINE);
+	set_irq(5, all && m_clk5);
+	set_irq(7, (all && m_clk7) || m_parity_irq);
 }
 
 /*
@@ -1290,13 +1505,13 @@ void sun3_state::udc_flyby_w(uint16_t data)
     current context as supervisor data accesses.  A missing or write-protected
     page sets the CSR's bus error bit instead of faulting the CPU.
 */
-bool sun3_state::dvma_lookup(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa)
+bool sun3_state::dvma_lookup(offs_t va, bool write, address_map_bank_device *&space, offs_t &pa, int ctx, bool user)
 {
 	offs_t const offset = va >> 2;   // 32-bit word index, as tl_mmu_r/w use
-	uint8_t const pmeg = m_segmap[m_context & 7][(offset >> 15) & 0x7ff];
+	uint8_t const pmeg = m_segmap[(ctx < 0 ? m_context : ctx) & 7][(offset >> 15) & 0x7ff];
 	uint32_t &pte = m_pagemap[(pmeg << 4) + ((offset >> 11) & 0xf)];
 
-	if (!(pte & PM_VALID) || (write && !(pte & PM_WRITEMASK)))
+	if (!(pte & PM_VALID) || (write && !(pte & PM_WRITEMASK)) || (user && (pte & PM_SYSMASK)))
 	{
 		LOG("DVMA %s fault at %08x, page entry %08x\n", write ? "write" : "read", va, pte);
 		return false;
@@ -1327,7 +1542,9 @@ bool sun3_state::dvma_read(offs_t addr, uint16_t mem_mask, uint16_t &data)
 		return false;
 
 	unsigned const shift = BIT(va, 1) ? 0 : 16;
+	m_dvma_cycle = true;
 	data = space->read32(pa, u32(mem_mask) << shift) >> shift;
+	m_dvma_cycle = false;
 	return true;
 }
 
@@ -1341,7 +1558,9 @@ bool sun3_state::dvma_write(offs_t addr, uint16_t data, uint16_t mem_mask)
 		return false;
 
 	unsigned const shift = BIT(va, 1) ? 0 : 16;
+	m_dvma_cycle = true;
 	space->write32(pa, u32(data) << shift, u32(mem_mask) << shift);
+	m_dvma_cycle = false;
 	return true;
 }
 
@@ -1555,6 +1774,42 @@ void sun3_state::machine_start()
 	save_item(NAME(m_ecc));
 	save_item(NAME(m_parregs));
 	save_item(NAME(m_watchdog));
+	save_item(NAME(m_onboard_irq));
+	save_item(NAME(m_vme_irq));
+
+	// the VME slave: system DVMA answers A24 and A32 0-FFFFF, user DVMA
+	// A32 with A31 set (see vme_slave)
+	if (m_vme)
+	{
+		auto const sdvma_r = [this](offs_t offset, u32 mem_mask) -> u32
+		{
+			u32 data = 0;
+			vme_slave(0x0ff00000 | (offset << 2), -1, false, false, data, mem_mask);
+			return data;
+		};
+		auto const sdvma_w = [this](offs_t offset, u32 data, u32 mem_mask)
+		{
+			vme_slave(0x0ff00000 | (offset << 2), -1, false, true, data, mem_mask);
+		};
+		auto const udvma_r = [this](offs_t offset, u32 mem_mask) -> u32
+		{
+			u32 data = 0;
+			vme_slave((offset << 2) & 0x0fffffff, BIT(offset, 26, 3), true, false, data, mem_mask);
+			return data;
+		};
+		auto const udvma_w = [this](offs_t offset, u32 data, u32 mem_mask)
+		{
+			vme_slave((offset << 2) & 0x0fffffff, BIT(offset, 26, 3), true, true, data, mem_mask);
+		};
+		for (vme::address_modifier am : { vme::AM_39, vme::AM_3a, vme::AM_3b, vme::AM_3d, vme::AM_3e, vme::AM_3f,
+				vme::AM_09, vme::AM_0a, vme::AM_0b, vme::AM_0d, vme::AM_0e, vme::AM_0f })
+		{
+			address_space &space = m_vme->space(am);
+			space.install_readwrite_handler(0x0, 0xfffff, read32s_delegate(*this, sdvma_r, "sdvma_r"), write32s_delegate(*this, sdvma_w, "sdvma_w"));
+			if (space.addr_width() == 32)
+				space.install_readwrite_handler(0x80000000, 0xffffffff, read32s_delegate(*this, udvma_r, "udvma_r"), write32s_delegate(*this, udvma_w, "udvma_w"));
+		}
+	}
 
 }
 
@@ -1608,6 +1863,37 @@ void sun3_state::onboard_scsi(machine_config &config)
 
 // The base Sun 3004 CPU board
 void sun3_state::sun3(machine_config &config)
+{
+	sun3_base(config);
+	vme(config, 6);
+}
+
+// The VMEbus, its slots and the CPU board as system controller.  Slot
+// counts are the backplanes' less the CPU's slot (3/110 and 3/150 share this
+// driver; 6 is the 3/150's, the 3/110 has fewer -- verify).  J300 sets which
+// VME levels reach the CPU; all seven are taken as jumpered (verify).
+void sun3_state::vme(machine_config &config, unsigned slots)
+{
+	VME(config, m_vme);
+	m_vme->berr().set([this] (int state) { if (!state && m_vme_cycle) m_vme_berr = true; });
+	m_vme->bto().set([this] (int state) { if (!state && m_vme_cycle) m_vme_bto = true; });
+	m_vme->irq<1>().set(FUNC(sun3_state::vme_irq_w<1>));
+	m_vme->irq<2>().set(FUNC(sun3_state::vme_irq_w<2>));
+	m_vme->irq<3>().set(FUNC(sun3_state::vme_irq_w<3>));
+	m_vme->irq<4>().set(FUNC(sun3_state::vme_irq_w<4>));
+	m_vme->irq<5>().set(FUNC(sun3_state::vme_irq_w<5>));
+	m_vme->irq<6>().set(FUNC(sun3_state::vme_irq_w<6>));
+	m_vme->irq<7>().set(FUNC(sun3_state::vme_irq_w<7>));
+	for (unsigned i = 1; i <= slots; i++)
+		VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), vme_cards, nullptr, false);
+
+	m_maincpu->set_addrmap(m68000_base_device::AS_CPU_SPACE, &sun3_state::cpu_space_map);
+	subdevice<address_map_bank_device>("type2")->set_map(&sun3_state::vmetype2space_vme_map);
+	subdevice<address_map_bank_device>("type3")->set_map(&sun3_state::vmetype3space_vme_map);
+}
+
+// what the 3/60 shares with the VME boards
+void sun3_state::sun3_base(machine_config &config)
 {
 	/* basic machine hardware */
 	M68020(config, m_maincpu, 16670000);
@@ -1680,7 +1966,7 @@ void sun3_state::sun3(machine_config &config)
 // Sun 3/60
 void sun3_state::sun3_60(machine_config &config)
 {
-	sun3(config);
+	sun3_base(config);
 	// the 68881 is standard on every 3/60 (501-1205/1322/1334/1345)
 	M68020FPU(config.replace(), m_maincpu, 20000000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
@@ -1697,22 +1983,25 @@ void sun3_state::sun3_60(machine_config &config)
 // Sun 3/E
 void sun3_state::sun3e(machine_config &config)
 {
-	sun3(config);
+	sun3_base(config);
 
 	M68020(config.replace(), m_maincpu, 20000000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
+
+	vme(config, 5);
 }
 
 // 3/260 and 3/280 (the Sun 3200 board)
 void sun3_state::sun3200(machine_config &config)
 {
-	sun3(config);
+	sun3_base(config);
 	M68020(config.replace(), m_maincpu, 25000000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
+	vme(config, 11);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
