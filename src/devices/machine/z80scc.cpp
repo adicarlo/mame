@@ -403,7 +403,7 @@ inline void z80scc_channel::out_txd_cb(int state)
 void z80scc_channel::set_txd(int state)
 {
 	out_txd_cb(state);
-	if ((m_wr14 & (WR14_AUTO_ECHO | WR14_LOCAL_LOOPBACK)) == WR14_LOCAL_LOOPBACK)
+	if (local_loopback())
 		write_rx(state, true);
 }
 
@@ -2076,12 +2076,12 @@ void z80scc_channel::do_sccreg_wr5(uint8_t data)
 		else if ((changed & WR5_TX_ENABLE) && !(data & (WR5_TX_ENABLE | WR5_SEND_BREAK)))
 		{
 			// a disabled transmitter sends continuous 1s unless Auto Echo or
-			// SDLC Loop mode drives TxD
-			bool const sdlc_loop = !(m_wr4 & WR4_STOP_BITS_MASK)
-					&& ((m_wr4 & WR4_SYNC_MODE_MASK) == WR4_SYNC_MODE_SDLC) && (m_wr10 & WR10_LOOP_MODE);
+			// SDLC Loop mode drives TxD; neither is implemented
 			if (m_wr14 & WR14_AUTO_ECHO)
-				logerror("Transmitter disabled in Auto Echo mode: echo not implemented, TxD left as is\n");
-			else if (!sdlc_loop)
+				logerror("%s: Transmitter disabled in Auto Echo mode: not implemented, TxD left as is\n", machine().describe_context());
+			else if (sdlc_mode() && (m_wr10 & WR10_LOOP_MODE))
+				logerror("%s: Transmitter disabled in SDLC Loop mode: not implemented, TxD left as is\n", machine().describe_context());
+			else
 				set_txd(1);
 		}
 		update_rts(); // Will also update DTR accordingly
@@ -2734,6 +2734,21 @@ bool z80scc_channel::receive_allowed() const
 			(!(m_wr3 & WR3_AUTO_ENABLES) || (m_rr0 & RR0_DCD) || (m_wr14 & WR14_LOCAL_LOOPBACK));
 }
 
+// the receiver input is the transmitter output (Auto Echo overrides Local Loopback)
+bool z80scc_channel::local_loopback() const
+{
+	return (m_wr14 & (WR14_AUTO_ECHO | WR14_LOCAL_LOOPBACK)) == WR14_LOCAL_LOOPBACK;
+}
+
+// SDLC is selected in WR4 either directly or as External Sync with the 64X clock
+bool z80scc_channel::sdlc_mode() const
+{
+	if (m_wr4 & WR4_STOP_BITS_MASK)
+		return false;
+	return ((m_wr4 & WR4_SYNC_MODE_MASK) == WR4_SYNC_MODE_SDLC)
+			|| ((m_wr4 & (WR4_SYNC_MODE_MASK | WR4_CLOCK_RATE_MASK)) == (WR4_SYNC_MODE_EXT | WR4_CLOCK_RATE_X64));
+}
+
 bool z80scc_channel::transmit_allowed() const
 {
 	return (m_wr5 & WR5_TX_ENABLE) &&
@@ -3170,7 +3185,7 @@ void z80scc_channel::write_rx(int state, bool loopback)
 {
 	// Local loopback selects the transmitter output as the receiver input.
 	// Changes on the external RxD pin must not disturb that internal path.
-	if ((m_wr14 & (WR14_AUTO_ECHO | WR14_LOCAL_LOOPBACK)) == WR14_LOCAL_LOOPBACK && !loopback)
+	if (local_loopback() && !loopback)
 		return;
 
 	// the receiver runs straight off the /RTxC pin (a configured crystal/oscillator or external edges) or the /TRxC pin

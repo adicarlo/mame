@@ -245,6 +245,8 @@ protected:
 	void update_serial();
 	bool receive_allowed() const;
 	bool transmit_allowed() const;
+	bool local_loopback() const;
+	bool sdlc_mode() const;
 	void resume_transmit();
 	void set_dtr(int state);
 	void set_rts(int state);
