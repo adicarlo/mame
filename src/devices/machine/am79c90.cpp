@@ -393,6 +393,9 @@ void am7990_device_base::transmit()
 			// advance the ring
 			m_tx_ring_pos = (m_tx_ring_pos + 1) & m_tx_ring_mask;
 
+			// nothing was sent, so no completion will resume polling
+			m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
+
 			return;
 		}
 
@@ -639,11 +642,13 @@ void am7990_device_base::regs_w(offs_t offset, u16 data)
 				m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
 			}
 
-			// transmit demand
+			// transmit demand: poll now, unless a packet is being sent; the
+			// poll is off until it completes, and then resumes at once
 			if ((data & CSR0_TDMD) && !(m_csr[0] & CSR0_TDMD))
 			{
 				m_csr[0] |= CSR0_TDMD;
-				m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
+				if (m_transmit_poll->enabled())
+					m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
 			}
 
 			// interrupt enable
