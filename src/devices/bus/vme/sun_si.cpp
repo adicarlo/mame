@@ -55,6 +55,9 @@
     - the vector is released only when its cause is (the 5380 read);
     - the interrupt level is a jumper; the FEH lists none for the board,
       and both drivers default to 2;
+    - writing the count with DMA_EN clear starts a fresh transfer and drops
+      what the byte pack held: Linux doesn't reset the FIFO between
+      transfers on VME, NetBSD does.
     Not modelled: NetBSD's "the VME adapter appears to suppress SBC
     interrupts when the FIFO is not empty or the FIFO count is non-zero",
     DMA_CONFLICT (touching the 5380 while DMA_EN is set) and DMA_IP; no
@@ -250,6 +253,13 @@ void vme_sun_si_device::count_w(unsigned half, u16 data)
 		m_count = (m_count & 0x0000ffff) | (u32(data & 0xff) << 16);
 	else
 		m_count = (m_count & 0xffff0000) | data;
+	if (!(m_csr & CSR_DMA_EN))
+	{
+		m_pack = 0;
+		m_packed = 0;
+		m_taken = 0;
+		m_final = false;
+	}
 	dma_kick();
 }
 
