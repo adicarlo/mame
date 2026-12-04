@@ -27,6 +27,7 @@
 #include <ctime>
 #include <new>
 #include <tuple>
+#include <vector>
 
 
 //**************************************************************************
@@ -1308,16 +1309,27 @@ std::error_condition chd_file::write_hunk(uint32_t hunknum, const void *buffer)
 	// if not, allocate one now
 	if (rawentry == 0)
 	{
-		// first make sure we need to allocate it
-		const auto *scan = static_cast<const uint8_t *>(buffer);
-		const bool all_zeros = std::all_of(
-				scan,
-				scan + m_hunkbytes,
-				[] (uint8_t value) { return value == 0; });
+		// an unallocated hunk reads as zeros, or as the parent's hunk when
+		// there's a parent, so an all-zero hunk needn't be stored if that
+		// would read back zeros as well
+		auto const is_zero =
+				[] (uint8_t const *data, uint32_t bytes)
+				{
+					return std::all_of(data, data + bytes, [] (uint8_t value) { return value == 0; });
+				};
+		if (!m_parent_missing && is_zero(static_cast<uint8_t const *>(buffer), m_hunkbytes))
+		{
+			if (!m_parent)
+				return std::error_condition();
 
-		// if it's all zeros, do nothing more
-		if (all_zeros)
-			return std::error_condition();
+			// if the parent's hunk can't be read or compared, store the zeros
+			if (m_parent->hunk_bytes() == m_hunkbytes)
+			{
+				std::vector<uint8_t> parent_hunk(m_hunkbytes);
+				if (!m_parent->read_hunk(hunknum, parent_hunk.data()) && is_zero(parent_hunk.data(), m_hunkbytes))
+					return std::error_condition();
+			}
+		}
 
 		// wrap this for clean reporting
 		try
@@ -3199,7 +3211,7 @@ std::error_condition chd_file_compressor::compress_continue(double &progress, do
 			if (UNEXPECTED(err))
 				return err;
 
-			// writes of all-0 data don't actually take space, so see if we count this
+			// writes of all-0 data may not take space (see write_hunk), so see if we count this
 			chd_codec_type codec = CHD_CODEC_NONE;
 			uint32_t complen;
 			err = hunk_info(item.m_hunknum, codec, complen);
