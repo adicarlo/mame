@@ -397,6 +397,7 @@ private:
 	bool m_watchdog = false;    // a watchdog reset is pending
 	u8 m_onboard_irq = 0;       // onboard sources asserting each level (bit L)
 	u8 m_vme_irq = 0;           // VME /IRQ lines asserted (bit L)
+	bool m_scc_vectored = false; // the SCCs answer a level 6 IACK with a vector
 	bool m_vme_cycle = false;   // the CPU (or onboard DVMA) is mastering VME
 	bool m_vme_berr = false;    // ... and a slave asserted /BERR
 	bool m_vme_bto = false;     // ... and nobody answered
@@ -1108,7 +1109,28 @@ template <unsigned L> void sun3_state::vme_irq_w(int state)
 u8 sun3_state::iack_r(offs_t offset)
 {
 	unsigned const level = offset >> 1;
-	if (machine().side_effects_disabled() || BIT(m_onboard_irq, level) || !m_vme || !BIT(m_vme_irq, level))
+	if (machine().side_effects_disabled())
+		return m68000_base_device::autovector(level);
+
+	/*
+	    The 3/1xx and 3/2xx SCCs give a vector on level 6 IACK; SunOS 4.1.1
+	    programs WR2 (zs0 0x90, zs1 0x91, status low) and installs a handler
+	    per chip, channel and condition, except on the 3/50, 3/60 and 3/E,
+	    which autovector.  The order of the two SCCs on the IEI/IEO chain,
+	    and an autovector when neither gives one (WR9 NV), are inferred.
+	*/
+	if (level == 6 && m_scc_vectored && BIT(m_onboard_irq, 6))
+	{
+		for (z80scc_device *const scc : { m_scc1.target(), m_scc2.target() })
+		{
+			int const vector = scc->m1_r();
+			if (vector >= 0)
+				return u8(vector);
+		}
+		return m68000_base_device::autovector(level);
+	}
+
+	if (BIT(m_onboard_irq, level) || !m_vme || !BIT(m_vme_irq, level))
 		return m68000_base_device::autovector(level);
 
 	u32 const vector = m_vme->space(vme::IACK).read_dword(level << 1);
@@ -1881,6 +1903,7 @@ void sun3_state::onboard_scsi(machine_config &config)
 void sun3_state::sun3(machine_config &config)
 {
 	sun3_base(config);
+	m_scc_vectored = true;
 	vme(config, 6, "sun_si");
 }
 
@@ -2017,6 +2040,7 @@ void sun3_state::sun3e(machine_config &config)
 void sun3_state::sun3200(machine_config &config)
 {
 	sun3_base(config);
+	m_scc_vectored = true;
 	M68020(config.replace(), m_maincpu, 25000000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
