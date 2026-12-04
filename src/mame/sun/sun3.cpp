@@ -306,6 +306,7 @@ private:
 	void bus_timeout_w(offs_t offset, uint32_t data);
 	void bus_timeout(offs_t offset);
 	void bus_error(uint8_t type);
+	void block_copy(offs_t offset, bool write);
 	uint32_t ecc_r(offs_t offset);
 	void ecc_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t irqctrl_r();
@@ -410,6 +411,7 @@ private:
 	bool m_bInBusErr;
 
 	uint32_t m_cache_tags[0x4000], m_cache_data[0x4000];
+	uint32_t m_bcopy[4];        // block copy line buffer (3/2xx)
 };
 
 static void sun_cdrom(device_t *device)
@@ -595,7 +597,7 @@ uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 				return 0xffffffff;
 
 			case 11: // block copy
-				logerror("sun3: read block copy @ %x, PC = %x\n", offset, m_maincpu->pc());
+				block_copy(offset, false);
 				return 0xffffffff;
 
 			case 15: // UART bypass
@@ -765,7 +767,7 @@ void sun3_state::tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 				return;
 
 			case 11: // block copy
-				logerror("sun3: %08x to block copy @ %x, PC = %x\n", data, offset, m_maincpu->pc());
+				block_copy(offset, true);
 				return;
 
 			case 15: // UART bypass
@@ -1080,6 +1082,38 @@ bool sun3_state::vme_slave(offs_t va, int ctx, bool user, bool write, u32 &data,
 	else
 		data = space->read32(pa, mem_mask);
 	return true;
+}
+
+/*
+    Block copy (3/2xx), control space 0xB0000000: a read loads the 16-byte
+    line at the virtual address in A27:4 into a line buffer, a write stores
+    the buffer to the line at its address; the data on the bus is ignored.
+    SunOS 4.1.1 bzero and bcopy use it when _bcenable is set (zerostart: one
+    read from a zeroed block, then a write per line), so ignoring it leaves
+    "zeroed" memory full of garbage.  The semantics are inferred from that
+    use: no Sun document for the 3/200 block copy unit is on hand.  The line
+    goes through the MMU in the current context as supervisor data (the
+    cache that does this in hardware isn't modelled); a missing page faults
+    as an ordinary access would (inferred).
+*/
+void sun3_state::block_copy(offs_t offset, bool write)
+{
+	offs_t const va = (offset << 2) & 0x0ffffff0;
+	address_map_bank_device *space;
+	offs_t pa;
+	if (!dvma_lookup(va, write, space, pa))
+	{
+		bus_error(BE_INVALID);
+		m_bInBusErr = true;
+		return;
+	}
+	for (unsigned i = 0; i < 4; i++)
+	{
+		if (write)
+			space->write32(pa + i, m_bcopy[i]);
+		else
+			m_bcopy[i] = space->read32(pa + i);
+	}
 }
 
 // The CPU's interrupt level is any onboard source or the VME line at it.
@@ -1811,6 +1845,8 @@ void sun3_state::machine_start()
 	save_item(NAME(m_ecc));
 	save_item(NAME(m_parregs));
 	save_item(NAME(m_watchdog));
+	std::fill(std::begin(m_bcopy), std::end(m_bcopy), 0);
+	save_item(NAME(m_bcopy));
 	save_item(NAME(m_onboard_irq));
 	save_item(NAME(m_vme_irq));
 
