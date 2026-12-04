@@ -7,14 +7,20 @@
 
     An NCR 5380 behind DMA glue that masters the VMEbus: a 24-bit address
     and a byte count, a byte pack that moves words or longwords, and a
-    vectored interrupt.  No Sun document for the board has turned up; the
-    programming model here is what NetBSD (sys/arch/sun3/dev/si_vme.c,
-    sireg.h) and Linux (drivers/scsi/sun3_scsi.c) drive.  The 3/160 Field
-    Service Manual 800-1258-05 1.4 describes the older Sun-2 SCSI board's DMA
-    controller along the same lines.
+    vectored interrupt.  No register-level Sun document for the board has
+    turned up; the programming model here is what NetBSD
+    (sys/arch/sun3/dev/si_vme.c, si.c, sireg.h) and Linux
+    (drivers/scsi/sun3_scsi.c) drive.  The 3/160 Field Service Manual
+    800-1258-05 1.4 describes the older Sun-2 SCSI board's DMA controller
+    along the same lines.
 
-    The board decodes 2 KB of A24 (NetBSD tells it from the 4 KB Sun-2 "sc"
-    board by +0x801 not answering), at 0x200000 or 0x204000.  Registers:
+    The board decodes 2 KB of A24: its address switches are A23-A16 and
+    A15-A11, set for 0x200000, or 0x204000 for a second board (Field
+    Engineer Handbook 800-4006-04, SCSI-10); NetBSD tells it from the 4 KB
+    Sun-2 "sc" board by +0x801 not answering.  The Sun-3 Configuration Guide
+    (Oct 86, table 5-5) gives si0 0x200000 size 0x22.  It is a D32 VME
+    device (FEH CPU-36); SunOS still reaches its registers as vme24d16.
+    Registers:
 
     +00-07  5380, a byte each
     +08/0a  DMA address, high/low
@@ -46,7 +52,13 @@
       error); NetBSD: DMA_EN gates the 5380 interrupt;
     - a send whose count runs out pulses the 5380's EOP and gives it the
       closing DACK, as the Sun-3/60's onboard glue does;
-    - the vector is released only when its cause is (the 5380 read).
+    - the vector is released only when its cause is (the 5380 read);
+    - the interrupt level is a jumper; the FEH lists none for the board,
+      and both drivers default to 2;
+    Not modelled: NetBSD's "the VME adapter appears to suppress SBC
+    interrupts when the FIFO is not empty or the FIFO count is non-zero",
+    DMA_CONFLICT (touching the 5380 while DMA_EN is set) and DMA_IP; no
+    driver depends on them for a correct transfer.
 */
 
 #include "emu.h"
@@ -244,7 +256,7 @@ void vme_sun_si_device::count_w(unsigned half, u16 data)
 u16 vme_sun_si_device::csr_r()
 {
 	return (m_csr & 0x003f) | CSR_ID
-		| (m_packed ? 0 : CSR_FIFO_EMPTY)
+		| (((m_csr & CSR_SEND) ? (m_taken == m_packed) : !m_packed) ? CSR_FIFO_EMPTY : 0)
 		| (m_sbc_irq ? CSR_SBC_IP : 0)
 		| (m_berr ? CSR_DMA_BUS_ERR : 0)
 		| (BIT(m_csr, 3) ? 0 : (u16(m_packed & 3) << 6));
