@@ -279,9 +279,9 @@ private:
 	required_device<z80scc_device> m_scc1;
 	required_device<z80scc_device> m_scc2;
 	required_device<icm7170_device> m_rtc;
-	required_device<ncr5380_device> m_sbc;
-	required_device<am9516_device> m_udc;
-	required_device<nscsi_bus_device> m_scsibus;
+	optional_device<ncr5380_device> m_sbc;          // onboard SCSI: 3/50, 3/60
+	optional_device<am9516_device> m_udc;
+	optional_device<nscsi_bus_device> m_scsibus;
 
 	optional_shared_ptr<uint32_t> m_p_ram;
 	optional_shared_ptr<uint32_t> m_bw2_vram;
@@ -342,7 +342,7 @@ private:
 	void cpu_halt_w(int state);
 	void onboard_scsi(machine_config &config) ATTR_COLD;
 	void sun3_base(machine_config &config) ATTR_COLD;
-	void vme(machine_config &config, unsigned slots) ATTR_COLD;
+	void vme(machine_config &config, unsigned slots, char const *slot1 = nullptr) ATTR_COLD;
 	void set_irq(unsigned level, bool state);
 	template <unsigned L> void vme_irq_w(int state);
 	u8 iack_r(offs_t offset);
@@ -365,6 +365,7 @@ private:
 	void vmetype0space_map(address_map &map) ATTR_COLD;
 	void vmetype0space_novram_map(address_map &map) ATTR_COLD;
 	void vmetype1space_map(address_map &map) ATTR_COLD;
+	void vmetype1space_scsi_map(address_map &map) ATTR_COLD;
 	void vmetype2space_map(address_map &map) ATTR_COLD;
 	void vmetype3space_map(address_map &map) ATTR_COLD;
 
@@ -896,18 +897,32 @@ void sun3_state::vmetype1space_map(address_map &map)
 	map(0x000a0000, 0x000a0003).rw(FUNC(sun3_state::irqctrl_r), FUNC(sun3_state::irqctrl_w));
 	map(0x00100000, 0x0010ffff).rom().region("user1", 0);
 	map(0x00120000, 0x00120003).rw(m_lance, FUNC(am79c90_device::regs_r), FUNC(am79c90_device::regs_w));
+	map(0x001e0000, 0x001e00ff).rw(FUNC(sun3_state::ecc_r), FUNC(sun3_state::ecc_w));
+
+	// empty device slots: Intel Ethernet, color map, unassigned, and the
+	// onboard SCSI on the boards without it
+	map(0x000c0000, 0x000fffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+	map(0x00140000, 0x0015ffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+	map(0x00160000, 0x001dffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+	map(0x00200000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+}
+
+// type 1 with the onboard SCSI (3/50, 3/60): the 2060 CPU board of the
+// 3/110-3/150 has none (2060 Hardware Reference p24); the 3/2xx and 3/E are
+// taken to match (verify)
+void sun3_state::vmetype1space_scsi_map(address_map &map)
+{
+	vmetype1space_map(map);
+	// the rest of the slot answers and ignores the cycle: the PROM's si-style
+	// probe writes the vector/AM register at +0x1c, which the onboard
+	// logic doesn't have (decode size inferred)
+	map(0x00140000, 0x0015ffff).noprw();
 	map(0x00140000, 0x00140007).rw(m_sbc, FUNC(ncr5380_device::read), FUNC(ncr5380_device::write)).umask32(0xffffffff);
 	map(0x00140010, 0x00140011).rw(m_udc, FUNC(am9516_device::data_r), FUNC(am9516_device::data_w));
 	map(0x00140012, 0x00140013).rw(m_udc, FUNC(am9516_device::addr_r), FUNC(am9516_device::addr_w));
 	map(0x00140014, 0x00140015).r(FUNC(sun3_state::scsi_fifo_data_r));
 	map(0x00140016, 0x00140017).rw(FUNC(sun3_state::scsi_fifo_count_r), FUNC(sun3_state::scsi_fifo_count_w));
 	map(0x00140018, 0x00140019).rw(FUNC(sun3_state::scsictrl_r), FUNC(sun3_state::scsictrl_w));
-	map(0x001e0000, 0x001e00ff).rw(FUNC(sun3_state::ecc_r), FUNC(sun3_state::ecc_w));
-
-	// empty device slots: Intel Ethernet, color map, unassigned
-	map(0x000c0000, 0x000fffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
-	map(0x00160000, 0x001dffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
-	map(0x00200000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 }
 
 // type 2 device space (VME D16)
@@ -1323,7 +1338,7 @@ uint16_t sun3_state::scsictrl_r()
 void sun3_state::scsictrl_w(uint16_t data)
 {
 	// bit 0 SCSI_RES-: resets the 5380 and the UDC
-	if (BIT(data ^ m_scsictrl, 0))
+	if (BIT(data ^ m_scsictrl, 0) && m_sbc)
 	{
 		m_sbc->reset();
 		m_udc->reset();
@@ -1833,7 +1848,8 @@ void sun3_state::machine_reset()
 	m_clk5 = m_clk7 = m_parity_irq = false;
 	m_bInBusErr = false;
 
-	scsictrl_w(0);
+	if (m_sbc)
+		scsictrl_w(0);
 }
 
 // 5380, UDC and their DMA path (see scsictrl_r)
@@ -1865,14 +1881,17 @@ void sun3_state::onboard_scsi(machine_config &config)
 void sun3_state::sun3(machine_config &config)
 {
 	sun3_base(config);
-	vme(config, 6);
+	vme(config, 6, "sun_si");
 }
 
 // The VMEbus, its slots and the CPU board as system controller.  Slot
 // counts are the backplanes' less the CPU's slot (3/110 and 3/150 share this
 // driver; 6 is the 3/150's, the 3/110 has fewer -- verify).  J300 sets which
-// VME levels reach the CPU; all seven are taken as jumpered (verify).
-void sun3_state::vme(machine_config &config, unsigned slots)
+// VME levels reach the CPU; all seven are taken as jumpered (verify).  The
+// 3/1xx and 3/2xx come with the SCSI-3 VME board in the first slot (on the
+// real backplane it has a fixed slot, 7 on the 12-slot); the 3/E has its own
+// SCSI/Ethernet board instead.
+void sun3_state::vme(machine_config &config, unsigned slots, char const *slot1)
 {
 	VME(config, m_vme);
 	m_vme->berr().set([this] (int state) { if (!state && m_vme_cycle) m_vme_berr = true; });
@@ -1885,7 +1904,7 @@ void sun3_state::vme(machine_config &config, unsigned slots)
 	m_vme->irq<6>().set(FUNC(sun3_state::vme_irq_w<6>));
 	m_vme->irq<7>().set(FUNC(sun3_state::vme_irq_w<7>));
 	for (unsigned i = 1; i <= slots; i++)
-		VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), vme_cards, nullptr, false);
+		VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), vme_cards, (i == 1) ? slot1 : nullptr, false);
 
 	m_maincpu->set_addrmap(m68000_base_device::AS_CPU_SPACE, &sun3_state::cpu_space_map);
 	subdevice<address_map_bank_device>("type2")->set_map(&sun3_state::vmetype2space_vme_map);
@@ -1959,8 +1978,6 @@ void sun3_state::sun3_base(machine_config &config)
 	m_lance->intr_out().set(FUNC(sun3_state::lance_irq_w));
 	m_lance->dma_in().set(FUNC(sun3_state::lance_dma_r));
 	m_lance->dma_out().set(FUNC(sun3_state::lance_dma_w));
-
-	onboard_scsi(config);
 }
 
 // Sun 3/60
@@ -1978,6 +1995,9 @@ void sun3_state::sun3_60(machine_config &config)
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
 	bwtwo.set_refresh_hz(66);
+
+	onboard_scsi(config);
+	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_scsi_map);
 }
 
 // Sun 3/E
@@ -2001,7 +2021,7 @@ void sun3_state::sun3200(machine_config &config)
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
-	vme(config, 11);
+	vme(config, 11, "sun_si");
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
@@ -2043,7 +2063,7 @@ void sun3_state::sun3_50(machine_config &config)
 	ADDRESS_MAP_BANK(config, "type0").set_map(&sun3_state::vmetype0space_novram_map).set_options(ENDIANNESS_BIG, 32, 32, 0x80000000);
 
 	// MMU Type 1 device space
-	ADDRESS_MAP_BANK(config, "type1").set_map(&sun3_state::vmetype1space_map).set_options(ENDIANNESS_BIG, 32, 32, 0x80000000);
+	ADDRESS_MAP_BANK(config, "type1").set_map(&sun3_state::vmetype1space_scsi_map).set_options(ENDIANNESS_BIG, 32, 32, 0x80000000);
 
 	// MMU Type 2 device space
 	ADDRESS_MAP_BANK(config, "type2").set_map(&sun3_state::vmetype2space_map).set_options(ENDIANNESS_BIG, 32, 32, 0x80000000);
