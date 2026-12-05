@@ -17,6 +17,7 @@
 
 // MMU SR register fields
 static constexpr u16 M68K_MMU_SR_BUS_ERROR       = 0x8000;
+static constexpr u16 M68K_MMU_SR_LIMIT           = 0x4000;
 static constexpr u16 M68K_MMU_SR_SUPERVISOR_ONLY = 0x2000;
 static constexpr u16 M68K_MMU_SR_WRITE_PROTECT   = 0x0800;
 static constexpr u16 M68K_MMU_SR_INVALID         = 0x0400;
@@ -393,10 +394,24 @@ void update_sr(const int type, const u32 tbl_entry, const int fc)
 	}
 }
 
+static bool pmmu_limit_violated(const u32 limit_word, const u32 index)
+{
+	const u32 lim = (limit_word >> 16) & 0x7fff;
+	return (limit_word & 0x80000000) ? (index < lim) : (index > lim);
+}
+
 template<bool ptest>
-void pmmu_walk_tables(u32 addr_in, int type, u32 table, const int fc,
+void pmmu_walk_tables(u32 addr_in, int type, u32 table, u32 limit_desc, const int fc,
 						const int limit, const bool rw, u32 &addr_out)
 {
+	// The root pointer and long table descriptors carry a limit for the index
+	// into the table they point to: an upper limit (L/U clear) makes indexes
+	// above it invalid, a lower limit (L/U set) those below it.  Short
+	// descriptors have none.  Sparse tables (an OS allocating only the tail of
+	// a table) rely on this, as the entries below the limit are not in memory.
+	u32 limit_word = limit_desc;
+	bool has_limit = true;
+
 	int level = 0;
 	u32 bits = m_mmu_tc & 0xffff;
 	const int pagesize = (m_mmu_tc >> 20) & 0xf;
@@ -456,6 +471,13 @@ void pmmu_walk_tables(u32 addr_in, int type, u32 table, const int fc,
 
 			case M68K_MMU_DF_DT_TABLE_4BYTE:   // valid 4 byte descriptors
 				level++;
+				if (has_limit && pmmu_limit_violated(limit_word, table_index))
+				{
+					m_mmu_tmp_sr |= M68K_MMU_SR_LIMIT | M68K_MMU_SR_INVALID;
+					resolved = 1;
+					break;
+				}
+				has_limit = false;
 				addr_out = table + (table_index << 2);
 				tbl_entry = m_program->read_dword(addr_out);
 				type = tbl_entry & M68K_MMU_DF_DT;
@@ -483,6 +505,12 @@ void pmmu_walk_tables(u32 addr_in, int type, u32 table, const int fc,
 
 			case M68K_MMU_DF_DT_TABLE_8BYTE:   // valid 8 byte descriptors
 				level++;
+				if (has_limit && pmmu_limit_violated(limit_word, table_index))
+				{
+					m_mmu_tmp_sr |= M68K_MMU_SR_LIMIT | M68K_MMU_SR_INVALID;
+					resolved = 1;
+					break;
+				}
 				addr_out = table + (table_index << 3);
 				tbl_entry = m_program->read_dword(addr_out);
 				tbl_entry2 = m_program->read_dword(addr_out + 4);
@@ -499,6 +527,8 @@ void pmmu_walk_tables(u32 addr_in, int type, u32 table, const int fc,
 				}
 
 				MMULOG("LONG DESC: %08x %08x\n", tbl_entry, tbl_entry2);
+				limit_word = tbl_entry;
+				has_limit = true;
 				table = tbl_entry2 & M68K_MMU_DF_ADDR_MASK;
 				if (!machine().side_effects_disabled())
 				{
@@ -599,20 +629,22 @@ u32 pmmu_translate_addr_with_fc(u32 addr_in, u8 fc, bool rw, const int limit = 7
 	}
 
 	int type;
-	u32 tbl_addr;
+	u32 tbl_addr, tbl_limit;
 	// if SRP is enabled and we're in supervisor mode, use it
 	if ((m_mmu_tc & M68K_MMU_TC_SRE) && (fc & 4))
 	{
 		tbl_addr = m_mmu_srp_aptr & M68K_MMU_DF_ADDR_MASK;
+		tbl_limit = m_mmu_srp_limit;
 		type = m_mmu_srp_limit & M68K_MMU_DF_DT;
 	}
 	else    // else use the CRP
 	{
 		tbl_addr = m_mmu_crp_aptr & M68K_MMU_DF_ADDR_MASK;
+		tbl_limit = m_mmu_crp_limit;
 		type = m_mmu_crp_limit & M68K_MMU_DF_DT;
 	}
 
-	pmmu_walk_tables<ptest>(addr_in, type, tbl_addr, fc, limit, rw, addr_out);
+	pmmu_walk_tables<ptest>(addr_in, type, tbl_addr, tbl_limit, fc, limit, rw, addr_out);
 
 	if (ptest)
 	{
