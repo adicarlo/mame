@@ -927,8 +927,7 @@ void sun3_state::vmetype1space_map(address_map &map)
 	map(0x00200000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 }
 
-// type 1 with the AMD Ethernet (3/50, 3/60; the 3/E keeps it until its own
-// SCSI/Ethernet board exists)
+// type 1 with the AMD Ethernet (3/50, 3/60)
 void sun3_state::vmetype1space_lance_map(address_map &map)
 {
 	vmetype1space_map(map);
@@ -2229,9 +2228,8 @@ void sun3_state::sun3e(machine_config &config)
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
-	vme(config, 5);
-	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_lance_map);
-	lance(config);
+	// disk and network are on the SCSI/Ethernet board, slot 1
+	vme(config, 5, "sun_se");
 }
 
 // 3/260 and 3/280 (the Sun 3200 board)

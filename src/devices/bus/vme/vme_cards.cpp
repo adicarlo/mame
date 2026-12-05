@@ -20,6 +20,7 @@
 #include "mzr8300.h"
 #include "smvme2000.h"
 #include "sun_ie.h"
+#include "sun_se.h"
 #include "sun_si.h"
 #include "sys68k_cpu1.h"
 #include "sys68k_cpu20.h"
@@ -53,6 +54,7 @@ void vme_cards(device_slot_interface &device)
 	device.option_add("mzr8300",          VME_MZR8300);
 	device.option_add("smvme2000",        VME_SMVME2000);
 	device.option_add("sun_ie",           VME_SUN_IE);
+	device.option_add("sun_se",           VME_SUN_SE);
 	device.option_add("sun_si",           VME_SUN_SI);
 	device.option_add("sys68k_cpu1",      VME_SYS68K_CPU1);
 	device.option_add("sys68k_cpu20",     VME_SYS68K_CPU20);
