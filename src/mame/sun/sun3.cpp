@@ -2105,10 +2105,13 @@ void sun3_state::sun3_base(machine_config &config)
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
+	// square pixels: the physical aspect is the visible area's (Sun's
+	// monochrome monitors; MAME would otherwise show a raster screen at 4:3)
 	screen_device &bwtwo(SCREEN(config, "bwtwo"));
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
+	bwtwo.set_physical_aspect(1152, 900);
 	bwtwo.set_refresh_hz(66);
 
 	RAM(config, m_ram).set_default_size("4M").set_extra_options("6M,8M,12M,16M,20M,24M,28M,32M").set_default_value(0x00);
@@ -2175,6 +2178,9 @@ void sun3_state::sun3_60(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
+	// for the default high-resolution jumper; MAME takes one aspect, so the
+	// low setting (1152x900, 1.28) is shown about 2% narrow
+	bwtwo.set_physical_aspect(1600, 1280);
 	bwtwo.set_refresh_hz(66);
 
 	onboard_scsi(config);
@@ -2232,6 +2238,7 @@ void sun3_state::sun3200(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
+	bwtwo.set_physical_aspect(1600, 1280);
 	bwtwo.set_refresh_hz(66);
 
 	m_ram->set_default_size("32M").set_extra_options("64M,96M,128M");
@@ -2251,6 +2258,7 @@ void sun3_state::sun3_50(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun3_state::bw2_350_update));
 	bwtwo.set_size(1600,1280);
 	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
+	bwtwo.set_physical_aspect(1152, 900);
 	bwtwo.set_refresh_hz(66);
 
 	NVRAM(config, "nvram", nvram_device::DEFAULT_ALL_0);
