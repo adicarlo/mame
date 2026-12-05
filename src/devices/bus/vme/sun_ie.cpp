@@ -30,6 +30,16 @@
     through the same map: address bits 19-10 select an entry, 9-0 are the
     offset in its 1 KB page, A23-A20 are ignored.
 
+    Page-map bit 15 set (the spec's "68000 byte order"): the host sees
+    each RAM byte at the address the 82586 does; clear: the bytes of each
+    word are swapped.
+
+    Status bit 14 set = on the wire, though the spec says 1 = loopback:
+    SunOS 4.1.1 and NetBSD (ONAIR) set it in normal running.  It reaches
+    the encoder's LOOPB pin (U117, "8502") through an inverter (schematic
+    22-Jun-84, p.3 U312 pin 16, U200; p.1 U117 pin 16), so that pin is
+    active high, as drawn.
+
     Inferred, against drivers that ran on the board (NetBSD
     sys/arch/sun3/dev/if_ie_vme.c, sys/arch/sun2/dev/if_ie_mbmem.c):
     - Pages are taken modulo the RAM size.  256 KB as the spec says (status
@@ -39,11 +49,6 @@
       SCP at window offset 0xfff4 (entry 0x3f), which the fetch reaches only
       if page 0x3ff aliases page 0x3f: the 64 KB setting.  The two drivers
       can't both be right about one board.
-    - Byte order bit set: the host sees the RAM's bytes where the 82586
-      sees them (both drivers set it and swap words in software); clear:
-      bytes swapped within each word.  The spec's prose reads the other way.
-    - Status bit 14 set = on the wire (NetBSD's ONAIR); the spec calls it
-      loopback when set.
     - The page map and RAM survive RESET (NetBSD loads the map once, then
       resets the board); power-on leaves the board held in RESET.
     - A 256 KB window (SunOS 4.1.1 touches window offset 0x18056; the spec's
