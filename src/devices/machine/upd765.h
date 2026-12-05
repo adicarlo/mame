@@ -327,6 +327,7 @@ protected:
 	void seek_continue(floppy_info &fi);
 
 	void read_data_start(floppy_info &fi);
+	bool implied_seek_continue(floppy_info &fi);
 	void read_data_continue(floppy_info &fi);
 
 	void write_data_start(floppy_info &fi);

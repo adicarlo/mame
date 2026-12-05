@@ -1982,6 +1982,59 @@ void upd765_family_device::scan_start(floppy_info &fi)
 	read_data_continue(fi);
 }
 
+// Implied seek (CONFIGURE EIS): before a read or write command looks for
+// its sector, step the head to the command's cylinder C.  The 82077 data
+// sheet applies it to every command that takes C, writes included.
+// Runs one step of the seek; true when the caller must wait for a timer.
+bool upd765_family_device::implied_seek_continue(floppy_info &fi)
+{
+	switch(fi.sub_state) {
+	case HEAD_LOAD_DONE:
+		LOGSTATE("HEAD_LOAD_DONE\n");
+		if(fi.pcn == command[2] || !(fifocfg & FIF_EIS)) {
+			fi.sub_state = SEEK_DONE;
+			return false;
+		}
+		fi.st0 |= ST0_SE;
+		if(fi.dev) {
+			fi.dev->dir_w(fi.pcn > command[2] ? 1 : 0);
+			fi.dev->stp_w(0);
+		}
+		fi.sub_state = SEEK_WAIT_STEP_SIGNAL_TIME;
+		fi.tm->adjust(attotime::from_nsec(2500), fi.id);
+		return true;
+
+	case SEEK_WAIT_STEP_SIGNAL_TIME:
+		LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME\n");
+		return true;
+
+	case SEEK_WAIT_STEP_SIGNAL_TIME_DONE:
+		LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME_DONE\n");
+		if(fi.dev)
+			fi.dev->stp_w(1);
+
+		fi.sub_state = SEEK_WAIT_STEP_TIME;
+		delay_cycles(fi, 500*(16-(spec >> 12)));
+		return true;
+
+	case SEEK_WAIT_STEP_TIME:
+		LOGSTATE("SEEK_WAIT_STEP_TIME\n");
+		return true;
+
+	case SEEK_WAIT_STEP_TIME_DONE:
+		LOGSTATE("SEEK_WAIT_STEP_TIME_DONE\n");
+		if(fi.pcn > command[2])
+			fi.pcn--;
+		else
+			fi.pcn++;
+		fi.sub_state = HEAD_LOAD_DONE;
+		return false;
+
+	default:
+		return false;
+	}
+}
+
 void upd765_family_device::read_data_continue(floppy_info &fi)
 {
 	for(;;) {
@@ -1992,44 +2045,12 @@ void upd765_family_device::read_data_continue(floppy_info &fi)
 			fi.sub_state = HEAD_LOAD_DONE;
 			break;
 		case HEAD_LOAD_DONE:
-			LOGSTATE("HEAD_LOAD_DONE\n");
-			if(fi.pcn == command[2] || !(fifocfg & FIF_EIS)) {
-				fi.sub_state = SEEK_DONE;
-				break;
-			}
-			fi.st0 |= ST0_SE;
-			if(fi.dev) {
-				fi.dev->dir_w(fi.pcn > command[2] ? 1 : 0);
-				fi.dev->stp_w(0);
-			}
-			fi.sub_state = SEEK_WAIT_STEP_SIGNAL_TIME;
-			fi.tm->adjust(attotime::from_nsec(2500), fi.id);
-			return;
-
 		case SEEK_WAIT_STEP_SIGNAL_TIME:
-			LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME\n");
-			return;
-
 		case SEEK_WAIT_STEP_SIGNAL_TIME_DONE:
-			LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME_DONE\n");
-			if(fi.dev)
-				fi.dev->stp_w(1);
-
-			fi.sub_state = SEEK_WAIT_STEP_TIME;
-			delay_cycles(fi, 500*(16-(spec >> 12)));
-			return;
-
 		case SEEK_WAIT_STEP_TIME:
-			LOGSTATE("SEEK_WAIT_STEP_TIME\n");
-			return;
-
 		case SEEK_WAIT_STEP_TIME_DONE:
-			LOGSTATE("SEEK_WAIT_STEP_TIME_DONE\n");
-			if(fi.pcn > command[2])
-				fi.pcn--;
-			else
-				fi.pcn++;
-			fi.sub_state = HEAD_LOAD_DONE;
+			if(implied_seek_continue(fi))
+				return;
 			break;
 
 		case SEEK_DONE:
@@ -2230,7 +2251,16 @@ void upd765_family_device::write_data_continue(floppy_info &fi)
 			fi.sub_state = HEAD_LOAD_DONE;
 			break;
 		case HEAD_LOAD_DONE:
-			LOGSTATE("HEAD_LOAD_DONE\n");
+		case SEEK_WAIT_STEP_SIGNAL_TIME:
+		case SEEK_WAIT_STEP_SIGNAL_TIME_DONE:
+		case SEEK_WAIT_STEP_TIME:
+		case SEEK_WAIT_STEP_TIME_DONE:
+			if(implied_seek_continue(fi))
+				return;
+			break;
+
+		case SEEK_DONE:
+			LOGSTATE("SEEK_DONE\n");
 			fi.counter = 0;
 			fi.sub_state = SCAN_ID;
 			LOGSTATE("SEARCH_ADDRESS_MARK_HEADER\n");
@@ -2378,44 +2408,12 @@ void upd765_family_device::read_track_continue(floppy_info &fi)
 			fi.sub_state = HEAD_LOAD_DONE;
 			break;
 		case HEAD_LOAD_DONE:
-			LOGSTATE("HEAD_LOAD_DONE\n");
-			if(fi.pcn == command[2] || !(fifocfg & FIF_EIS)) {
-				fi.sub_state = SEEK_DONE;
-				break;
-			}
-			fi.st0 |= ST0_SE;
-			if(fi.dev) {
-				fi.dev->dir_w(fi.pcn > command[2] ? 1 : 0);
-				fi.dev->stp_w(0);
-			}
-			fi.sub_state = SEEK_WAIT_STEP_SIGNAL_TIME;
-			fi.tm->adjust(attotime::from_nsec(2500), fi.id);
-			return;
-
 		case SEEK_WAIT_STEP_SIGNAL_TIME:
-			LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME\n");
-			return;
-
 		case SEEK_WAIT_STEP_SIGNAL_TIME_DONE:
-			LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME_DONE\n");
-			if(fi.dev)
-				fi.dev->stp_w(1);
-
-			fi.sub_state = SEEK_WAIT_STEP_TIME;
-			delay_cycles(fi, 500*(16-(spec >> 12)));
-			return;
-
 		case SEEK_WAIT_STEP_TIME:
-			LOGSTATE("SEEK_WAIT_STEP_TIME\n");
-			return;
-
 		case SEEK_WAIT_STEP_TIME_DONE:
-			LOGSTATE("SEEK_WAIT_STEP_TIME_DONE\n");
-			if(fi.pcn > command[2])
-				fi.pcn--;
-			else
-				fi.pcn++;
-			fi.sub_state = HEAD_LOAD_DONE;
+			if(implied_seek_continue(fi))
+				return;
 			break;
 
 		case SEEK_DONE:
