@@ -12,6 +12,12 @@ class nscsi_full_device : public device_t, public nscsi_device_interface, public
 public:
 	virtual void scsi_ctrl_changed() override;
 
+	// Time the target takes over every command, from the end of the command
+	// phase to the next phase, on top of scsi_data_command_delay().  Zero
+	// (none) unless set.  Initiator drivers that enable a phase-mismatch
+	// interrupt only after sending the command bytes depend on it.
+	void set_command_overhead(attotime overhead) { m_command_overhead = overhead; }
+
 protected:
 	// SCSI status returns
 	enum {
@@ -710,6 +716,7 @@ private:
 	};
 
 	emu_timer *m_scsi_timer;
+	attotime m_command_overhead;
 
 	int m_scsi_state, m_scsi_substate;
 	int m_scsi_initiator_id;

@@ -22,7 +22,8 @@
 nscsi_full_device::nscsi_full_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock) :
 	device_t(mconfig, type, tag, owner, clock),
 	nscsi_device_interface(mconfig, *this),
-	nscsi_slot_card_interface(mconfig, *this, DEVICE_SELF)
+	nscsi_slot_card_interface(mconfig, *this, DEVICE_SELF),
+	m_command_overhead(attotime::zero)
 {
 }
 
@@ -347,7 +348,7 @@ void nscsi_full_device::step(bool timeout)
 				scsi_command();
 			}
 			m_scsi_state = TARGET_NEXT_CONTROL;
-			attotime delay = scsi_data_command_delay();
+			attotime delay = scsi_data_command_delay() + m_command_overhead;
 			if (delay == attotime::zero) {
 				step(false);
 			} else {
