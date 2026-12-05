@@ -112,6 +112,7 @@ void nscsi_tape_device::device_start()
 	save_item(NAME(m_r_suppress_bad_len));
 	save_item(NAME(m_pl_buf));
 	save_item(NAME(m_pl_len));
+	save_item(NAME(m_pl_pages));
 }
 
 void nscsi_tape_device::device_reset()
@@ -279,7 +280,7 @@ void nscsi_tape_device::handle_inquiry(const u8 lun) // mandatory; SCSI-2 sectio
 
 void nscsi_tape_device::handle_mode_select_6() // mandatory; SCSI-2 sections 8.2.8, 8.3.3, 10.3.3
 {
-	const bool page_format = m_scsi_cmdbuf[1] & 0x10; // ignored; we always treat pages according to SCSI-2
+	const bool page_format = m_scsi_cmdbuf[1] & 0x10; // if clear, data after the block descriptor is vendor unique and ignored
 	const bool save_pages = m_scsi_cmdbuf[1] & 0x01;
 	const u8 pl_len = m_scsi_cmdbuf[4]; // parameter list length
 	LOG("command MODE SELECT(6) page_format=%d save_pages=%d pl_len=%d\n", page_format, save_pages, pl_len);
@@ -293,6 +294,7 @@ void nscsi_tape_device::handle_mode_select_6() // mandatory; SCSI-2 sections 8.2
 		return scsi_status_complete(SS_GOOD);
 
 	m_pl_len = pl_len;
+	m_pl_pages = page_format;
 	scsi_data_out(TAPE_PL_BUF_ID, pl_len);
 	// we continue in continue_handling_mode_select_6 through scsi_put_data
 }
@@ -334,7 +336,7 @@ void nscsi_tape_device::continue_handling_mode_select_6()
 	}
 	u32 page_num = 0;
 	u32 page_pos = 4 + bd_len;
-	while (page_pos < m_pl_len) { // we accept any number of pages
+	while (m_pl_pages && page_pos < m_pl_len) { // we accept any number of pages
 		if (m_pl_len < page_pos + 2) // error: truncated page
 			return report_bad_pl_len();
 

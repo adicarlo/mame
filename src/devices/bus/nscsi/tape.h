@@ -84,6 +84,7 @@ protected:
 	// state for MODE SELECT
 	u8 m_pl_buf[256]; // parameter list buffer
 	u32 m_pl_len; // length of valid data in parameter list buffer
+	bool m_pl_pages; // whether data after the block descriptor is SCSI-2 mode pages (PF bit)
 };
 
 class nscsi_tape_news_device : public nscsi_tape_device
