@@ -56,6 +56,8 @@
       doesn't write them again after one) and start at zero.
     - An absent drive answers every command with code 0x42, drive not
       ready.
+    - An image that refuses a write (read-only, no diff) gives code 0x90,
+      write protected; one that fails a read, 0x40, hard ECC error.
     - One IOPB runs at a time, each after the previous one has been
       removed.
     - Timing: about 200 us a sector (a Super Eagle class drive, 80
@@ -110,8 +112,10 @@ enum code : u8
 	ERR_ISEC = 0x12,
 	ERR_CZER = 0x13,
 	ERR_UIMP = 0x14,
+	ERR_HECC = 0x40,    // hard ECC error
 	ERR_NRDY = 0x42,
 	ERR_VBUS = 0x4b,
+	ERR_WPER = 0x90,    // write protected
 
 	FERR_IODM = 0xf1,   // IOPB DMA
 	FERR_IOAL = 0xf2,   // IOPB alignment
@@ -675,11 +679,19 @@ u8 vme_xylogics7053_device::transfer(bool write, u32 &usec)
 			}
 			if (code != ERR_AOK)
 				break;
-			disk.write(lba, buf);
+			if (!disk.write(lba, buf))
+			{
+				code = ERR_WPER;
+				break;
+			}
 		}
 		else
 		{
-			disk.read(lba, buf);
+			if (!disk.read(lba, buf))
+			{
+				code = ERR_HECC;
+				break;
+			}
 			for (unsigned i = 0; i < 512; i += 2)
 			{
 				u16 data = (u16(buf[i]) << 8) | buf[i + 1];
