@@ -377,6 +377,7 @@ private:
 	void sun3_mem(address_map &map) ATTR_COLD;
 	void vmetype0space_map(address_map &map) ATTR_COLD;
 	void vmetype0space_novram_map(address_map &map) ATTR_COLD;
+	void vmetype0space_3e_map(address_map &map) ATTR_COLD;
 	void vmetype1space_map(address_map &map) ATTR_COLD;
 	void vmetype1space_lance_map(address_map &map) ATTR_COLD;
 	void vmetype1space_ie_map(address_map &map) ATTR_COLD;
@@ -897,6 +898,16 @@ void sun3_state::vmetype0space_map(address_map &map)
 	map(0xfe400000, 0xfe41ffff).ram(); // not sure what's going on here (3/110)
 	map(0xff000000, 0xff03ffff).ram().share(m_bw2_vram);
 	map(0xff1c0000, 0xff1c0001).rw(FUNC(sun3_state::bw2_ctrl_r), FUNC(sun3_state::bw2_ctrl_w));
+}
+
+// type 0 on the 3/E: memory (4 MB on the CPU board, boards to 16 MB), then
+// the monochrome frame buffer board (501-8020) at 0x1000000 (SunOS 4.1.1
+// GENERIC: "bwtwo0 at obmem 8 csr 0x1000000 # 3/E")
+void sun3_state::vmetype0space_3e_map(address_map &map)
+{
+	map(0x00000000, 0x00ffffff).rw(FUNC(sun3_state::ram_r), FUNC(sun3_state::ram_w));
+	map(0x01000000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+	map(0x01000000, 0x0101ffff).ram().share(m_bw2_vram);
 }
 
 // type 0 without VRAM (3/50)
@@ -2227,6 +2238,12 @@ void sun3_state::sun3e(machine_config &config)
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
+
+	// 4 MB on the CPU board; memory boards of 4 MB (501-8031) and 12 MB
+	// (501-8030) jumpered in 4 MB steps to 16 MB (FEH 800-4006-04 MEM-18/19).
+	// No video on the CPU board: the monochrome board is at type 0 0x1000000.
+	m_ram->set_extra_options("8M,12M,16M");
+	subdevice<address_map_bank_device>("type0")->set_map(&sun3_state::vmetype0space_3e_map);
 
 	// disk and network are on the SCSI/Ethernet board, slot 1
 	vme(config, 5, "sun_se");
