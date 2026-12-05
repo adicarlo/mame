@@ -12,12 +12,6 @@ class nscsi_full_device : public device_t, public nscsi_device_interface, public
 public:
 	virtual void scsi_ctrl_changed() override;
 
-	// Time the target takes over every command, from the end of the command
-	// phase to the next phase, on top of scsi_data_command_delay().  Zero
-	// (none) unless set.  Initiator drivers that enable a phase-mismatch
-	// interrupt only after sending the command bytes depend on it.
-	void set_command_overhead(attotime overhead) { m_command_overhead = overhead; }
-
 protected:
 	// SCSI status returns
 	enum {
@@ -665,6 +659,15 @@ protected:
 	// Command delay (immediate)
 	virtual attotime scsi_data_command_delay();
 
+	// Time a drive's controller takes to decode a command, from the last
+	// command byte to its next phase, before any seek or media access: the
+	// CDC Wren IV/V "Command to Data (Write to Data Buffer)" time, typically
+	// under 400 us (Wren IV product specification 77765338-A, table
+	// 13.5-1; Maxtor LXT-200 1018328 gives 600 us).  Initiators that arm a
+	// 5380's phase-mismatch interrupt after sending the command bytes depend
+	// on it: the interrupt comes only on REQ's rising edge.
+	static attotime scsi_command_decode_time() { return attotime::from_usec(400); }
+
 	uint8_t m_scsi_cmdbuf[4096];
 	uint8_t m_scsi_sense_buffer[18];
 	int m_scsi_cmdsize;
@@ -716,7 +719,6 @@ private:
 	};
 
 	emu_timer *m_scsi_timer;
-	attotime m_command_overhead;
 
 	int m_scsi_state, m_scsi_substate;
 	int m_scsi_initiator_id;
