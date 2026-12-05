@@ -33,8 +33,9 @@
     are released by register access, not by the acknowledge (RORA, M p.31).
 
     Inferred, not documented:
-    - SCSI CSR D10 reads 0: the manual's table has it read 1, but NetBSD's
-      probe needs 0 (sebuf_match, mask 0xfcf0); a setting gives the manual's;
+    - SCSI CSR D10 reads 1, as the manual's table has it (M p.20) and
+      SunOS 4.1.1's boot program needs; NetBSD's probe needs 0
+      (sebuf_match, mask 0xfcf0) and a setting gives that;
     - Ethernet CSR D14 set is on the wire, as on the VME-Multibus ie board
       (sun_ie.cpp): the manual says "loop back, active high", NetBSD and the
       PROM set it for normal running;
@@ -67,7 +68,7 @@ namespace {
 
 enum csr_bits : u16
 {
-	CSR_D10       = 0x0400, // reads 1 per M p.20; 0 for NetBSD's probe
+	CSR_D10       = 0x0400, // reads 1 per M p.20 (setting: 0 for NetBSD's probe)
 	CSR_SBC_IP    = 0x0200, // the 5380's interrupt, read only
 	CSR_SEND      = 0x0008, // buffer to SCSI
 	CSR_INTR_EN   = 0x0004,
@@ -86,24 +87,13 @@ enum ecsr_bits : u16
 	ECSR_RW     = ECSR_RESET | ECSR_ONAIR | ECSR_ATTEN | ECSR_IENAB,
 };
 
-// The same list as sun_si.cpp's, but each device takes time over a
-// command.  SunOS 4.1.1's se driver sends the command bytes, then sets DMA
-// mode and an impossible phase and waits for the phase-mismatch interrupt,
-// which the 5380 raises only on REQ's rising edge (SP-1051 8.5).  A target
-// that answers in no time has REQ up before the driver is ready, and the
-// command times out.  0.5 ms is a period drive's order (inferred).
+// the same list as sun_si.cpp's
 void sun_se_scsi_devices(device_slot_interface &device)
 {
 	device.option_add("cdrom", NSCSI_CDROM);
 	device.option_add("harddisk", NSCSI_HARDDISK);
 	device.option_add("tape", NSCSI_TAPE);
-	device.set_option_machine_config("cdrom", [] (device_t *device)
-	{
-		downcast<nscsi_cdrom_device &>(*device).set_block_size(512);
-		downcast<nscsi_full_device &>(*device).set_command_overhead(attotime::from_usec(500));
-	});
-	for (char const *const option : { "harddisk", "tape" })
-		device.set_option_machine_config(option, [] (device_t *device) { downcast<nscsi_full_device &>(*device).set_command_overhead(attotime::from_usec(500)); });
+	device.set_option_machine_config("cdrom", [] (device_t *device) { downcast<nscsi_cdrom_device &>(*device).set_block_size(512); });
 }
 
 INPUT_PORTS_START(sun_se)
@@ -111,7 +101,7 @@ INPUT_PORTS_START(sun_se)
 	PORT_CONFNAME(0x01, 0x00, "Base address")
 	PORT_CONFSETTING(0x00, "0x300000 (se0)")
 	PORT_CONFSETTING(0x01, "0x340000 (se1)")
-	PORT_CONFNAME(0x02, 0x00, "SCSI CSR bit 10 reads")
+	PORT_CONFNAME(0x02, 0x02, "SCSI CSR bit 10 reads")
 	PORT_CONFSETTING(0x00, "0 (NetBSD)")
 	PORT_CONFSETTING(0x02, "1 (manual)")
 INPUT_PORTS_END
