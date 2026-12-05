@@ -2,15 +2,22 @@
 // copyright-holders:Adam Di Carlo
 
 /*
-    Xylogics 451 SMD disk controller (VME), as Sun fitted it (501-1166) to
-    the Sun-3/1xx and 3/2xx; the Sun-3/280S's standard disk controller.
+    Xylogics 451 SMD disk controller on the Sun VME-Multibus adapter, as
+    Sun fitted it (501-1166) to the Sun-3/1xx and 3/2xx; the Sun-3/280S's
+    standard disk controller.
 
-    The 451 is the VMEbus version of the Multibus 450 and runs the same
-    command set; this follows the 450 User's Manual (166-017-001E, May
-    1985, "M").  The host sees six byte registers at an A16 address set
-    by switches (0xee40 for xyc0 in the SunOS 4.1.1 and NetBSD GENERIC
-    kernels), in VMEbus byte order, so each pair is swapped from the
-    manual's Multibus numbering (M p.8):
+    The 451 is a Multibus board (Xylogics schematic 300-160-400, rev G,
+    1986), a later 450 with the same command set; this
+    follows the 450 User's Manual (166-017-001E, May 1985, "M").  The
+    adapter has no registers: it maps an A16 window onto the board's
+    Multibus I/O space, passes D16 cycles and the board's DMA (24-bit
+    addresses) through, and answers interrupt acknowledge with a vector
+    from its own switches (VME-Multibus Adapter Board User's Manual
+    800-1193-05, Appendix B.1: Xylogics 450, I/O 8 bytes at 0xee40, 24-bit
+    DMA, vector 0x48; Sun-3 Customer Maintenance Training, Sep 1988,
+    p.2-45, gives one adapter setting for the 450 and 451).  The host
+    sees six byte registers, each pair swapped from the manual's Multibus
+    numbering by the adapter (M p.8):
 
     +0  IOPB relocation high (address bits 31-24)
     +1  IOPB relocation low (bits 23-16)
@@ -43,10 +50,13 @@
     block is (cylinder * heads + head) * sectors + sector under it.
 
     Inferred:
-    - The interrupt vector comes from switches (the drivers never write
-      one), 0x48 for xyc0.
-    - Data on the disk in memory byte order: an image is interchangeable
-      with a SCSI disk's.
+    - Vector 0x49 for the second controller at 0xee48 (SunOS 4.1.1 and
+      NetBSD GENERIC); only 0x48 is in a Sun document.
+    - Disk data in Sun memory byte order, so an image is interchangeable
+      with a SCSI disk's.  Through the adapter the 451 sees each VMEbus
+      word straight and writes its low byte first, so a real SMD pack
+      probably holds the bytes of each word swapped (schematic sheet 6);
+      only an image read off a real pack would show the difference.
     - Timing: an Eagle-class drive, 3961 rpm and 46 sectors a track, about
       330 us a sector, no seek or rotational delay.
     - Read Header/Data/ECC, the format commands and the maintenance
@@ -142,7 +152,7 @@ INPUT_PORTS_START(xylogics451)
 	PORT_CONFSETTING(0x0e, "7")
 INPUT_PORTS_END
 
-DEFINE_DEVICE_TYPE(VME_XYLOGICS451, vme_xylogics451_device, "vme_xylogics451", "Xylogics 451 SMD Disk Controller")
+DEFINE_DEVICE_TYPE(VME_XYLOGICS451, vme_xylogics451_device, "vme_xylogics451", "Xylogics 451 SMD Disk Controller (VME-Multibus)")
 
 vme_xylogics451_device::vme_xylogics451_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, VME_XYLOGICS451, tag, owner, clock)
