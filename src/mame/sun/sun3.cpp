@@ -1332,6 +1332,20 @@ void sun3_state::cpu_reset_w(int state)
 	if (m_edlc.found())
 		ie_ctrl_w(0);
 	irqctrl_w(0, 0);
+
+	// A CPU reset also drives VMEbus SYSRESET-, a CPU-to-bus jumper option
+	// (Sun-3 Architecture Manual 2.0 p.40, "P"; 2060 CPU Hardware Reference
+	// Table 2-1).  The board in slot 1 is the bus arbiter, which is the
+	// configuration that drives it (inferred: no 3/2xx board manual).
+	if (m_vme.found())
+	{
+		for (device_t &slot : m_vme->subdevices())
+		{
+			device_slot_interface *const intf = dynamic_cast<device_slot_interface *>(&slot);
+			if (intf && intf->get_card_device())
+				intf->get_card_device()->reset();
+		}
+	}
 }
 
 // The watchdog turns a CPU halted by a double bus fault into a reset that
