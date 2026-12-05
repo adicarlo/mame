@@ -33,6 +33,7 @@ protected:
 	virtual void scsi_abort() override;
 	virtual u8 scsi_get_data(int id, int pos) override;
 	virtual void scsi_put_data(int id, int pos, u8 data) override;
+	virtual attotime scsi_data_command_delay() override { return scsi_command_decode_time(); }
 
 	// command handling
 	void handle_inquiry(const u8 lun);
