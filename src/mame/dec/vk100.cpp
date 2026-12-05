@@ -13,7 +13,6 @@
                 the tests are described on page 6-5 thru 6-8 of the tech reference
                 * hook up the bresenham DU/DVM/ERR stuff, currently only simple directional vectors work
                 * hook up the vector and sync proms to the sync counter
-                * figure out how the erase prom actually works at a hardware level
                 * redump the vector prom, the first two bytes look bad
               * figure out the correct meaning of systat b register - needed for communications selftest
               * hook up smc com5016t baud generator to i8251 rx and tx clocks - begun
@@ -176,6 +175,7 @@ public:
 		m_crtc(*this, "crtc"),
 		m_speaker(*this, "beeper"),
 		m_uart(*this, "i8251"),
+		m_rs232(*this, RS232_TAG),
 
 		m_capsshift(*this, "CAPSSHIFT"),
 		m_dipsw(*this, "SWITCHES"),
@@ -198,6 +198,7 @@ public:
 
 private:
 	virtual void machine_start() override ATTR_COLD;
+	virtual void machine_reset() override ATTR_COLD;
 	virtual void video_start() override ATTR_COLD;
 
 	void vk100_mem(address_map &map) ATTR_COLD;
@@ -218,9 +219,20 @@ private:
 
 	TIMER_CALLBACK_MEMBER(execute_vg);
 	void crtc_vsync(int state);
+	void crtc_de(int state);
 	void i8251_rxrdy_int(int state);
 	void i8251_txrdy_int(int state);
-	[[maybe_unused]] void i8251_rts(int state);
+	void i8251_txd(int state) { m_txd = state; serial_route(); }
+	void i8251_rts(int state) { m_rts = state; serial_route(); }
+	void rs232_rxd(int state) { m_rs232_rxd = state; serial_route(); }
+	void rs232_cts(int state) { m_rs232_cts = state; serial_route(); }
+	void rs232_dsr(int state) { m_ADSR = state; }
+	void serial_route();
+	// X' (through the translate PROM) for bits 9-2, X for bits 1-0
+	uint16_t x_final() const { return m_trans[(m_vgX & 0x3fc) >> 2] << 2 | (m_vgX & 3); }
+	// the 16-bit VRAM word the 6845 refreshes (TM page 5-23): a13-a0 are
+	// MA11-MA6, RA1, RA0, MA5-MA0
+	static uint16_t crtc_word(uint16_t ma, uint8_t ra) { return ((ma & 0xfc0) << 2) | ((ra & 3) << 6) | (ma & 0x3f); }
 	uint8_t vram_read();
 	uint8_t vram_attr_read();
 	MC6845_UPDATE_ROW(crtc_update_row);
@@ -230,6 +242,7 @@ private:
 	required_device<mc6845_device> m_crtc;
 	required_device<beep_device> m_speaker;
 	required_device<i8251_device> m_uart;
+	required_device<rs232_port_device> m_rs232;
 
 	required_ioport m_capsshift;
 	required_ioport m_dipsw;
@@ -254,6 +267,7 @@ private:
 	uint8_t* m_vector;
 	uint8_t* m_ras_erase;
 	uint8_t m_dir_a6; // latched a6 of dir rom
+	uint8_t m_vgWrite; // dir rom D4 from the last step: write in this cycle
 	uint8_t m_cout; // carry out from vgERR adder
 	uint8_t m_vsync; // vsync pin of crtc
 	uint16_t m_vgX; // 12 bit X value for vector draw position
@@ -274,6 +288,8 @@ private:
 	uint8_t m_vgGO; // activated on next SYNC pulse after EXEC
 	uint8_t m_ACTS;
 	uint8_t m_ADSR;
+	uint8_t m_txd, m_rts;       // 8251 outputs
+	uint8_t m_rs232_rxd, m_rs232_cts;
 	required_ioport_array<16> m_col_array;
 };
 
@@ -301,8 +317,7 @@ private:
 // returns one nybble from vram array based on X and Y regs
 uint8_t vk100_state::vram_read()
 {
-	// XFinal is (X'&0x3FC)|(X&0x3)
-	uint16_t XFinal = m_trans[(m_vgX&0x3FC)>>2]<<2|(m_vgX&0x3); // appears correct
+	uint16_t const XFinal = x_final();
 	// EA is the effective ram address for a 16-bit block
 	uint16_t EA = ((m_vgY&0x1FE)<<5)|(XFinal>>4); // appears correct
 	// block is the 16 bit block directly (note EA has to be <<1 to correctly index a byte)
@@ -315,8 +330,7 @@ uint8_t vk100_state::vram_read()
 // returns the attribute nybble for the current pixel based on X and Y regs
 uint8_t vk100_state::vram_attr_read()
 {
-	// XFinal is (X'&0x3FC)|(X&0x3)
-	uint16_t XFinal = m_trans[(m_vgX&0x3FC)>>2]<<2|(m_vgX&0x3); // appears correct
+	uint16_t const XFinal = x_final();
 	// EA is the effective ram address for a 16-bit block
 	uint16_t EA = ((m_vgY&0x1FE)<<5)|(XFinal>>4); // appears correct
 	// block is the 16 bit block directly (note EA has to be <<1 to correctly index a byte)
@@ -329,8 +343,7 @@ uint8_t vk100_state::vram_attr_read()
 // writes one nybble to vram array based on X and Y regs, and updates the attrib ram if needed
 void vk100_state::vram_write(uint8_t data)
 {
-	// XFinal is (X'&0x3FC)|(X&0x3)
-	uint16_t XFinal = m_trans[(m_vgX&0x3FC)>>2]<<2|(m_vgX&0x3); // appears correct
+	uint16_t const XFinal = x_final();
 	// EA is the effective ram address for a 16-bit block
 	uint16_t EA = ((m_vgY&0x1FE)<<5)|(XFinal>>4); // appears correct
 	// block is the 16 bit block directly (note EA has to be <<1 to correctly index a byte)
@@ -370,67 +383,71 @@ void vk100_state::vram_write(uint8_t data)
  *            \--------- UNUSED, always 0
  * The VT125 prom @ E41 is literally identical to this, the same exact part: 23-059B1
  */
+// One memory cycle of the vector generator.  A vector is DU+1 cycles.  Each
+// one adds ERR + DVM + 1 for C OUT, reads the nybble at X,Y, writes it back
+// through the pattern ROM if the direction PROM enabled the write at the
+// step before, and (vectors only, from the second cycle on) shifts the
+// pattern.  Then, except in the last cycle, ERR takes the sum (plus DU on a
+// borrow) and the direction PROM, addressed by its own D5 fed back, Y0,
+// C OUT and DIR, steps X and Y: D0 /ENA X, D1 /ENA Y (active low), D3 X
+// down, D2 Y down, D4 enables the next cycle's write.  DIR 0-7 are fixed
+// directions, 8-F octants that step diagonally on a borrow.
+//
+// Inferred from the sequencer and sync PROMs (23-058B1, 23-297A1) and
+// checked against the VT125's vector generator self-test, which uses the
+// same direction PROM; see dec/vt125_mono.cpp.
 TIMER_CALLBACK_MEMBER(vk100_state::execute_vg)
 {
-	m_cout = 1; // hack for now
-	uint8_t dirbyte = m_dir[(m_dir_a6<<6)|((m_vgY&1)<<5)|(m_cout<<4)|VG_DIR];
-#ifdef DEBUG_VG_STATE
-	static const char *const vg_functions[] = { "Move", "Dot", "Vector", "Erase" };
-	fprintf(stderr, "VGMODE: %s; DIR: A:%02x; D:%02x; X: %03X; Y: %03X; DownCount: %02X\n", vg_functions[m_VG_MODE], ((m_dir_a6<<6)|((m_vgY&1)<<5)|(m_cout<<4)|VG_DIR), dirbyte, m_vgX, m_vgY, m_vgDownCount);
-#endif
-	m_dir_a6 = m_vgGO?((dirbyte&0x20)>>5):1;
-	if (dirbyte&2) // ena_x is active
+	uint8_t const thisNyb = vram_read();
+	auto const pattern_write = [this, thisNyb] ()
 	{
-		if (dirbyte&0x80) m_vgX--;
-		else m_vgX++;
-	}
-	if (dirbyte&1) // ena_y is active
-	{
-		if (dirbyte&0x40) m_vgY--;
-		else m_vgY++;
-	}
-	if (dirbyte&0x10) m_vgDownCount--; // decrement the down counter
-	uint8_t thisNyb = vram_read(); // read in the nybble
-	// pattern rom addressing is a complex mess. see the pattern rom def later in this file.
-	uint8_t newNyb = m_pattern[((m_vgPAT&m_vgPAT_Mask)?0x200:0)|((VG_WOPS&7)<<6)|((m_vgX&3)<<4)|thisNyb]; // calculate new nybble based on pattern rom
-	// finally write the block back to ram depending on the VG_MODE (sort of a hack until we get the vector and sync and dir roms all hooked up)
-	// but only do it if the direction rom said so!
+		vram_write(m_pattern[((m_vgPAT & m_vgPAT_Mask) ? 0x200 : 0) | ((VG_WOPS & 7) << 6) | ((m_vgX & 3) << 4) | thisNyb]);
+	};
+
 	switch (m_VG_MODE)
 	{
-		case 0: // move; adjusts the x and y but doesn't write anything. do nothing
-			break;
-		case 1: // dot: only write the LAST pixel in the chain? TODO: some fallthrough magic here?
-			if ((m_vgDownCount) == 0x00)
-			{
-				if (dirbyte&0x10) vram_write(newNyb); // write out the modified nybble
-			}
-			break;
-		case 2: // vec: draw the vector
-				if (dirbyte&0x10) vram_write(newNyb); // write out the modified nybble
-			break;
-		case 3: // er: erase: special case here: wipe the entire screen (except for color/attrib?) and then set done.
-			for (int i = 0; i < 0x8000; i++)
-			{
-				if (!(i&1)) // avoid stomping attribute
-					m_vram[i] = m_vram[i]&0xF0;
-				else // (i&1)
-					m_vram[i] = 0;
-			}
-			m_vgGO = 0; // done
-			break;
+	case 1: // dot: the pixel at X,Y, once
+		pattern_write();
+		m_vgGO = 0;
+		return;
+
+	case 3: // erase: done by the display refresh (crtc_de) until EX with D0 = 0
+		return;
 	}
-	if ((m_vgDownCount) == 0x00) m_vgGO = 0; // check if the down counter hit terminal count (0), if so we're done.
-	if (((++m_vgPMUL_Count)&0xF)==0) // if pattern multiplier counter overflowed
+
+	unsigned const sum = (m_vgERR & 0xff) + VG_DVM + 1;
+	m_cout = BIT(sum, 8);
+	bool const first = (m_vgDownCount == VG_DU);
+	if (m_VG_MODE == 2 && m_vgWrite)
+		pattern_write();
+	if (m_VG_MODE == 2 && !first && ((++m_vgPMUL_Count) & 0xf) == 0) // pattern multiplier counter overflowed
 	{
 		m_vgPMUL_Count = m_vgPMUL; // reload counter
 		m_vgPAT_Mask >>= 1; // shift the mask
 		if (m_vgPAT_Mask == 0) m_vgPAT_Mask = 0x80; // reset mask if it hits 0
 	}
-	if (m_vgGO)
+	if (m_vgDownCount == 0)
 	{
-		// /3/12/2 is correct. the sync counter is clocked by the dot clock, despite the error on figure 5-21
-		m_vg_timer->adjust(attotime::from_hz(XTAL(45'619'200)/3/12/2));
+		m_vgGO = 0;
+		return;
 	}
+
+	m_vgERR = (sum + (m_cout ? 0 : VG_DU)) & 0xff;
+	uint8_t const dirbyte = m_dir[(m_dir_a6 << 6) | ((m_vgY & 1) << 5) | (m_cout << 4) | (VG_DIR & 0x0f)];
+#ifdef DEBUG_VG_STATE
+	static const char *const vg_functions[] = { "Move", "Dot", "Vector", "Erase" };
+	fprintf(stderr, "VGMODE: %s; DIR: D:%02x; X: %03X; Y: %03X; DownCount: %02X\n", vg_functions[m_VG_MODE], dirbyte, m_vgX, m_vgY, m_vgDownCount);
+#endif
+	if (!BIT(dirbyte, 0))
+		m_vgX = (m_vgX + (BIT(dirbyte, 3) ? -1 : 1)) & 0xfff;
+	if (!BIT(dirbyte, 1))
+		m_vgY = (m_vgY + (BIT(dirbyte, 2) ? -1 : 1)) & 0xfff;
+	m_vgWrite = BIT(dirbyte, 4);
+	m_dir_a6 = BIT(dirbyte, 5);
+	m_vgDownCount--;
+
+	// /3/12/2 is correct. the sync counter is clocked by the dot clock, despite the error on figure 5-21
+	m_vg_timer->adjust(attotime::from_hz(XTAL(45'619'200)/3/12/2));
 }
 
 /* ports 0x40 and 0x41: load low and high bytes of vector gen X register */
@@ -481,6 +498,7 @@ void vk100_state::vgERR(uint8_t data)
 void vk100_state::vgSOPS(uint8_t data)
 {
 	m_vgSOPS = data;
+	serial_route();
 #ifdef VG40_VERBOSE
 	static const char *const serialDest[4] = { "EIA232", "20ma", "Hardcopy", "Loopback/test" };
 	logerror("VG: 0x45: SOPS Reg loaded with %02X: Background KGRB: %d%d%d%d, Blink: %d, Serial select: %s, Reverse BG/FG: %d\n", m_vgSOPS, (m_vgSOPS>>7)&1, (m_vgSOPS>>6)&1, (m_vgSOPS>>5)&1, (m_vgSOPS>>4)&1, (m_vgSOPS>>3)&1, serialDest[(m_vgSOPS>>1)&3], m_vgSOPS&1);
@@ -548,11 +566,21 @@ void vk100_state::vgEX(offs_t offset, uint8_t data)
 	logerror("VG Execute %s 0x%02X written with %d\n", ex_functions[offset&3], 0x67+offset, data);
 	//fprintf(stderr, "VG Execute %s 0x%02X written with %d\n", ex_functions[offset&3], 0x67+offset, data);
 #endif
+	// GO is clocked from D0: the firmware writes 01 to start every function
+	// and 00 to end an erase (3E61), as on the VT125 (E38).  Inferred.
+	if (!BIT(data, 0))
+	{
+		m_vgGO = 0;
+		m_vg_timer->adjust(attotime::never);
+		return;
+	}
 	m_vgPMUL_Count = m_vgPMUL; // load PMUL_Count
 	m_vgPAT_Mask = 0x80;
 	m_vgDownCount = VG_DU; // set down counter to length of major vector
 	m_VG_MODE = offset&3;
 	m_vgGO = 1;
+	m_vgWrite = 0;
+	m_dir_a6 = 1;
 	m_vg_timer->adjust(attotime::zero);
 }
 
@@ -936,6 +964,7 @@ void vk100_state::machine_start()
 	m_l2_led = 1;
 	m_vsync = 0;
 	m_dir_a6 = 1;
+	m_vgWrite = 0;
 	m_cout = 0;
 	m_vgX = 0;
 	m_vgY = 0;
@@ -954,6 +983,8 @@ void vk100_state::machine_start()
 	m_vgGO = 0;
 	m_ACTS = 1;
 	m_ADSR = 1;
+	m_txd = m_rts = 1;
+	m_rs232_rxd = m_rs232_cts = 1;
 
 	m_vg_timer = timer_alloc(FUNC(vk100_state::execute_vg), this);
 	// TODO: figure out the best way to bring up the i8251 timers
@@ -962,10 +993,45 @@ void vk100_state::machine_start()
 	//m_i8251_sync_timer = timer_alloc(FUNC(vk100_state::i8251_sync), this);
 }
 
+void vk100_state::machine_reset()
+{
+	// the 8251's CTS is grounded in every SOPS routing (vgSOPS table)
+	m_uart->write_cts(0);
+}
+
 void vk100_state::crtc_vsync(int state)
 {
 	m_maincpu->set_input_line(I8085_RST75_LINE, state? ASSERT_LINE : CLEAR_LINE);
 	m_vsync = state;
+}
+
+// ERASE (EX ER).  The vector PROM holds ERASE L and WRITE L in erase mode and
+// never asserts DONE L, so GO stays set until the firmware ends it, five
+// frames later.  ERASE L forces the sync PROM to the display refresh, which
+// addresses each word in turn, and drives A7 of the RAS/ERASE PROM
+// (23-573A2) low.  That half of the PROM enables all three pixel nybbles
+// unless X'3-2 is 3, and the attribute nybble too when the register file,
+// held on WOPS, has D3 (attribute change) set.
+//
+// Inferred: the pixels are written as 0 and the attribute as WOPS D7-D4, as
+// for a vector; and each displayed line is erased as the 6845 starts it
+// (the hardware refresh also runs through the blanking intervals).
+void vk100_state::crtc_de(int state)
+{
+	if (!state || !m_vgGO || m_VG_MODE != 3)
+		return;
+
+	uint8_t const we = m_ras_erase[(BIT(VG_WOPS, 3) << 2) | BIT(x_final(), 2, 2)];
+	uint16_t const keep = (BIT(we, 0) ? 0xf000 : 0) | (BIT(we, 1) ? 0x000f : 0) | (BIT(we, 2) ? 0x00f0 : 0) | (BIT(we, 3) ? 0x0f00 : 0);
+	uint16_t const fill = ((VG_WOPS & 0xf0) << 8) & ~keep;
+	uint16_t const ea = crtc_word(m_crtc->get_ma(), m_crtc->get_ra());
+	for (int i = 0; i < 64; i++)
+	{
+		unsigned const a = ((ea + i) & 0x3fff) << 1;
+		uint16_t const block = (((m_vram[a] << 8) | m_vram[a + 1]) & keep) | fill;
+		m_vram[a] = block >> 8;
+		m_vram[a + 1] = block & 0xff;
+	}
 }
 
 void vk100_state::i8251_rxrdy_int(int state)
@@ -978,11 +1044,17 @@ void vk100_state::i8251_txrdy_int(int state)
 	m_maincpu->set_input_line(I8085_RST55_LINE, state?ASSERT_LINE:CLEAR_LINE);
 }
 
-void vk100_state::i8251_rts(int state)
+// SOPS SL1/SL0 route the 8251 (see the table at vgSOPS).  Only the EIA
+// port J6 is emulated: on 20 mA (J1) and hardcopy (J7) the 8251 receives
+// a marking line, and on the hardcopy port ACTS reads J7 /DCTS, which is
+// taken as off.
+void vk100_state::serial_route()
 {
-	logerror("callback: RTS state changed to %d\n", state);
-	// TODO: only change this during loopback mode!
-	m_ACTS = state;
+	unsigned const sl = BIT(m_vgSOPS, 1, 2);
+	m_uart->write_rxd((sl == 3) ? m_txd : (sl == 0) ? m_rs232_rxd : 1);
+	m_rs232->write_txd((sl == 0) ? m_txd : 1);
+	m_rs232->write_rts((sl == 0) ? m_rts : 1);
+	m_ACTS = BIT(sl, 0) ? m_rts : (sl == 0) ? m_rs232_cts : 1;
 }
 
 void vk100_state::video_start()
@@ -1005,11 +1077,7 @@ MC6845_UPDATE_ROW( vk100_state::crtc_update_row )
 	0x000000, 0x0000FF, 0xFF0000, 0xFF00FF, 0x00FF00, 0x00FFFF, 0xFFFF00, 0xFFFFFF,
 	0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000, 0x000000 };
 	//printf("y=%d, ma=%04x, ra=%02x, x_count=%02x ", y, ma, ra, x_count);
-	/* figure out ram address based on tech manual page 5-23:
-	 * real address to 16-bit chunk a13  a12  a11 a10 a9  a8  a7  a6  a5  a4  a3  a2  a1  a0
-	 * crtc input                  MA11 MA10 MA9 MA8 MA7 MA6 RA1 RA0 MA5 MA4 MA3 MA2 MA1 MA0
-	 */
-	uint16_t EA = ((ma&0xfc0)<<2)|((ra&0x3)<<6)|(ma&0x3F);
+	uint16_t const EA = crtc_word(ma, ra);
 	// display the 64 different 12-bit-wide chunks
 	for (int i = 0; i < 64; i++)
 	{
@@ -1043,18 +1111,20 @@ void vk100_state::vk100(machine_config &config)
 	m_crtc->set_char_width(12);
 	m_crtc->set_update_row_callback(FUNC(vk100_state::crtc_update_row));
 	m_crtc->out_vsync_callback().set(FUNC(vk100_state::crtc_vsync));
+	m_crtc->out_de_callback().set(FUNC(vk100_state::crtc_de));
 
 	/* i8251 uart */
 	I8251(config, m_uart);
-	m_uart->txd_handler().set(RS232_TAG, FUNC(rs232_port_device::write_txd));
+	m_uart->txd_handler().set(FUNC(vk100_state::i8251_txd));
 	m_uart->dtr_handler().set(RS232_TAG, FUNC(rs232_port_device::write_dtr));
-	m_uart->rts_handler().set(RS232_TAG, FUNC(rs232_port_device::write_rts));
+	m_uart->rts_handler().set(FUNC(vk100_state::i8251_rts));
 	m_uart->rxrdy_handler().set(FUNC(vk100_state::i8251_rxrdy_int));
 	m_uart->txrdy_handler().set(FUNC(vk100_state::i8251_txrdy_int));
 
-	rs232_port_device &rs232(RS232_PORT(config, RS232_TAG, default_rs232_devices, nullptr));
-	rs232.rxd_handler().set(m_uart, FUNC(i8251_device::write_rxd));
-	rs232.dsr_handler().set(m_uart, FUNC(i8251_device::write_dsr));
+	rs232_port_device &rs232(RS232_PORT(config, m_rs232, default_rs232_devices, nullptr));
+	rs232.rxd_handler().set(FUNC(vk100_state::rs232_rxd));
+	rs232.cts_handler().set(FUNC(vk100_state::rs232_cts));
+	rs232.dsr_handler().set(FUNC(vk100_state::rs232_dsr));
 
 	com8116_device &dbrg(COM8116(config, COM5016T_TAG, 5.0688_MHz_XTAL));
 	dbrg.fr_handler().set(m_uart, FUNC(i8251_device::write_rxc));
@@ -1192,6 +1262,9 @@ ROM_START( vk100 )
 
 	ROM_REGION( 0x100, "vector", ROMREGION_ERASEFF )
 	// WARNING: it is possible that the first two bytes of this prom are bad!
+	// They are erase-mode states; the other erase rows (40, 80, C0) read 9E 9E
+	// there, and 00 would assert DONE L, ending an erase the firmware times
+	// itself.
 	// The PROM on andy's board appears to be damaged, this will need to be redumped from another board.
 	/* this is the "VECTOR ROM" (256*8, 82s135) which runs the vector generator state machine
 	 * the vector rom bits are complex and are unfortunately poorly documented

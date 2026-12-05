@@ -7,9 +7,7 @@
         29/04/2009 Preliminary driver.
 
         TODO: some video attributes are not fully supported yet
-        TODO: support for the on-AVO character set ROMs
-        TODO: finish support for the on-CPU board alternate character set ROM
-        TODO: STP (standard terminal port) bus for VT1XX-AC and VT125
+        TODO: STP (standard terminal port) options beyond the VT1XX-AC (VT125)
 
         An enormous amount of useful info can be derived from the VT125 technical manual:
         http://www.bitsavers.org/pdf/dec/terminal/vt100/EK-VT100-TM-003_VT100_Technical_Manual_Jul82.pdf starting on page 6-70, pdf page 316
@@ -40,15 +38,19 @@
 
 #include "bus/rs232/rs232.h"
 #include "cpu/i8085/i8085.h"
-#include "cpu/z80/z80.h"
 #include "machine/ay31015.h"
+#include "machine/clock.h"
 #include "machine/com8116.h"
 #include "machine/er1400.h"
 #include "machine/i8251.h"
-#include "machine/input_merger.h"
 #include "machine/ins8250.h"
 #include "machine/rstbuf.h"
+#include "vt100_altchar.h"
+#include "vt100_avo.h"
+#include "vt100_gport.h"
 #include "vt100_kbd.h"
+#include "vt100_stp.h"
+#include "vt125_cable.h"
 #include "vtvideo.h"
 #include "screen.h"
 
@@ -73,7 +75,12 @@ public:
 		m_printer_uart(*this, "printuart"),
 		m_p_ram(*this, "p_ram"),
 		m_attr_ram(*this, "attr_ram"),
-		m_phosphor(*this, "phosphor")
+		m_phosphor(*this, "phosphor"),
+		m_avo(*this, "avo"),
+		m_stp(*this, "stp"),
+		m_graphics(*this, "graphics"),
+		m_localclk(*this, "localclk"),
+		m_altchar(*this, "altchar")
 	{
 	}
 
@@ -82,14 +89,13 @@ public:
 	void vt101(machine_config &config) ATTR_COLD;
 	void vt102(machine_config &config) ATTR_COLD;
 	void vt105(machine_config &config) ATTR_COLD;
+	void vt125(machine_config &config) ATTR_COLD;
 	void vt180(machine_config &config) ATTR_COLD;
 
 private:
 	// Options fitted to this model, reported to the firmware through the
 	// flag buffer (E42).  flags_r() turns them into the bus bits.
-	static constexpr u8 OPT_AVO = 0x01; // Advanced Video Option
-	static constexpr u8 OPT_GRAPHICS = 0x02; // VT105 waveform graphics board
-	static constexpr u8 OPT_STP = 0x04; // option on the Standard Terminal Port
+	static constexpr u8 OPT_AVO = 0x01; // AVO built onto the VT102/VT131 board; the VT100's is the slot
 
 	required_device<cpu_device> m_maincpu;
 	required_device<vt100_video_device> m_crtc;
@@ -104,12 +110,21 @@ private:
 	optional_shared_ptr<u8> m_attr_ram; // VT102/VT131 only
 
 	required_ioport m_phosphor;
+	optional_device<vt100_avo_slot_device> m_avo; // VT100 board AVO connector (J1)
+	optional_device<vt100_stp_slot_device> m_stp; // VT100 board Standard Terminal Port (J3)
+	optional_device<vt100_gport_slot_device> m_graphics; // VT100 board graphics connector (J2)
+	optional_device<clock_device> m_localclk; // LOCAL CLK to the STP
+	required_device<vt100_altchar_slot_device> m_altchar; // alternate character ROM socket (E9; E4 on the VT101/VT102)
 	u8 m_options = 0; // set by each model's machine config
 	bool m_even_field_high = false; // VT101/VT102 board wires EVEN FIELD L to +5 V
 
+	u8 m_modem = 0xf0; // modem buffer inputs: CD, RI, SPDI, CTS in D4-D7
+
 	u8 flags_r();
 	u8 modem_r();
+	template <u32 Bit> void modem_w(int state) { m_modem = (m_modem & ~(1 << Bit)) | (state << Bit); }
 	void nvr_latch_w(u8 data);
+	void brightness_w(u8 data);
 	u8 printer_r(offs_t offset);
 	void printer_w(offs_t offset, u8 data);
 	u8 video_ram_r(offs_t offset);
@@ -125,32 +140,23 @@ private:
 	void vt102_mem(address_map &map) ATTR_COLD;
 	void vt100_io(address_map &map) ATTR_COLD;
 	void vt102_io(address_map &map) ATTR_COLD;
-	void stp_mem(address_map &map) ATTR_COLD;
-	void stp_io(address_map &map) ATTR_COLD;
-	void vt180_mem(address_map &map) ATTR_COLD;
-	void vt180_io(address_map &map) ATTR_COLD;
 };
 
 
 
 
+// VT100 terminal controller: E31 decodes A10-A13 only, so ROM and RAM repeat
+// every 16K; 2C00-3FFF is the AVO's (open bus without it), and so is
+// 8000-BFFF when it is fitted (it asserts MEM DISABLE there).  E31 and the
+// lines to it are on MP-00633 terminal controller sheets (74LS139: A12/A13,
+// then A10/A11 for the RAM; no A14/A15 anywhere); TM-003 4.2.5.5 likewise
+// says the board ignores A14 and A15.
 void vt100_state::vt100_mem(address_map &map)
 {
 	map.unmap_value_high();
-	map(0x0000, 0x1fff).rom();  // ROM ( 4 * 2K)
-	map(0x2000, 0x3fff).ram().share("p_ram"); // Screen and scratch RAM
-	//map(0x3000, 0x3fff).ram();  // AVO Attribute RAM (4 bits wide)
-	// 0x4000, 0x7fff is unassigned
-	map(0x8000, 0x9fff).rom();  // Program memory expansion ROM (4 * 2K)
-	map(0xa000, 0xbfff).rom();  // Program memory expansion ROM (1 * 8K)
-	// 0xc000, 0xffff is unassigned
-}
-
-void vt100_state::vt180_mem(address_map &map)
-{
-	map.unmap_value_high();
-	map(0x0000, 0x1fff).rom();
-	map(0x2000, 0xffff).ram();
+	map(0x0000, 0x1fff).mirror(0xc000).rom();  // ROM ( 4 * 2K)
+	map(0x2000, 0x2bff).mirror(0xc000).ram().share(m_p_ram); // Screen and scratch RAM
+	map(0x2c00, 0x3fff).mirror(0xc000).noprw(); // AVO connector; the card installs over it
 }
 
 // VT101/VT102/VT131 board (5414185), from MP-01066, the VT101 Family Field
@@ -190,12 +196,6 @@ void vt100_state::vt102_mem(address_map &map)
 	map(0x8000, 0xbfff).mirror(0x4000).rom();
 }
 
-void vt100_state::vt180_io(address_map &map)
-{
-	map.unmap_value_high();
-	map.global_mask(0xff);
-}
-
 // Flag buffer E42, read at port 42 (basic video schematic D-CS-5413009):
 // 0 - XMIT flag H
 // 1 - Advanced Video L: low when an AVO is fitted.  The VT100 and VT101
@@ -217,9 +217,12 @@ u8 vt100_state::flags_r()
 
 	ret |= m_pusart->txrdy_r();
 	// ADVANCED VIDEO L and GRAPHICS FLAG L read high when nothing drives them
-	ret |= (m_options & OPT_AVO) ? 0 : 0x02;
-	ret |= (m_options & OPT_GRAPHICS) ? 0 : 0x04;
-	ret |= (m_options & OPT_STP) ? 0x08 : 0;
+	// on the VT100 board the AVO is a card on J1; the VT101/VT102 boards
+	// say whether theirs is built in
+	bool const avo = m_avo ? m_avo->present() : bool(m_options & OPT_AVO);
+	ret |= avo ? 0 : 0x02;
+	ret |= (m_graphics && !m_graphics->flag_r()) ? 0 : 0x04;
+	ret |= (m_stp && m_stp->present()) ? 0x08 : 0; // OPTION PRESENT H
 	ret |= m_even_field_high ? 0x10 : 0;
 	ret |= !m_nvr->data_r() << 5;
 	ret |= m_crtc->lba7_r() << 6;
@@ -229,14 +232,7 @@ u8 vt100_state::flags_r()
 
 u8 vt100_state::modem_r()
 {
-	u8 ret = 0x0f;
-
-	ret |= m_rs232->cts_r() << 7;
-	ret |= m_rs232->si_r() << 6;
-	ret |= m_rs232->ri_r() << 5;
-	ret |= m_rs232->dcd_r() << 4;
-
-	return ret;
+	return m_modem | 0x0f;
 }
 
 void vt100_state::nvr_latch_w(u8 data)
@@ -249,8 +245,24 @@ void vt100_state::nvr_latch_w(u8 data)
 	// C2 is used to disable pullup on data line
 	m_nvr->data_w(BIT(data, 2) ? 1 : !BIT(data, 0));
 
-	// SPDS present on pins 11, 19 and 23 of EIA connector
-	m_rs232->write_spds(BIT(data, 5));
+	// SPDS, on pins 11, 19 and 23 of the EIA connector; on the VT100 board
+	// it passes through the STP
+	if (m_stp)
+		m_stp->write<vt100_stp_slot_device::TC_SPDS>(BIT(data, 5));
+	else
+		m_rs232->write_spds(BIT(data, 5));
+}
+
+void vt100_state::brightness_w(u8 data)
+{
+	m_crtc->brightness_w(data);
+
+	// D5 of the same latch is INIT H to the STP (MP-00633 sheet 4) and,
+	// taken to be the same net, to the graphics connector (TM-003 8.1)
+	if (m_stp)
+		m_stp->write<vt100_stp_slot_device::TC_INIT>(BIT(data, 5));
+	if (m_graphics)
+		m_graphics->init_w(BIT(data, 5));
 }
 
 void vt100_state::vt100_io(address_map &map)
@@ -266,7 +278,7 @@ void vt100_state::vt100_io(address_map &map)
 	// 0x42 Flags buffer
 	map(0x42, 0x42).r(FUNC(vt100_state::flags_r));
 	// 0x42 Brightness D/A latch
-	map(0x42, 0x42).w(m_crtc, FUNC(vt100_video_device::brightness_w));
+	map(0x42, 0x42).w(FUNC(vt100_state::brightness_w));
 	// 0x62 NVR latch
 	map(0x62, 0x62).w(FUNC(vt100_state::nvr_latch_w));
 	// 0x82 Keyboard UART data
@@ -275,8 +287,8 @@ void vt100_state::vt100_io(address_map &map)
 	map(0xa2, 0xa2).w(m_crtc, FUNC(vt100_video_device::dc012_w));
 	// 0xC2 Video processor DC011
 	map(0xc2, 0xc2).w(m_crtc, FUNC(vt100_video_device::dc011_w));
-	// 0xE2 Graphics port
-	// map(0xe2, 0xe2)
+	// 0xE2 Graphics port (GRAPHIC WRITE L to J2)
+	map(0xe2, 0xe2).lw8(NAME([this] (u8 data) { if (m_graphics) m_graphics->write(data); }));
 }
 
 u8 vt100_state::printer_r(offs_t offset)
@@ -349,6 +361,22 @@ void vt100_state::machine_start()
 
 	m_pusart->write_cts(0);
 
+	save_item(NAME(m_modem));
+
+	// LOCAL CLK only matters to an STP option; don't run it for nothing
+	if (m_localclk && !m_stp->present())
+		m_localclk->set_clock(0);
+
+	// the VT125's two boards, on the graphics connector and in the STP,
+	// talk over their own cable
+	auto *const mono = m_graphics ? dynamic_cast<vt125_mono_cable_interface *>(m_graphics->get_card_device()) : nullptr;
+	auto *const paddle = m_stp ? dynamic_cast<vt125_paddle_cable_interface *>(m_stp->get_card_device()) : nullptr;
+	if (mono && paddle)
+	{
+		mono->connect(*paddle);
+		paddle->connect(*mono);
+	}
+
 	if (m_printer_uart.found())
 	{
 		auto *printer_port = subdevice<rs232_port_device>("printer");
@@ -365,10 +393,13 @@ void vt100_state::machine_reset()
 u8 vt100_state::video_ram_r(offs_t offset)
 {
 	// The video fetches from 2000 up: characters below 3000 and their
-	// attributes 1000 above them.  On the VT102/VT131 the attributes are in
-	// their own RAM.  Past the end of the RAM a model has fitted, return all
-	// ones as for an empty bus (an assumption, see vt101_mem); the attribute
-	// bits are active low, so that means no attributes.
+	// attributes 1000 above them.  On the VT100 board, 2C00-3FFF is on the
+	// AVO connector; on the VT102/VT131 the attributes are in their own RAM.
+	// Past the end of the RAM a model has fitted, return all ones as for an
+	// empty bus (an assumption, see vt101_mem); the attribute bits are active
+	// low, so that means no attributes.
+	if (m_avo && (offset >= m_p_ram.bytes()))
+		return m_avo->video_r(offset);
 	if (m_attr_ram && (offset >= 0x1000))
 		return attr_ram_r(offset & 0x0fff);
 	return (offset < m_p_ram.bytes()) ? m_p_ram[offset] : 0xff;
@@ -396,8 +427,8 @@ void vt100_state::uart_clock_w(u8 data)
 static const gfx_layout vt100_charlayout =
 {
 	8, 16,                  /* 8 x 16 characters */
-	256,                    /* 2 x 128 characters */
-	1,                  /* 1 bits per pixel */
+	128,                    /* 128 characters; 128-255 are the alternate character ROM socket */
+	1,                      /* 1 bits per pixel */
 	{ 0 },                  /* no bitplanes */
 	/* x offsets */
 	{ 0, 1, 2, 3, 4, 5, 6, 7 },
@@ -412,13 +443,16 @@ GFXDECODE_END
 
 void vt100_state::vt100(machine_config &config)
 {
-	m_options = OPT_AVO;
-
 	/* basic machine hardware */
 	I8080(config, m_maincpu, XTAL(24'883'200) / 9);
 	m_maincpu->set_addrmap(AS_PROGRAM, &vt100_state::vt100_mem);
 	m_maincpu->set_addrmap(AS_IO, &vt100_state::vt100_io);
 	m_maincpu->set_irq_acknowledge_callback("rstbuf", FUNC(rst_pos_buffer_device::inta_cb));
+
+	VT100_AVO_SLOT(config, m_avo, vt100_avo_options, "avo");
+	m_avo->set_space(m_maincpu, AS_PROGRAM);
+
+	VT100_GPORT_SLOT(config, m_graphics, vt100_gport_options, nullptr, "screen");
 
 	/* video hardware */
 	screen_device &screen(SCREEN(config, "screen").set_color(rgb_t::green()));
@@ -435,24 +469,56 @@ void vt100_state::vt100(machine_config &config)
 	VT100_VIDEO(config, m_crtc, XTAL(24'073'400));
 	m_crtc->set_screen("screen");
 	m_crtc->set_chargen("chargen");
+	m_crtc->set_graphics_callback(m_graphics, FUNC(vt100_gport_slot_device::scan));
+	m_crtc->set_altchar_callback(m_altchar, FUNC(vt100_altchar_slot_device::read));
+	VT100_ALTCHAR_SLOT(config, m_altchar, vt100_altchar_options, nullptr);
 	m_crtc->ram_rd_callback().set(FUNC(vt100_state::video_ram_r));
 	m_crtc->vert_freq_intr_wr_callback().set(m_rstbuf, FUNC(rst_pos_buffer_device::rst4_w));
 	m_crtc->lba3_lba4_wr_callback().set(FUNC(vt100_state::uart_clock_w));
 	m_crtc->lba7_wr_callback().set(m_nvr, FUNC(er1400_device::clock_w));
 
+	// Every signal between the 8251, the modem buffer and the EIA connector
+	// passes through the STP (J3), which joins each pair when it is empty
+	// (MP-00633 sheet 3; pin names in vt100_stp.h).  The 8251's CTS is
+	// grounded; the line's CTS goes only to the modem buffer.
+	using stp = vt100_stp_slot_device;
 	I8251(config, m_pusart, XTAL(24'883'200) / 9);
-	m_pusart->txd_handler().set(m_rs232, FUNC(rs232_port_device::write_txd));
-	m_pusart->dtr_handler().set(m_rs232, FUNC(rs232_port_device::write_dtr));
-	m_pusart->rts_handler().set(m_rs232, FUNC(rs232_port_device::write_rts));
+	m_pusart->txd_handler().set(m_stp, FUNC(stp::write<stp::TC_TXD>));
+	m_pusart->rts_handler().set(m_stp, FUNC(stp::write<stp::TC_RTS>));
+	m_pusart->dtr_handler().set(m_stp, FUNC(stp::write<stp::TC_DTR>));
 	m_pusart->rxrdy_handler().set(m_rstbuf, FUNC(rst_pos_buffer_device::rst2_w));
 
 	RS232_PORT(config, m_rs232, default_rs232_devices, nullptr);
-	m_rs232->rxd_handler().set(m_pusart, FUNC(i8251_device::write_rxd));
-	m_rs232->dsr_handler().set(m_pusart, FUNC(i8251_device::write_dsr));
+	m_rs232->rxd_handler().set(m_stp, FUNC(stp::write<stp::LINE_RXD>));
+	m_rs232->cts_handler().set(m_stp, FUNC(stp::write<stp::LINE_CTS>));
+	m_rs232->dsr_handler().set(m_stp, FUNC(stp::write<stp::LINE_DSR>));
+	m_rs232->dcd_handler().set(m_stp, FUNC(stp::write<stp::LINE_CD>));
+	m_rs232->ri_handler().set(m_stp, FUNC(stp::write<stp::LINE_RI>));
+	m_rs232->si_handler().set(m_stp, FUNC(stp::write<stp::LINE_SPDI>));
+	m_rs232->txc_handler().set(m_stp, FUNC(stp::write<stp::EXT_TCLK>));
+	m_rs232->rxc_handler().set(m_stp, FUNC(stp::write<stp::EXT_RCLK>));
+
+	VT100_STP_SLOT(config, m_stp, vt100_stp_options, nullptr);
+	m_stp->pin_handler<stp::LINE_TXD>().set(m_rs232, FUNC(rs232_port_device::write_txd));
+	m_stp->pin_handler<stp::LINE_RTS>().set(m_rs232, FUNC(rs232_port_device::write_rts));
+	m_stp->pin_handler<stp::LINE_DTR>().set(m_rs232, FUNC(rs232_port_device::write_dtr));
+	m_stp->pin_handler<stp::LINE_SPDS>().set(m_rs232, FUNC(rs232_port_device::write_spds));
+	m_stp->pin_handler<stp::TC_RXD>().set(m_pusart, FUNC(i8251_device::write_rxd));
+	m_stp->pin_handler<stp::TC_DSR>().set(m_pusart, FUNC(i8251_device::write_dsr));
+	m_stp->pin_handler<stp::TC_CTS>().set(FUNC(vt100_state::modem_w<7>));
+	m_stp->pin_handler<stp::TC_SPDI>().set(FUNC(vt100_state::modem_w<6>));
+	m_stp->pin_handler<stp::TC_RI>().set(FUNC(vt100_state::modem_w<5>));
+	m_stp->pin_handler<stp::TC_CD>().set(FUNC(vt100_state::modem_w<4>));
+	m_stp->pin_handler<stp::INTERNAL_TCLK>().set(m_pusart, FUNC(i8251_device::write_txc));
+	m_stp->pin_handler<stp::INTERNAL_RCLK>().set(m_pusart, FUNC(i8251_device::write_rxc));
+
+	// 16 x 15,734 baud, one per scan line on average (TM-003 7-10, Fig 7-3)
+	CLOCK(config, m_localclk, XTAL(24'073'400) * 16 / 1530);
+	m_localclk->signal_handler().set(m_stp, FUNC(stp::write<stp::LOCAL_CLK>));
 
 	com8116_device &dbrg(COM5016_013(config, "dbrg", XTAL(24'883'200) / 9)); // COM5016T-013 (or WD1943CD-02), 2.7648Mhz Clock
-	dbrg.fr_handler().set(m_pusart, FUNC(i8251_device::write_rxc));
-	dbrg.ft_handler().set(m_pusart, FUNC(i8251_device::write_txc));
+	dbrg.fr_handler().set(m_stp, FUNC(stp::write<stp::TC_RCLK>));
+	dbrg.ft_handler().set(m_stp, FUNC(stp::write<stp::TC_TCLK>));
 
 	ER1400(config, m_nvr);
 
@@ -465,76 +531,41 @@ void vt100_state::vt100(machine_config &config)
 	RST_POS_BUFFER(config, m_rstbuf).int_callback().set_inputline(m_maincpu, 0);
 }
 
-void vt100_state::stp_mem(address_map &map)
-{
-	map.unmap_value_high();
-	map(0x0000, 0x1fff).rom().region("stp", 0);
-	map(0x2000, 0x27ff).ram();
-}
-
-void vt100_state::stp_io(address_map &map)
-{
-	map(0x80, 0x80).rw("stpusart0", FUNC(i8251_device::data_r), FUNC(i8251_device::data_w));
-	map(0x90, 0x90).rw("stpusart0", FUNC(i8251_device::status_r), FUNC(i8251_device::control_w));
-	map(0xa0, 0xa0).rw("stpusart1", FUNC(i8251_device::data_r), FUNC(i8251_device::data_w));
-	map(0xb0, 0xb0).rw("stpusart1", FUNC(i8251_device::status_r), FUNC(i8251_device::control_w));
-	map(0xc0, 0xc0).rw("stpusart2", FUNC(i8251_device::data_r), FUNC(i8251_device::data_w));
-	map(0xd0, 0xd0).rw("stpusart2", FUNC(i8251_device::status_r), FUNC(i8251_device::control_w));
-}
-
 void vt100_state::vt100ac(machine_config &config)
 {
 	vt100(config);
 
-	m_options |= OPT_STP;
-
-	i8085a_cpu_device &stpcpu(I8085A(config, "stpcpu", 4915200));
-	stpcpu.set_addrmap(AS_PROGRAM, &vt100_state::stp_mem);
-	stpcpu.set_addrmap(AS_IO, &vt100_state::stp_io);
-
-	i8251_device &stpusart0(I8251(config, "stpusart0", 2457600));
-	stpusart0.rxrdy_handler().set("stprxint", FUNC(input_merger_device::in_w<0>));
-	stpusart0.txrdy_handler().set("stptxint", FUNC(input_merger_device::in_w<0>));
-
-	i8251_device &stpusart1(I8251(config, "stpusart1", 2457600));
-	stpusart1.rxrdy_handler().set("stprxint", FUNC(input_merger_device::in_w<1>));
-	stpusart1.txrdy_handler().set("stptxint", FUNC(input_merger_device::in_w<1>));
-
-	i8251_device &stpusart2(I8251(config, "stpusart2", 2457600)); // for printer?
-	stpusart2.rxrdy_handler().set("stprxint", FUNC(input_merger_device::in_w<2>));
-	stpusart2.txrdy_handler().set("stptxint", FUNC(input_merger_device::in_w<2>));
-
-	INPUT_MERGER_ANY_HIGH(config, "stptxint").output_handler().set_inputline("stpcpu", I8085_RST55_LINE);
-
-	INPUT_MERGER_ANY_HIGH(config, "stprxint").output_handler().set_inputline("stpcpu", I8085_RST65_LINE);
-
-	com8116_device &dbrg(*subdevice<com8116_device>("dbrg"));
-	dbrg.fr_handler().append("stpusart0", FUNC(i8251_device::write_rxc));
-	dbrg.fr_handler().append("stpusart1", FUNC(i8251_device::write_rxc));
-	dbrg.fr_handler().append("stpusart2", FUNC(i8251_device::write_rxc));
-	dbrg.ft_handler().append("stpusart0", FUNC(i8251_device::write_txc));
-	dbrg.ft_handler().append("stpusart1", FUNC(i8251_device::write_txc));
-	dbrg.ft_handler().append("stpusart2", FUNC(i8251_device::write_txc));
+	m_avo->set_default_option("avo_ac");
+	m_stp->set_default_option("vt1xxac");
 }
 
 void vt100_state::vt180(machine_config &config)
 {
 	vt100(config);
 
-	z80_device &z80cpu(Z80(config, "z80cpu", XTAL(24'883'200) / 9));
-	z80cpu.set_memory_map(&vt100_state::vt180_mem);
-	z80cpu.set_io_map(&vt100_state::vt180_io);
+	// the VT18X's paddle board takes the STP; its control module, in the
+	// expansion backplane, takes only power from it
+	m_stp->set_default_option("vt18x");
 }
 
-// VT105: the M7071 waveform graphics board pulls GRAPHICS FLAG low to say
-// it is fitted, then drives it high while busy storing a character
-// (TM-003 6.4.1).  The board isn't emulated, so the flag stays low:
-// fitted and never busy.
+// VT125: the VT1XX-CB/-CL kit's mono board (graphics processor) on the
+// graphics connector and its paddle board in the STP; the kit also went
+// into a VT100 or VT105 (User Guide ch10)
+void vt100_state::vt125(machine_config &config)
+{
+	vt100(config);
+
+	m_graphics->set_default_option("vt125");
+	m_stp->set_default_option("vt125");
+}
+
+// VT105: a VT100 with the M7071 waveform generator on the graphics
+// connector
 void vt100_state::vt105(machine_config &config)
 {
 	vt100(config);
 
-	m_options |= OPT_GRAPHICS;
+	m_graphics->set_default_option("m7071");
 }
 
 void vt100_state::vt101(machine_config &config)
@@ -545,8 +576,30 @@ void vt100_state::vt101(machine_config &config)
 	// EVEN FIELD L high.  The VT102 and VT131 always have the AVO built onto
 	// the board, and jumper W5 grounds ADVANCED VIDEO L to report it.  The
 	// VT101 has no AVO and leaves W5 out, so R8 pulls the line high.
-	m_options = 0;
 	m_even_field_high = true;
+
+	config.device_remove("avo"); // no AVO connector; the VT102's is on the board
+	config.device_remove("graphics"); // no graphics connector (GRAPHICS FLAG L tied high)
+	m_crtc->set_graphics_callback(nullptr);
+
+	// no STP either: the 8251 goes straight to the communication port.  The
+	// board's J3 is only the 20 mA adapter's TXD/RXD header (MP-01066 sheet
+	// 5); the VT101 has "no standard terminal port connector functions"
+	// (EK-VT101-UG-002 appendix F), and the VT18X can't go in any VT101,
+	// VT102 or VT131 (EK-VT18X-IN-002 table 1-1)
+	config.device_remove("stp");
+	config.device_remove("localclk");
+	m_pusart->txd_handler().set(m_rs232, FUNC(rs232_port_device::write_txd));
+	m_pusart->rts_handler().set(m_rs232, FUNC(rs232_port_device::write_rts));
+	m_pusart->dtr_handler().set(m_rs232, FUNC(rs232_port_device::write_dtr));
+	m_rs232->rxd_handler().set(m_pusart, FUNC(i8251_device::write_rxd));
+	m_rs232->dsr_handler().set(m_pusart, FUNC(i8251_device::write_dsr));
+	m_rs232->cts_handler().set(FUNC(vt100_state::modem_w<7>));
+	m_rs232->si_handler().set(FUNC(vt100_state::modem_w<6>));
+	m_rs232->ri_handler().set(FUNC(vt100_state::modem_w<5>));
+	m_rs232->dcd_handler().set(FUNC(vt100_state::modem_w<4>));
+	m_rs232->txc_handler().set_nop();
+	m_rs232->rxc_handler().set_nop();
 
 	I8085A(config.replace(), m_maincpu, XTAL(24'073'400) / 4);
 	m_maincpu->set_addrmap(AS_PROGRAM, &vt100_state::vt101_mem);
@@ -686,16 +739,17 @@ void vt100_state::vt102(machine_config &config)
 
  * The AVO itself can hold up to four ROMs on it (see http://www.bitsavers.org/pdf/dec/terminal/vt100/MP00633_VT100_Mar80.pdf
    and http://vt100.net/dec/ek-vt1ac-ug-002.pdf )
-   and these ROMs can depending on jumpers be mapped at 0x8000, OR overlay the main code ROMs at 0x0000-0x1fff!
-   They may even allow banking between the main code ROMs and the overlay ROMs, I haven't traced the schematic.
+   Jumpers place them at 8000-BFFF or over the main code ROMs at 0000-1FFF; there is no banking
+   (see vt100_avo.cpp).  Sockets E21, E17, E13, E8 (2K each; E8 also takes an 8K ROM).
    At least sixteen of these AVO ROMs were made, and are used as such:
    (based on EK-VT100-TM-003_VT100_Technical_Manual_Jul82.pdf)
  * No ROMs - normal vt100 system with AVO installed
  * 23-069E2 (location e21) - meant for vt100-wa and -wb 'LA120' 'word processing' systems (the mapping of the ROM for this system is different than for the ones below)
  * 23-099E2 (location e21) and 23-100E2 (location e17) - meant for vt132 but only with the OLD vt132 main ROMset of 095,096,097,098E2
  * 23-093E2 (location e21) - meant for vt100 wc through wz 'foreign language' word processing systems
- * 23-184E2 and 23-185E2 - meant for vt100 with STP printer option board installed, version 1, comes with vt1xx-ac kit
- * 23-186E2 and 23-187E2 - meant for vt100 with STP printer option board installed, version 2, comes with vt1xx-ac kit
+   (TM table 5-9 lists 23-152E2 for wc-wk; the AVO schematic legend lists 23-093E2)
+ * 23-184E2 and 23-185E2 - listed as AVO ROMs with the 23-180E2 set (vt100w BIOS), role unconfirmed; TM table 5-9 also gives 23-185E2 as vt1xx-ac ROM B
+ * 23-284E2 or 23-186E2 (e21), 23-185E2 or 23-187E2 (e17) - vt100 with the STP printer option, vt1xx-ac kit (TM table 5-9)
  * 23-224E2, 23-225E2, 23-226E2, 23-227E2 - meant for vt132 but only with the NEW vt132 main ROMset of 180,181,182,183E2
  * 23-236E2, 23-237E2, 23-238E2, 23-239E2 - meant for vt132 but only with the NEW vt132 main ROMset of 180,181,182,183E2, unknown difference to above (PROM vs. mask ROM? same contents?)
  */
@@ -710,37 +764,24 @@ ROM_START( vt100 ) // This is from the schematics at http://www.bitsavers.org/pd
 	ROMX_LOAD( "23-031e2-00.e56", 0x0000, 0x0800, NO_DUMP, ROM_BIOS(0)) // version 1 1978 'earlier ROM', dump needed, correct for earlier vt100s
 	ROM_SYSTEM_BIOS( 1, "vt100", "VT100 newer ROMs" )
 	ROMX_LOAD( "23-061e2-00.e56", 0x0000, 0x0800, CRC(3dae97ff) SHA1(e3437850c33565751b86af6c2fe270a491246d15), ROM_BIOS(1)) // version 2 1979 or 1980 'later ROM', correct for later vt100s
-	ROM_LOAD( "23-032e2-00.e52", 0x0800, 0x0800, CRC(3d86db99) SHA1(cdd8bdecdc643442f6e7d2c83cf002baf8101867))
-	ROM_LOAD( "23-033e2-00.e45", 0x1000, 0x0800, CRC(384dac0a) SHA1(22aaf5ab5f9555a61ec43f91d4dea3029f613e64))
-	ROM_LOAD( "23-034e2-00.e40", 0x1800, 0x0800, CRC(4643184d) SHA1(27e6c19d9932bf13fdb70305ef4d806e90d60833))
+	ROMX_LOAD( "23-032e2-00.e52", 0x0800, 0x0800, CRC(3d86db99) SHA1(cdd8bdecdc643442f6e7d2c83cf002baf8101867), ROM_BIOS(0))
+	ROMX_LOAD( "23-033e2-00.e45", 0x1000, 0x0800, CRC(384dac0a) SHA1(22aaf5ab5f9555a61ec43f91d4dea3029f613e64), ROM_BIOS(0))
+	ROMX_LOAD( "23-034e2-00.e40", 0x1800, 0x0800, CRC(4643184d) SHA1(27e6c19d9932bf13fdb70305ef4d806e90d60833), ROM_BIOS(0))
+	ROMX_LOAD( "23-032e2-00.e52", 0x0800, 0x0800, CRC(3d86db99) SHA1(cdd8bdecdc643442f6e7d2c83cf002baf8101867), ROM_BIOS(1))
+	ROMX_LOAD( "23-033e2-00.e45", 0x1000, 0x0800, CRC(384dac0a) SHA1(22aaf5ab5f9555a61ec43f91d4dea3029f613e64), ROM_BIOS(1))
+	ROMX_LOAD( "23-034e2-00.e40", 0x1800, 0x0800, CRC(4643184d) SHA1(27e6c19d9932bf13fdb70305ef4d806e90d60833), ROM_BIOS(1))
+	// Not dumped, so not offered: the 23-180E2..183E2 set (E56, E52, E45,
+	// E40), believed to be the word processing firmware of the VT100-W
+	// models (the foreign language ones also take the 23-094E2 alternate
+	// character ROM: see vt100_altchar.cpp), possibly the VT1xx-CE kit;
+	// the newer VT132 set shares these ROMs.  The VT103-04/-05 can use it
+	// too.  It becomes a BIOS option here once dumped.
 
-	ROM_REGION(0x1000, "chargen", 0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e4", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e9", 0x0800, 0x0800, NO_DUMP) // optional ?word processing? alternate character set ROM
 ROM_END
 
 #if 0
-ROM_START( vt100wp ) // This is from the schematics at http://www.bitsavers.org/pdf/dec/terminal/vt100/MP00633_VT100_Mar80.pdf
-// This is the standard vt100 CPU board, with the ?word processing? ROMset, included in the VT1xx-CE kit?
-// the vt103 can also use this ROM set (-04 and -05 revs have it by default, -05 rev also has the optional alt charset ROM by default)
-// NOTE: this is actually the same as the newer VT132 ROMset; vt132 has different AVO ROMs as well.
-	ROM_REGION( 0x10000, "maincpu", ROMREGION_ERASEFF )
-	ROM_LOAD( "23-180e2-00.e56", 0x0000, 0x0800, NO_DUMP)
-	ROM_LOAD( "23-181e2-00.e52", 0x0800, 0x0800, NO_DUMP)
-	ROM_LOAD( "23-182e2-00.e45", 0x1000, 0x0800, NO_DUMP)
-	ROM_LOAD( "23-183e2-00.e40", 0x1800, 0x0800, NO_DUMP)
-
-	ROM_REGION(0x1000, "avo", 0)
-	ROM_LOAD( "23-184e2-00.bin", 0x0000, 0x0800, NO_DUMP)
-	ROM_LOAD( "23-185e2-00.bin", 0x0800, 0x0800, NO_DUMP)
-	ROM_LOAD( "23-186e2-00.bin", 0x1000, 0x0800, NO_DUMP)
-	ROM_LOAD( "23-187e2-00.bin", 0x1800, 0x0800, NO_DUMP)
-
-	ROM_REGION(0x1000, "chargen", 0)
-	ROM_LOAD( "23-018e2-00.e4", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e9", 0x0800, 0x0800, NO_DUMP) // REQUIRED foreign language alternate character set ROM
-ROM_END
-
 ROM_START( vt132 ) // This is from anecdotal evidence and vt100.net, as the vt132 schematics are not scanned
 // but is pretty much confirmed by page 433 in http://bitsavers.trailing-edge.com/www.computer.museum.uq.edu.au/pdf/EK-VT100-TM-003%20VT100%20Series%20Video%20Terminal%20Technical%20Manual.pdf
 // VT100 board with block serial ROMs, AVO with special ROMs, STP, custom firmware with block serial mode
@@ -766,17 +807,16 @@ ROM_START( vt132 ) // This is from anecdotal evidence and vt100.net, as the vt13
 	// AVO ROMs for NEWER ROMset only
 	ROM_LOAD( "23-224e2-00.e21", 0x0000, 0x0800, NO_DUMP)
 	ROM_LOAD( "23-225e2-00.e17", 0x0800, 0x0800, NO_DUMP)
-	ROM_LOAD( "23-226e2-00.e15", 0x1000, 0x0800, NO_DUMP) // loc is a guess
-	ROM_LOAD( "23-227e2-00.e13", 0x1800, 0x0800, NO_DUMP) // loc is a guess
+	ROM_LOAD( "23-226e2-00.e13", 0x1000, 0x0800, NO_DUMP)
+	ROM_LOAD( "23-227e2-00.e8", 0x1800, 0x0800, NO_DUMP)
 	// alt rev of newer avo ROMs, tech manual implies above are PROMs below are mask ROMS? same data?
 	ROM_LOAD( "23-236e2-00.e21", 0x0000, 0x0800, NO_DUMP)
 	ROM_LOAD( "23-237e2-00.e17", 0x0800, 0x0800, NO_DUMP)
-	ROM_LOAD( "23-238e2-00.e15", 0x1000, 0x0800, NO_DUMP) // loc is a guess
-	ROM_LOAD( "23-239e2-00.e13", 0x1800, 0x0800, NO_DUMP) // loc is a guess
+	ROM_LOAD( "23-238e2-00.e13", 0x1000, 0x0800, NO_DUMP)
+	ROM_LOAD( "23-239e2-00.e8", 0x1800, 0x0800, NO_DUMP)
 
-	ROM_REGION(0x1000, "chargen", 0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e4", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e9", 0x0800, 0x0800, NO_DUMP) // optional (comes default with some models) alternate character set ROM
 ROM_END
 #endif
 
@@ -792,36 +832,12 @@ ROM_START( vt100ac ) // This is from the VT180 technical manual at http://www.bi
 	ROM_LOAD( "23-139e2.e52", 0x1000, 0x0800, CRC(c3302ce5) SHA1(a2ab3b9b48b5e850b2d7b22e6f8ef6099599e4b6)) // Label: "AMD // 37108 8232DKP // 23-139E2 // AM9218CPC // (C)DEC_1979" @E52;  // revision 2?; revision 1 is 23-097e2 MAYBE
 	ROM_LOAD( "23-140e2.e56", 0x1800, 0x0800, CRC(4bf1ce4e) SHA1(279f47ec9a68c801c3c05005dd782202ac9e51a4)) // Label: "AMD // 37109 8230DHP // 23-140E2 // AM9218CPC // (C)DEC 1979" @E56  // revision 2?; revision 1 is 23-098e2 MAYBE
 
-	ROM_REGION(0x1000, "avo", 0) // all switches on "54-13097-00 // PN2280402L" AVO are open EXCEPT S2-3; does this map at 0xa000-0xcfff (mirrored) in maincpu space?
-	// This same set of ROMs also appears on the "PN1030385J-F" AVO, which has no dipswitches; instead a single jumper? resistor installed in the NDIP20 footprint between E16 and E22, between pins 6 and 15 of the footprint
-	//NOTE: for both of these two avo ROMs, Pin 18 is positive enable CE, Pin 20 is negative enable /CE1, Pin 21 is negative enable /CE2,
-	ROM_LOAD( "23-186e2.avo.e21", 0x0000, 0x0800, CRC(1592dec1) SHA1(c4b8fc9fc0514e0cd46ad2de03abe72271ce460b)) // Label: "S 8218 // C69063 // 23186E2" @E21
-	ROM_LOAD( "23-187e2.avo.e17", 0x0800, 0x0800, CRC(c6d72a41) SHA1(956f9eb945a250fd05c76100b38c0ba381ab8fde)) // Label: "S 8228 // C69062 // 23187E2" @E17
-	// are 184 and 185 an older version of the VT100-AC AVO firmware?
+	// AVO ROMs 23-186e2/23-187e2: see vt100_avo.cpp
 
-	ROM_REGION(0x2000, "stp", 0) // stp switches 1 and 5 are closed, 2,3,4 open
-	ROM_LOAD( "23-029e4.stp.e14", 0x0000, 0x2000, CRC(da55c62b) SHA1(261b02b774d57253d1dedecab8ca0e368c2a96cd)) // Label: "S 8218 // C43020 // 23029E4 (C) DEC // TP02" @E14
-	// the ROM dump above MIGHT be in the wrong order: it was dumped with A11 to pin 18, A12 to pin 21, A13 to pin 20, but I'm not sure those assignments to pins are correct.
-	// At worst the 8 parts of it are in the wrong order.
+	// printer port ROM 23-029e4: see vt100_stp.cpp
 
-	ROM_REGION(0x1000, "chargen",0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e4", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e9", 0x0800, 0x0800, NO_DUMP) // optional ?word processing? alternate character set ROM
-	ROM_REGION(0x10000, "stpcpu",ROMREGION_ERASEFF)
-/* The intelligent STP board: Below is limited information for an ?older version? or prototype of the board
-// expansion board for a vt100 with a processor on it and dma, intended to act as a RAM/send buffer for the STP printer board.
-// It can be populated with two banks of two EPROMs each, each bank either contains 2k or 4k EPROMs depending on the w2/w3 and w4/w5 jumpers.
-// It also has two PROMs on the CPU board. I don't know if it is technically necessary to have this board installed if an STP module is installed, but due to the alt stp ROMset, it probably is.
-    ROM_LOAD( "23-003e3-00.e10", 0x0000, 0x1000, NO_DUMP) // "EPROM 0" bank 0
-    ROM_LOAD( "23-004e3-00.e4", 0x1000, 0x1000, NO_DUMP) // "EPROM 1" bank 0
-    ROM_LOAD( "23-005e3-00.e9", 0x2000, 0x1000, NO_DUMP) // "EPROM 2" bank 1
-    ROM_LOAD( "23-006e3-00.e3", 0x3000, 0x1000, NO_DUMP) // "EPROM 3" bank 1
-    //ROM_REGION(0x0800, "avo",0)
-    //ROM_LOAD( "23-???e2-00.e34", 0x0000, 0x0800, NO_DUMP) // ? second gfx ROM?
-    ROM_REGION(0x0400, "proms",0)
-    ROM_LOAD( "23-312a1-07.e26", 0x0000, 0x0200, NO_DUMP) // "PROM A"; handles 8085 I/O mapping? (USART, timer, DMA, comm, etc)
-    ROM_LOAD( "23-313a1-07.e15", 0x0200, 0x0200, NO_DUMP) // "PROM B"; handles firmware ROM mapping and memory size/page select; bit 0 = RAM page, bits 1-3 unused, bits 4-7 select one EPROM each
-    */
 ROM_END
 
 #if 0
@@ -836,9 +852,8 @@ ROM_START( vt103 ) // This is from the schematics at http://www.bitsavers.org/pd
 	ROM_LOAD( "23-033e2-00.e45", 0x1000, 0x0800, CRC(384dac0a) SHA1(22aaf5ab5f9555a61ec43f91d4dea3029f613e64))
 	ROM_LOAD( "23-034e2-00.e40", 0x1800, 0x0800, CRC(4643184d) SHA1(27e6c19d9932bf13fdb70305ef4d806e90d60833))
 
-	ROM_REGION(0x1000, "chargen", 0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e4", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e9", 0x0800, 0x0800, NO_DUMP) // optional (comes default with some models) alternate character set ROM
 
 	ROM_REGION(0x0800, "tapecpu", 0) // ROM for the 8085 CPU in the integrated serial tu58-xa drive
 	ROM_LOAD( "23-089e2.e1", 0x0000, 0x0800, CRC(8614dd4c) SHA1(1b554e6c98bddfc6bc48d81c990deea43cf9df7f)) // Label: "23-089E2 // P8316E - AMD // 35227 8008NPP"
@@ -858,9 +873,8 @@ ROM_START( vt105 ) // This is from anecdotal evidence and vt100.net, as the vt10
 	ROM_LOAD( "23-033e2-00.e45", 0x1000, 0x0800, CRC(384dac0a) SHA1(22aaf5ab5f9555a61ec43f91d4dea3029f613e64))
 	ROM_LOAD( "23-034e2-00.e40", 0x1800, 0x0800, CRC(4643184d) SHA1(27e6c19d9932bf13fdb70305ef4d806e90d60833))
 
-	ROM_REGION(0x1000, "chargen", 0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e4", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e9", 0x0800, 0x0800, NO_DUMP) // optional (comes default with some models) alternate character set ROM
 ROM_END
 
 #if 0
@@ -874,48 +888,24 @@ ROM_START( vt110 )
 	ROM_LOAD( "23-033e2-00.e45", 0x1000, 0x0800, CRC(384dac0a) SHA1(22aaf5ab5f9555a61ec43f91d4dea3029f613e64))
 	ROM_LOAD( "23-034e2-00.e40", 0x1800, 0x0800, CRC(4643184d) SHA1(27e6c19d9932bf13fdb70305ef4d806e90d60833))
 
-	ROM_REGION(0x1000, "chargen", 0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e4", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e9", 0x0800, 0x0800, NO_DUMP) // optional (comes default with some models) alternate character set ROM
 //DECDataway board ROMs go here!
 ROM_END
+#endif
 
-ROM_START( vt125 ) // This is from bitsavers and vt100.net, as the vt125 schematics are not scanned
-// This is the standard VT100 CPU board with the 'normal' ROMs (but later rev of EPROM 0) populated but with a
-// special "GPO" ReGIS CPU+RAM card 54-14277 installed which provides a framebuffer, text rotation, custom RAM fonts, and many other features.
-// Comes with a custom 'dumb' STP card 54-14275 as well.
-// VT125 upgrade kit (upgrade from vt100 or vt105) was called VT1xx-CB or CL
+ROM_START( vt125 )
+// The standard VT100 terminal controller with its ROMs; the kit needs 23-061E2 or later in E56
+// (User Guide ch10).  The graphics processor's ROMs are on the mono board, vt125_mono.cpp.
 	ROM_REGION( 0x10000, "maincpu", ROMREGION_ERASEFF )
 	ROM_LOAD( "23-061e2-00.e56", 0x0000, 0x0800, CRC(3dae97ff) SHA1(e3437850c33565751b86af6c2fe270a491246d15)) // version 2 1980 'later ROM'
 	ROM_LOAD( "23-032e2-00.e52", 0x0800, 0x0800, CRC(3d86db99) SHA1(cdd8bdecdc643442f6e7d2c83cf002baf8101867))
 	ROM_LOAD( "23-033e2-00.e45", 0x1000, 0x0800, CRC(384dac0a) SHA1(22aaf5ab5f9555a61ec43f91d4dea3029f613e64))
 	ROM_LOAD( "23-034e2-00.e40", 0x1800, 0x0800, CRC(4643184d) SHA1(27e6c19d9932bf13fdb70305ef4d806e90d60833))
 
-	ROM_REGION(0x1000, "chargen", 0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e4", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e9", 0x0800, 0x0800, NO_DUMP) // optional (comes default with some models) alternate character set ROM
-
-	// "GPO" aka vt125 "mono board" ROMs and PROMs
-	ROM_REGION(0x10000, "monocpu", ROMREGION_ERASEFF) // ROMs for the 8085 sub-CPU
-	ROM_LOAD( "23-043e4-00.e22", 0x0000, 0x2000, NO_DUMP) // 2364/MK36xxx mask ROM
-	ROM_LOAD( "23-044e4-00.e23", 0x2000, 0x2000, NO_DUMP) // 2364/MK36xxx mask ROM
-	ROM_LOAD( "23-045e4-00.e24", 0x4000, 0x2000, NO_DUMP) // 2364/MK36xxx mask ROM
-	// E25 socket is empty
-
-	ROM_REGION(0x100, "dir", ROMREGION_ERASEFF ) // vt125 direction PROM, same as on vk100, 82s135 equiv
-	ROM_LOAD( "23-059b1.e41", 0x0000, 0x0100, CRC(4b63857a) SHA1(3217247d983521f0b0499b5c4ef6b5de9844c465))
-
-	ROM_REGION(0x100, "trans", ROMREGION_ERASEFF ) // vt125 x translate PROM, same as on vk100, 82s135 equiv
-	ROM_LOAD( "23-060b1.e60", 0x0000, 0x0100, CRC(198317fc) SHA1(00e97104952b3fbe03a4f18d800d608b837d10ae))
-
-	ROM_REGION(0x500, "proms", ROMREGION_ERASEFF) // vt125 mono board PROMs
-	ROM_LOAD( "23-067b1.e135", 0x0000, 0x0100, NO_DUMP) // 82s135, waitstate PROM
-	ROM_LOAD( "23-068b1.e64", 0x0100, 0x0100, NO_DUMP) // 82s135, sync_a PROM
-	ROM_LOAD( "23-069b1.e66", 0x0200, 0x0100, NO_DUMP) // 82s135, sync_b PROM
-	ROM_LOAD( "23-070b1.e71", 0x0300, 0x0100, NO_DUMP) // 82s135, vector prom
-	ROM_LOAD( "23-582a2.e93", 0x0400, 0x0100, NO_DUMP) // 82s129, RAS/erase PROM
 ROM_END
-#endif
 
 ROM_START( vt101 ) // p/n 5414185-00 'unupgradable/low cost' vt101/vt102/vt131 mainboard
 // does not have integrated STP or AVO populated
@@ -926,9 +916,8 @@ ROM_START( vt101 ) // p/n 5414185-00 'unupgradable/low cost' vt101/vt102/vt131 m
 	// E67 socket is empty/unpopulated on vt101
 	// DIP40 at E74 in the lower right corner of MB in vt101 (WD8250 UART) is absent
 
-	ROM_REGION(0x1000, "chargen", 0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e3", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e4", 0x0800, 0x0800, NO_DUMP) // optional (comes default with some models) alternate character set ROM
 ROM_END
 
 
@@ -946,9 +935,8 @@ ROM_START( vt102 ) // p/n 5414185-01 'unupgradable/low cost' vt101/vt102/vt131 m
 	ROMX_LOAD( "23-225e4-00.e69", 0x8000, 0x2000, CRC(3567c760) SHA1(672473162e9c92cd237e4dbf92c2700a31c5374b), ROM_BIOS(1)) // shared with vt131
 	//e67 socket is empty on vt102 but populated on vt131 below
 
-	ROM_REGION(0x1000, "chargen", 0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e3", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e4", 0x0800, 0x0800, NO_DUMP) // optional (comes default with some models) alternate character set ROM
 ROM_END
 
 ROM_START( vt131 ) // p/n 5414185-01 'unupgradable/low cost' vt101/vt131 mainboard with vt132-style block serial mode
@@ -965,9 +953,8 @@ ROM_START( vt131 ) // p/n 5414185-01 'unupgradable/low cost' vt101/vt131 mainboa
 	ROMX_LOAD( "23-225e4-00.e69", 0x8000, 0x2000, CRC(3567c760) SHA1(672473162e9c92cd237e4dbf92c2700a31c5374b), ROM_BIOS(1)) // shared with vt102
 	ROM_LOAD( "23-280e2-00.e67", 0xA000, 0x0800, CRC(71b4172e) SHA1(5a82c7dc313bb92b9829eb8350840e072825a797)) // called "VT131 ROM" in the vt101 quick reference guide; pins 20, 18 and 21 are /CE /CE2 and /CE3 on this mask ROM
 
-	ROM_REGION(0x1000, "chargen", 0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e3", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e4", 0x0800, 0x0800, NO_DUMP) // optional (comes default with some models) alternate character set ROM
 ROM_END
 
 ROM_START( vt180 )
@@ -979,13 +966,8 @@ ROM_START( vt180 )
 	ROM_LOAD( "23-033e2-00.e45", 0x1000, 0x0800, CRC(384dac0a) SHA1(22aaf5ab5f9555a61ec43f91d4dea3029f613e64))
 	ROM_LOAD( "23-034e2-00.e40", 0x1800, 0x0800, CRC(4643184d) SHA1(27e6c19d9932bf13fdb70305ef4d806e90d60833))
 
-	ROM_REGION(0x1000, "chargen", 0)
+	ROM_REGION(0x0800, "chargen", 0) // 128-255 come from the alternate character ROM socket (altchar)
 	ROM_LOAD( "23-018e2-00.e4", 0x0000, 0x0800, CRC(6958458b) SHA1(103429674fc01c215bbc2c91962ae99231f8ae53))
-	ROM_LOAD( "23-094e2-00.e9", 0x0800, 0x0800, NO_DUMP) // optional (comes default with some models) alternate character set ROM
-
-	ROM_REGION(0x10000, "z80cpu", 0) // z80 daughterboard
-	ROM_LOAD( "23-021e3-00.bin", 0x0000, 0x1000, CRC(a2a575d2) SHA1(47a2c40aaec89e8476240f25515d75ab157f2911))
-	ROM_LOAD( "23-017e3-00.bin", 0x1000, 0x1000, CRC(4bdd2398) SHA1(84f288def6c143a2d2ed9dedf947c862c66bb18e))
 ROM_END
 
 } // anonymous namespace
@@ -995,14 +977,13 @@ ROM_END
 
 /*    YEAR  NAME     PARENT  COMPAT  MACHINE  INPUT  CLASS        INIT        COMPANY                          FULLNAME    FLAGS */
 COMP( 1978, vt100,   0,      0,      vt100,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT100",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
-//COMP( 1978, vt100wp, vt100,  0,      vt100,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT100-Wx", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
 COMP( 1979, vt100ac, vt100,  0,      vt100ac, vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT100 w/VT1xx-AC STP", MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
 COMP( 1981, vt101,   vt102,  0,      vt101,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT101",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
 COMP( 1981, vt102,   0,      0,      vt102,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT102",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
 //COMP( 1979, vt103,   vt100,  0,      vt100,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT103",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
 COMP( 1978, vt105,   vt100,  0,      vt105,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT105",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
 //COMP( 1978, vt110,   vt100,  0,      vt100,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT110",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
-//COMP( 1981, vt125,   vt100,  0,      vt100,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT125",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
+COMP( 1981, vt125,   vt100,  0,      vt125,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT125",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
 COMP( 1981, vt131,   vt102,  0,      vt102,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT131",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
 //COMP( 1979, vt132,   vt100,  0,      vt100,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT132",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
 COMP( 1983, vt180,   vt100,  0,      vt180,   vt100, vt100_state, empty_init, "Digital Equipment Corporation", "VT180",    MACHINE_NOT_WORKING | MACHINE_IMPERFECT_GRAPHICS)
