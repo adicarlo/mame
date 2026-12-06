@@ -2261,7 +2261,9 @@ void sun3_state::sun3e(machine_config &config)
 {
 	sun3_base(config);
 
-	M68020(config.replace(), m_maincpu, 20000000);
+	// the 68881 is standard on the 3/E CPU ("MC68881 20-MHz Floating-point
+	// coprocessor", 3E120, Sun price list Dec 1988)
+	M68020FPU(config.replace(), m_maincpu, 20000000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
