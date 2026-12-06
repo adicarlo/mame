@@ -1028,7 +1028,9 @@ void hle_device_base::input_txd(int state)
 void hle_device_base::device_add_mconfig(machine_config &config)
 {
 	SPEAKER(config, "bell").front_center();
-	BEEP(config, m_beeper, ATTOSECONDS_TO_HZ(480 * ATTOSECONDS_PER_MICROSECOND)).add_route(ALL_OUTPUTS, "bell", 1.0);
+	// a full-scale square wave is far louder than the keyboard's small
+	// speaker beside the other sounds a system makes; about -14 dB
+	BEEP(config, m_beeper, ATTOSECONDS_TO_HZ(480 * ATTOSECONDS_PER_MICROSECOND)).add_route(ALL_OUTPUTS, "bell", 0.2);
 }
 
 
