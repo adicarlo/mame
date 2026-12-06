@@ -11,6 +11,12 @@
 
 DEFINE_DEVICE_TYPE(SIMH_TAPE_IMAGE, simh_tape_image_device, "simh_tape_image", "SIMH tape image");
 
+namespace {
+
+constexpr u64 TAPE_DEFAULT_SIZE = 62914560; // 60MB; capacity of new tape images and of empty writable ones
+
+} // anonymous namespace
+
 //////////////////////////////////////////////////////////////////////////////
 
 // construction
@@ -35,7 +41,7 @@ std::pair<std::error_condition, std::string> simh_tape_image_device::call_load()
 {
 	LOG("simh_tape_image_device::call_load filename=%s\n", filename());
 	try {
-		m_file.reset(new simh_tape_file(image_core_file(), length(), is_readonly()));
+		m_file.reset(new simh_tape_file(image_core_file(), length(), is_readonly(), false, TAPE_DEFAULT_SIZE));
 	}
 	catch (std::exception &e) { // error: loading tape failed
 		return std::make_pair(image_error::INTERNAL, std::string(e.what()));
@@ -47,7 +53,7 @@ std::pair<std::error_condition, std::string> simh_tape_image_device::call_create
 {
 	LOG("simh_tape_image_device::call_create filename=%s format_type=%d\n", filename(), format_type);
 	try {
-		u64 file_size = 62914560; // we default to 60MB; TODO: allow specifying tape image size, once MAME supports it
+		u64 file_size = TAPE_DEFAULT_SIZE; // we default to 60MB; TODO: allow specifying tape image size, once MAME supports it
 		m_file.reset(new simh_tape_file(image_core_file(), file_size, is_readonly(), true));
 	}
 	catch (std::exception &e) { // error: creating tape failed

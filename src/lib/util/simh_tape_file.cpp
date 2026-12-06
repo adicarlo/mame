@@ -11,6 +11,7 @@
 
 #include <cassert>
 #include <cerrno>
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -87,9 +88,10 @@ inline osd::u32 get_simh_marker_value(const simh_marker marker)
 
 // construction
 
-simh_tape_file::simh_tape_file(util::random_read_write &file, osd::u64 file_size, bool read_only, bool create)
+simh_tape_file::simh_tape_file(util::random_read_write &file, osd::u64 file_size, bool read_only, bool create, osd::u64 blank_size)
 	: m_file(file)
 	, m_file_size(file_size)
+	, m_disk_size(file_size)
 	, m_read_only(read_only)
 	, m_pos(0)
 {
@@ -97,7 +99,12 @@ simh_tape_file::simh_tape_file(util::random_read_write &file, osd::u64 file_size
 		if (read_only) // error: we cannot create read-only file
 			throw std::runtime_error("read-only file");
 
+		m_disk_size = 0;
 		write_byte_repeat(0, 0xff, m_file_size); // we assume simh_marker::EOM == 0xffffffff
+	}
+	else if (file_size == 0 && !read_only && blank_size) {
+		// empty file: a blank tape of the given capacity; the file is left alone and only grows as data is written
+		m_file_size = blank_size;
 	}
 }
 
@@ -133,27 +140,36 @@ void simh_tape_file::raw_write(const osd::u8 *const buf, const osd::u32 len) con
 
 void simh_tape_file::read_bytes(const osd::u64 pos, osd::u8 *const buf, const osd::u32 len) const
 {
-	raw_seek(pos);
-	raw_read(buf, len);
+	// bytes past the end of the image file are erased tape
+	const osd::u32 present_len = (pos >= m_disk_size) ? 0 : std::min<osd::u64>(len, m_disk_size - pos);
+	if (present_len) {
+		raw_seek(pos);
+		raw_read(buf, present_len);
+	}
+	memset(buf + present_len, 0xff, len - present_len);
 }
 
 osd::u32 simh_tape_file::read_word(const osd::u64 pos) const
 {
 	const osd::u32 tmp_len = 4;
 	osd::u8 tmp_buf[tmp_len];
-	raw_seek(pos);
-	raw_read(tmp_buf, tmp_len);
+	read_bytes(pos, tmp_buf, tmp_len);
 	return get_u32le(tmp_buf);
 }
 
-void simh_tape_file::write_bytes(const osd::u64 pos, const osd::u8 *const buf, const osd::u32 len) const
+void simh_tape_file::write_bytes(const osd::u64 pos, const osd::u8 *const buf, const osd::u32 len)
 {
+	if (pos > m_disk_size) // writing beyond the end of the file: fill the gap with erased tape, not zeroes (filemarks)
+		write_byte_repeat(m_disk_size, 0xff, pos - m_disk_size);
 	raw_seek(pos);
 	raw_write(buf, len);
+	m_disk_size = std::max<osd::u64>(m_disk_size, pos + len);
 }
 
-void simh_tape_file::write_byte_repeat(const osd::u64 pos, const osd::u8 data, const osd::u32 len) const
+void simh_tape_file::write_byte_repeat(const osd::u64 pos, const osd::u8 data, const osd::u32 len)
 {
+	if (pos > m_disk_size) // see write_bytes
+		write_byte_repeat(m_disk_size, 0xff, pos - m_disk_size);
 	const osd::u32 tmp_len = 4096;
 	osd::u8 tmp_buf[tmp_len];
 	memset(tmp_buf, data, std::min(len, tmp_len));
@@ -161,15 +177,15 @@ void simh_tape_file::write_byte_repeat(const osd::u64 pos, const osd::u8 data, c
 	for (osd::u32 i = 0; i < len / tmp_len; i++)
 		raw_write(tmp_buf, tmp_len);
 	raw_write(tmp_buf, len % tmp_len);
+	m_disk_size = std::max<osd::u64>(m_disk_size, pos + len);
 }
 
-void simh_tape_file::write_word(const osd::u64 pos, const osd::u32 data) const
+void simh_tape_file::write_word(const osd::u64 pos, const osd::u32 data)
 {
 	const osd::u32 tmp_len = 4;
 	osd::u8 tmp_buf[tmp_len];
 	put_u32le(tmp_buf, data);
-	raw_seek(pos);
-	raw_write(tmp_buf, tmp_len);
+	write_bytes(pos, tmp_buf, tmp_len);
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -581,7 +597,8 @@ void simh_tape_file::erase(bool eom)
 	assert(m_pos <= m_file_size);
 	assert(m_pos % 2 == 0);
 	const osd::u32 write_len = m_file_size - m_pos; // we always erase entire remainder of tape
-	write_byte_repeat(m_pos, 0xff, write_len); // we assume simh_marker::EOM == 0xffffffff
+	if (m_pos < m_disk_size) // the part of the tape beyond the end of the file is already erased
+		write_byte_repeat(m_pos, 0xff, m_disk_size - m_pos); // we assume simh_marker::EOM == 0xffffffff
 	m_pos += write_len;
 }
 

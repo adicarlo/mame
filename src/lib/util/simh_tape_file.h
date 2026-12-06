@@ -18,7 +18,8 @@ class simh_tape_file : public tape_file_interface
 {
 public:
 	// construction and destruction
-	simh_tape_file(util::random_read_write &file, osd::u64 file_size, bool read_only, bool create = false);
+	// an empty writable image is treated as a blank tape of blank_size bytes (if nonzero); the file is not touched until data is written
+	simh_tape_file(util::random_read_write &file, osd::u64 file_size, bool read_only, bool create = false, osd::u64 blank_size = 0);
 	virtual ~simh_tape_file();
 
 	// position-preserving operations
@@ -49,13 +50,14 @@ protected:
 	void raw_write(const osd::u8 *const buf, const osd::u32 len) const;
 	void read_bytes(const osd::u64 pos, osd::u8 *const buf, const osd::u32 len) const;
 	osd::u32 read_word(const osd::u64 pos) const;
-	void write_bytes(const osd::u64 pos, const osd::u8 *const buf, const osd::u32 len) const;
-	void write_byte_repeat(const osd::u64 pos, const osd::u8 data, const osd::u32 len) const;
-	void write_word(const osd::u64 pos, const osd::u32 data) const;
+	void write_bytes(const osd::u64 pos, const osd::u8 *const buf, const osd::u32 len);
+	void write_byte_repeat(const osd::u64 pos, const osd::u8 data, const osd::u32 len);
+	void write_word(const osd::u64 pos, const osd::u32 data);
 
 	// state
 	util::random_read_write &m_file; // tape image file
-	osd::u64 m_file_size; // size of tape image file
+	osd::u64 m_file_size; // capacity of tape (size of tape image file, unless it started out empty)
+	osd::u64 m_disk_size; // bytes actually present in tape image file; the tape beyond that reads as erased (0xff)
 	bool m_read_only; // should we disallow destructive operations on tape image
 	osd::u64 m_pos; // tape position
 };
