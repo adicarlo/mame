@@ -253,6 +253,9 @@ public:
 		m_scsibus(*this, "scsibus"),
 		m_p_ram(*this, "p_ram"),
 		m_bw2_vram(*this, "bw2_vram"),
+		m_cg4_enable(*this, "cg4_enable"),
+		m_cg4_pixels(*this, "cg4_pixels"),
+		m_bwtwo_screen(*this, "bwtwo"),
 		m_type0space(*this, "type0"),
 		m_type1space(*this, "type1"),
 		m_type2space(*this, "type2"),
@@ -293,6 +296,9 @@ private:
 
 	optional_shared_ptr<uint32_t> m_p_ram;
 	optional_shared_ptr<uint32_t> m_bw2_vram;
+	optional_shared_ptr<uint32_t> m_cg4_enable;     // 3/110 colour: enable plane
+	optional_shared_ptr<uint32_t> m_cg4_pixels;     // 3/110 colour: 8-bit plane
+	optional_device<screen_device> m_bwtwo_screen;
 	optional_device<address_map_bank_device> m_type0space, m_type1space, m_type2space, m_type3space;
 	required_memory_region m_rom, m_idprom;
 	required_device<ram_device> m_ram;
@@ -382,6 +388,9 @@ private:
 
 	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	uint32_t bw2_350_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
+	uint32_t cg4a_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
+	u8 cg4a_cmap_r(offs_t offset);
+	void cg4a_cmap_w(offs_t offset, u8 data);
 
 	void sun3_mem(address_map &map) ATTR_COLD;
 	void vmetype0space_map(address_map &map) ATTR_COLD;
@@ -390,6 +399,8 @@ private:
 	void vmetype1space_map(address_map &map) ATTR_COLD;
 	void vmetype1space_lance_map(address_map &map) ATTR_COLD;
 	void vmetype1space_ie_map(address_map &map) ATTR_COLD;
+	void vmetype0space_110_map(address_map &map) ATTR_COLD;
+	void vmetype1space_110_map(address_map &map) ATTR_COLD;
 	void vmetype1space_scsi_map(address_map &map) ATTR_COLD;
 	void vmetype2space_map(address_map &map) ATTR_COLD;
 	void vmetype3space_map(address_map &map) ATTR_COLD;
@@ -419,7 +430,8 @@ private:
 	bool m_ie_int;          // the 82586 INT pin
 	bool m_ie_err;          // a DVMA error stopped the 82586's transfers
 	bool m_parity_irq;          // parity error NMI
-	bool m_vint;                // 3/E video board retrace line
+	bool m_vint;                // video retrace line (3/E board, 3/110 on-board)
+	u8 m_cg4a_cmap[0x300];      // 3/110 colour map: 256 red, green, blue
 	uint8_t m_buserr;
 	offs_t m_fault_va;          // virtual address of the access in progress
 	bool m_fault_write;
@@ -962,6 +974,27 @@ void sun3_state::vmetype1space_ie_map(address_map &map)
 	map(0x000c0000, 0x000c0003).rw(FUNC(sun3_state::ie_ctrl_r), FUNC(sun3_state::ie_ctrl_w)).umask32(0xff000000);
 }
 
+// The 3/110's on-board colour frame buffer, the cg4 "Type A" (NetBSD
+// sun3/dev/cg4reg.h; SunOS cg4reg.h as quoted on port-sun3, 1996-07-15):
+// a 1-bit enable plane at 0xfe400000, an 8-bit plane at 0xfe800000 and the
+// 1-bit overlay, the bwtwo the PROM and SunOS console use, at 0xff000000;
+// its colour map is in type 1 space at 0xe0000.
+void sun3_state::vmetype0space_110_map(address_map &map)
+{
+	vmetype0space_map(map);
+	map(0xfe400000, 0xfe41ffff).ram().share(m_cg4_enable);
+	map(0xfe800000, 0xfe8fffff).ram().share(m_cg4_pixels);
+}
+
+// The colour map: three 256-byte sections, red, green and blue, each byte
+// read/write (Sun-3 Architecture Manual 2.0, 5.4 "Color Map"), then a
+// status byte (NetBSD cg4reg.h struct amd_regs).
+void sun3_state::vmetype1space_110_map(address_map &map)
+{
+	vmetype1space_ie_map(map);
+	map(0x000e0000, 0x000e0303).rw(FUNC(sun3_state::cg4a_cmap_r), FUNC(sun3_state::cg4a_cmap_w));
+}
+
 // type 1 with the onboard SCSI (3/50, 3/60): the 2060 CPU board of the
 // 3/110-3/150 has none (2060 Hardware Reference p24); the 3/2xx and 3/E are
 // taken to match (verify)
@@ -1171,10 +1204,11 @@ void sun3_state::block_copy(offs_t offset, bool write)
 // The CPU's interrupt level is any onboard source or the VME line at it.
 // A video board's retrace sets the level 4 request at its rising edge when
 // the interrupt register enables it (Sun-3 Architecture Manual 2.0) and the
-// 3/E's J800 5-6 "Enable video board interrupt" is in.
+// 3/E's J800 5-6 "Enable video board interrupt" is in.  The 3/110's on-board
+// frame buffer drives it too, without a jumper.
 void sun3_state::pbus_vint_w(int state)
 {
-	if (state && !m_vint && BIT(m_j800->read(), 0) && BIT(m_irqctrl, 24) && BIT(m_irqctrl, 28))
+	if (state && !m_vint && (!m_j800 || BIT(m_j800->read(), 0)) && BIT(m_irqctrl, 24) && BIT(m_irqctrl, 28))
 		set_irq(4, true);
 	m_vint = state;
 }
@@ -1901,6 +1935,62 @@ uint32_t sun3_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, con
 	return 0;
 }
 
+// Where the enable plane is set the overlay shows, black for a set bit as on
+// a bwtwo; elsewhere the 8-bit pixel through the colour map.  Inferred: the
+// PROM sets the whole enable plane and draws its console only in the
+// overlay, without loading the map.
+uint32_t sun3_state::cg4a_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
+{
+	int const W = screen.visible_area().width();
+	auto const enable = util::big_endian_cast<u8 const>(m_cg4_enable.target());
+	auto const overlay = util::big_endian_cast<u8 const>(m_bw2_vram.target());
+	auto const pixels = util::big_endian_cast<u8 const>(m_cg4_pixels.target());
+
+	for (int y = cliprect.min_y; y <= cliprect.max_y; y++)
+	{
+		u32 *pix = &bitmap.pix(y);
+		for (int x = cliprect.min_x; x <= cliprect.max_x; x++)
+		{
+			int const bit = y * W + x;
+			if (BIT(enable[bit >> 3], 7 - (bit & 7)))
+				pix[x] = BIT(overlay[bit >> 3], 7 - (bit & 7)) ? 0x000000 : 0xffffff;
+			else
+			{
+				u8 const p = pixels[bit];
+				pix[x] = rgb_t(m_cg4a_cmap[p], m_cg4a_cmap[0x100 + p], m_cg4a_cmap[0x200 + p]);
+			}
+		}
+	}
+	return 0;
+}
+
+// The status byte has FIRSTHALF (0x80) and TOOLATE (0x40) (NetBSD
+// cg4reg.h).  SunOS 4.1.1's level 4 handler loads the map only when
+// FIRSTHALF is set.  Inferred from the names and the manual's "the map update
+// must complete within 600 microseconds (the vertical retrace time)":
+// FIRSTHALF in the first half of the vertical blank, TOOLATE outside it.
+u8 sun3_state::cg4a_cmap_r(offs_t offset)
+{
+	if (offset < 0x300)
+		return m_cg4a_cmap[offset];
+	if (offset > 0x300)
+		return 0;
+
+	screen_device &screen = *m_bwtwo_screen;
+	if (!screen.vblank())
+		return 0x40;
+	int const top = screen.visible_area().max_y + 1;
+	int const mid = top + (screen.height() - top) / 2;
+	int const v = screen.vpos();
+	return (v >= top && v < mid) ? 0x80 : 0x00;
+}
+
+void sun3_state::cg4a_cmap_w(offs_t offset, u8 data)
+{
+	if (offset < 0x300)
+		m_cg4a_cmap[offset] = data;
+}
+
 uint32_t sun3_state::bw2_350_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
 	// a set bit is black: Sun monochrome is black ink on a white page
@@ -1999,6 +2089,8 @@ void sun3_state::machine_start()
 
 	m_rtc_irq = m_clk5 = m_clk7 = m_parity_irq = false;
 	m_vint = false;
+	std::fill(std::begin(m_cg4a_cmap), std::end(m_cg4a_cmap), 0);
+	save_item(NAME(m_cg4a_cmap));
 	save_item(NAME(m_rtc_irq));
 	save_item(NAME(m_clk5));
 	save_item(NAME(m_clk7));
@@ -2147,6 +2239,14 @@ void sun3_state::sun3110(machine_config &config)
 	vme(config, 2, "sun_si");
 	ie(config);
 	m_ram->set_extra_options("8M,12M");
+
+	// the on-board cg4 Type A: a 1152x900 display (the PROM's only size)
+	// with the overlay as its console
+	screen_device &screen(*subdevice<screen_device>("bwtwo"));
+	screen.set_screen_update(FUNC(sun3_state::cg4a_update));
+	screen.screen_vblank().set(FUNC(sun3_state::pbus_vint_w));
+	subdevice<address_map_bank_device>("type0")->set_map(&sun3_state::vmetype0space_110_map);
+	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_110_map);
 }
 
 // The VMEbus, its slots and the CPU board as system controller.  Slot
