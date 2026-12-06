@@ -72,8 +72,7 @@ protected:
 	const std::string_view revision;
 
 	// state for READ and WRITE
-	u32 m_rw_buf_size; // size of read/write buffer
-	std::unique_ptr<u8[]> m_rw_buf; // read/write buffer
+	std::unique_ptr<u8[]> m_rw_buf; // read/write buffer; fixed size, so it can be saved
 	bool m_rw_pending; // should we try to read/write additional blocks
 	u32 m_rw_len; // length of valid data in read/write buffer; when reading, length of the block queued as the current DATA IN
 	u32 m_rw_blocks_num; // number of blocks read/written so far
