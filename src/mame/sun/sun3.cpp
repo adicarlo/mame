@@ -2164,7 +2164,9 @@ void sun3_state::vme(machine_config &config, unsigned slots, char const *slot1)
 void sun3_state::sun3_base(machine_config &config)
 {
 	/* basic machine hardware */
-	M68020(config, m_maincpu, 16670000);
+	// the 68881 is standard on the 3/100 series ("16.67 MHz MC68881 floating
+	// point coprocessor", Sun-3 Configuration Guide, Oct 86, 1.6)
+	M68020FPU(config, m_maincpu, 16670000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
