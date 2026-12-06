@@ -265,6 +265,7 @@ public:
 		m_vme(*this, "vme"),
 		m_diagsw(*this, "diagsw"),
 		m_resjmp(*this, "resjmp"),
+		m_j800(*this, "j800"),
 		m_bwtwo(*this, "bwtwo")
 	{ }
 
@@ -297,6 +298,7 @@ private:
 	optional_device<vme_bus_device> m_vme;   // VME models only
 	required_ioport m_diagsw;
 	optional_ioport m_resjmp;               // 3/60 resolution jumper
+	optional_ioport m_j800;                 // 3/E CPU board jumpers
 	optional_device<screen_device> m_bwtwo;
 
 	uint32_t tl_mmu_r(offs_t offset, uint32_t mem_mask = ~0);
@@ -359,6 +361,7 @@ private:
 	void sun3_base(machine_config &config) ATTR_COLD;
 	void vme(machine_config &config, unsigned slots, char const *slot1 = nullptr) ATTR_COLD;
 	void set_irq(unsigned level, bool state);
+	void pbus_vint_w(int state);
 	template <unsigned L> void vme_irq_w(int state);
 	u8 iack_r(offs_t offset);
 	int vme_am(offs_t pa, offs_t &addr);
@@ -412,6 +415,7 @@ private:
 	bool m_ie_int;          // the 82586 INT pin
 	bool m_ie_err;          // a DVMA error stopped the 82586's transfers
 	bool m_parity_irq;          // parity error NMI
+	bool m_vint;                // 3/E video board retrace line
 	uint8_t m_buserr;
 	offs_t m_fault_va;          // virtual address of the access in progress
 	bool m_fault_write;
@@ -1161,6 +1165,16 @@ void sun3_state::block_copy(offs_t offset, bool write)
 }
 
 // The CPU's interrupt level is any onboard source or the VME line at it.
+// A video board's retrace sets the level 4 request at its rising edge when
+// the interrupt register enables it (Sun-3 Architecture Manual 2.0) and the
+// 3/E's J800 5-6 "Enable video board interrupt" is in.
+void sun3_state::pbus_vint_w(int state)
+{
+	if (state && !m_vint && BIT(m_j800->read(), 0) && BIT(m_irqctrl, 24) && BIT(m_irqctrl, 28))
+		set_irq(4, true);
+	m_vint = state;
+}
+
 void sun3_state::set_irq(unsigned level, bool state)
 {
 	if (state)
@@ -1313,10 +1327,12 @@ void sun3_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	update_irq3();
 
 	if (!all)    // master enable clear, clear all interrupts
-	{
-		set_irq(4, false);
 		m_parity_irq = false;
-	}
+
+	// turning off the level 4 enable (or all interrupts) clears the video
+	// interrupt request (Sun-3 Architecture Manual 2.0, interrupt register)
+	if (!all || !BIT(m_irqctrl, 28))
+		set_irq(4, false);
 
 	// a clock enable bit held low clears its latch
 	if (!BIT(m_irqctrl, 29))
@@ -1918,6 +1934,15 @@ INPUT_PORTS_END
 // The 3/60's resolution jumper is read back as the top bit of the bwtwo
 // control register, clear for 1600x1280 (NetBSD bw2.c).  The PROM sizes the
 // console from it at reset, so a change takes effect on the next reset.
+// 3/E CPU board (501-8028) J800 5-6 (FEH 800-4006-04, CPU-51)
+static INPUT_PORTS_START( sun3_e )
+	PORT_INCLUDE(sun3)
+	PORT_START("j800")
+	PORT_CONFNAME(0x01, 0x01, "J800 5-6 Video Board Interrupt")
+	PORT_CONFSETTING(0x00, "Out")
+	PORT_CONFSETTING(0x01, "In (enabled)")
+INPUT_PORTS_END
+
 static INPUT_PORTS_START( sun3_60 )
 	PORT_INCLUDE(sun3)
 	PORT_START("resjmp")
@@ -1960,6 +1985,7 @@ void sun3_state::machine_start()
 	save_item(NAME(m_bw2_ctrl));
 
 	m_rtc_irq = m_clk5 = m_clk7 = m_parity_irq = false;
+	m_vint = false;
 	save_item(NAME(m_rtc_irq));
 	save_item(NAME(m_clk5));
 	save_item(NAME(m_clk7));
@@ -1985,6 +2011,7 @@ void sun3_state::machine_start()
 	save_item(NAME(m_diag));
 	save_item(NAME(m_dvma_enable));
 	save_item(NAME(m_irqctrl));
+	save_item(NAME(m_vint));
 	save_item(NAME(m_buserr));
 	save_item(NAME(m_context));
 	save_item(NAME(m_segmap));
@@ -2248,6 +2275,7 @@ void sun3_state::sun3e(machine_config &config)
 	{
 		sun3e_pbus_slot_device &slot(SUN3E_PBUS_SLOT(config, util::string_format("pbus%u", i).c_str(), 0, "type0", AS_PROGRAM, sun3e_pbus_cards, (i == 1) ? "bwtwo" : nullptr));
 		slot.buserr().set([this] (int state) { if (state) bus_error(BE_TIMEOUT); });
+		slot.vint().set(FUNC(sun3_state::pbus_vint_w));
 	}
 
 	// disk and network are on the SCSI/Ethernet board, slot 1
@@ -2491,4 +2519,4 @@ COMP( 1987, sun3_60,  0,      0,      sun3_60, sun3_60, sun3_state, empty_init, 
 COMP( 1986, sun3_110, 0,      0,      sun3,    sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                MACHINE_NOT_WORKING | MACHINE_NO_SOUND ) // Prism
 COMP( 1985, sun3_150, 0,      0,      sun3,    sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/75/140/150/160/180", MACHINE_NOT_WORKING | MACHINE_NO_SOUND ) // AKA Carrera
 COMP( 1986, sun3_260, 0,      0,      sun3200, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            0 ) // Prism
-COMP( 1988, sun3_e,   0,      0,      sun3e,   sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/E",                  MACHINE_NO_SOUND ) // Polaris
+COMP( 1988, sun3_e,   0,      0,      sun3e,   sun3_e,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/E",                  MACHINE_NO_SOUND ) // Polaris
