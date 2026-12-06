@@ -1435,21 +1435,7 @@ void floppy_image_device::wspan_split_on_wrap(std::vector<wspan> &wspans)
 
 void floppy_image_device::wspan_remove_damaged(std::vector<wspan> &wspans, const std::vector<uint32_t> &track)
 {
-	// Only damaged zones that overlap one of the spans matter, and the
-	// track is sorted by time, so skip the rest.  A zone is [pos, pos+1];
-	// it can overlap if pos starts before the latest span end and pos+1
-	// ends at or after the earliest span start.  This runs on every flush
-	// while the controller writes, so a full track scan is too slow.
-	int min_start = wspans[0].start;
-	int max_end = wspans[0].end;
-	for(const auto &ws : wspans) {
-		min_start = std::min(min_start, ws.start);
-		max_end = std::max(max_end, ws.end);
-	}
-	auto const time_before = [] (uint32_t a, int t) { return int(a & floppy_image::TIME_MASK) < t; };
-	size_t const first = std::max<ptrdiff_t>(0, std::lower_bound(track.begin(), track.end(), min_start, time_before) - track.begin() - 1);
-	size_t const last = std::lower_bound(track.begin(), track.end(), max_end, time_before) - track.begin();
-	for(size_t pos = first; pos < last; pos++)
+	for(size_t pos = 0; pos != track.size(); pos++)
 		if((track[pos] & floppy_image::MG_MASK) == floppy_image::MG_D) {
 			int start = track[pos] & floppy_image::TIME_MASK;
 			int end = track[pos+1] & floppy_image::TIME_MASK;
@@ -1501,11 +1487,13 @@ void floppy_image_device::wspan_remove_damaged(std::vector<wspan> &wspans, const
 void floppy_image_device::wspan_write(const std::vector<wspan> &wspans, std::vector<uint32_t> &track)
 {
 	for(const auto &ws : wspans) {
-		// The track is sorted by time, so bisect for the first entries at
-		// or after the span start and end.
-		auto const time_before = [] (uint32_t a, int t) { return int(a & floppy_image::TIME_MASK) < t; };
-		unsigned si = std::lower_bound(track.begin(), track.end(), ws.start, time_before) - track.begin();
-		unsigned ei = std::lower_bound(track.begin() + si, track.end(), ws.end, time_before) - track.begin();
+		unsigned si, ei;
+		for(si = 0; si != track.size(); si++)
+			if((track[si] & floppy_image::TIME_MASK) >= ws.start)
+				break;
+		for(ei = si; ei != track.size(); ei++)
+			if((track[ei] & floppy_image::TIME_MASK) >= ws.end)
+				break;
 
 		// Reduce neutral zone at the start, if there's one
 		if(si != track.size() && (track[si] & floppy_image::MG_MASK) == floppy_image::MG_E) {
@@ -1527,22 +1515,13 @@ void floppy_image_device::wspan_write(const std::vector<wspan> &wspans, std::vec
 			ei --;
 		}
 
-		// Replace the covered zone [si, ei) with the flux changes.
-		// Overwrite in place as far as possible and resize the vector at
-		// most once, rather than shifting the track tail per entry.
-		size_t const covered = ei - si;
-		size_t const nflux = ws.flux_change_positions.size();
-		size_t const common = std::min(covered, nflux);
-		for(size_t i = 0; i != common; i++)
-			track[si + i] = floppy_image::MG_F | ws.flux_change_positions[i];
-		if(nflux < covered) {
-			track.erase(track.begin() + si + nflux, track.begin() + ei);
-		} else if(nflux > covered) {
-			std::vector<uint32_t> extra;
-			extra.reserve(nflux - covered);
-			for(size_t i = covered; i != nflux; i++)
-				extra.push_back(floppy_image::MG_F | ws.flux_change_positions[i]);
-			track.insert(track.begin() + ei, extra.begin(), extra.end());
+		// Clear the covered zone
+		track.erase(track.begin() + si, track.begin() + ei);
+
+		// Insert the flux changes
+		for(auto f : ws.flux_change_positions) {
+			track.insert(track.begin() + si, floppy_image::MG_F | f);
+			si ++;
 		}
 	}
 }
