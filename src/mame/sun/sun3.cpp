@@ -266,6 +266,7 @@ public:
 		m_diagsw(*this, "diagsw"),
 		m_resjmp(*this, "resjmp"),
 		m_j800(*this, "j800"),
+		m_fpu(*this, "fpu"),
 		m_bwtwo(*this, "bwtwo")
 	{ }
 
@@ -299,6 +300,7 @@ private:
 	required_ioport m_diagsw;
 	optional_ioport m_resjmp;               // 3/60 resolution jumper
 	optional_ioport m_j800;                 // 3/E CPU board jumpers
+	optional_ioport m_fpu;                  // 3/50 68881 socket
 	optional_device<screen_device> m_bwtwo;
 
 	uint32_t tl_mmu_r(offs_t offset, uint32_t mem_mask = ~0);
@@ -1934,6 +1936,15 @@ INPUT_PORTS_END
 // The 3/60's resolution jumper is read back as the top bit of the bwtwo
 // control register, clear for 1600x1280 (NetBSD bw2.c).  The PROM sizes the
 // console from it at reset, so a change takes effect on the next reset.
+// 3/50: the 68881 socket, empty unless one is fitted (501-1207 has it)
+static INPUT_PORTS_START( sun3_50 )
+	PORT_INCLUDE(sun3)
+	PORT_START("fpu")
+	PORT_CONFNAME(0x01, 0x00, "68881")
+	PORT_CONFSETTING(0x00, "Not fitted")
+	PORT_CONFSETTING(0x01, "Fitted")
+INPUT_PORTS_END
+
 // 3/E CPU board (501-8028) J800 5-6 (FEH 800-4006-04, CPU-51)
 static INPUT_PORTS_START( sun3_e )
 	PORT_INCLUDE(sun3)
@@ -2063,6 +2074,8 @@ void sun3_state::machine_start()
 void sun3_state::machine_reset()
 {
 	m_maincpu->set_emmu_enable(true);
+	if (m_fpu)
+		m_maincpu->set_fpu_enable(BIT(m_fpu->read(), 0));
 
 	if (m_resjmp)
 	{
@@ -2311,7 +2324,9 @@ void sun3_state::sun3200(machine_config &config)
 void sun3_state::sun3_50(machine_config &config)
 {
 	/* basic machine hardware */
-	M68020(config, m_maincpu, 15700000);
+	// the 68881 is a socket on 501-1075/1133/1162 and installed on 501-1207:
+	// the "68881" setting says whether it is fitted
+	M68020FPU(config, m_maincpu, 15700000);
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
@@ -2516,7 +2531,7 @@ ROM_END
 
 
 //    YEAR  NAME      PARENT  COMPAT  MACHINE  INPUT    CLASS       INIT        COMPANY             FULLNAME                    FLAGS
-COMP( 1986, sun3_50,  0,      0,      sun3_50, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 0 ) // Model 25
+COMP( 1986, sun3_50,  0,      0,      sun3_50, sun3_50, sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 0 ) // Model 25
 COMP( 1987, sun3_60,  0,      0,      sun3_60, sun3_60, sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
 COMP( 1986, sun3_110, 0,      0,      sun3,    sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                MACHINE_NOT_WORKING | MACHINE_NO_SOUND ) // Prism
 COMP( 1985, sun3_150, 0,      0,      sun3,    sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/75/140/150/160/180", MACHINE_NOT_WORKING | MACHINE_NO_SOUND ) // AKA Carrera
