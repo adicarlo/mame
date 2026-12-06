@@ -64,6 +64,7 @@ protected:
 	bool m_has_tape; // is tape image file available; cached value of m_image->get_file()
 	bool m_tape_changed; // should we report medium changed next time we receive command
 	u32 m_fixed_block_len; // fixed-length block length
+	bool m_variable_mode; // whether the last MODE SELECT block descriptor set block length 0 (variable-length blocks)
 
 	// INQUIRY data
 	const std::string_view manufacturer;

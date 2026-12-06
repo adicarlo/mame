@@ -56,6 +56,7 @@ nscsi_tape_device::nscsi_tape_device(const machine_config &config, device_type t
 	, m_has_tape(false)
 	, m_tape_changed(false)
 	, m_fixed_block_len(TAPE_DEFAULT_FIXED_BLOCK_LEN)
+	, m_variable_mode(false)
 	, manufacturer(manufacturer)
 	, product(product)
 	, revision(revision)
@@ -101,6 +102,7 @@ void nscsi_tape_device::device_start()
 	save_item(NAME(m_has_tape));
 	save_item(NAME(m_tape_changed));
 	save_item(NAME(m_fixed_block_len));
+	save_item(NAME(m_variable_mode));
 	save_item(NAME(m_rw_buf_size));
 	save_pointer(NAME(m_rw_buf), m_rw_buf_size);
 	save_item(NAME(m_rw_pending));
@@ -122,6 +124,7 @@ void nscsi_tape_device::device_reset()
 	m_has_tape = m_image->get_file();
 	m_tape_changed = false;
 	m_fixed_block_len = TAPE_DEFAULT_FIXED_BLOCK_LEN;
+	m_variable_mode = false;
 	m_rw_pending = false;
 }
 
@@ -326,12 +329,16 @@ void nscsi_tape_device::continue_handling_mode_select_6()
 		if (blocks_num) // error: we don't support changing block length for only some amount of blocks
 			return report_bad_pl_field();
 
-		// block length 0 selects variable-length blocks (SCSI-2 10.3.3); NetBSD's st
-		// asks for it on open for a drive it has no quirk entry for
-		m_fixed_block_len = block_len;
-		if (m_fixed_block_len > m_rw_buf_size) {
-			m_rw_buf_size = m_fixed_block_len;
-			m_rw_buf = std::make_unique<u8[]>(m_rw_buf_size);
+		// block length 0 selects variable-length blocks (SCSI-2 sections 8.3.3 and 10.3.3), the mode NeXTSTEP's
+		// st driver sets at open; MODE SENSE reports it back as 0, while fixed-length transfers (FIXED bit)
+		// keep using the last nonzero length
+		m_variable_mode = !block_len;
+		if (block_len) {
+			m_fixed_block_len = block_len;
+			if (m_fixed_block_len > m_rw_buf_size) {
+				m_rw_buf_size = m_fixed_block_len;
+				m_rw_buf = std::make_unique<u8[]>(m_rw_buf_size);
+			}
 		}
 	}
 	u32 page_num = 0;
@@ -401,7 +408,7 @@ void nscsi_tape_device::handle_mode_sense_6() // mandatory; SCSI-2 sections 8.2.
 	m_scsi_cmdbuf[3] = bd_disable ? 0 : 8; // block descriptor length
 	if (!bd_disable) { // respond with block descriptor
 		m_scsi_cmdbuf[4] = m_has_tape ? m_image->get_file()->get_density_code() : 0; // density code
-		put_u24be(&m_scsi_cmdbuf[9], m_fixed_block_len); // block length
+		put_u24be(&m_scsi_cmdbuf[9], m_variable_mode ? 0 : m_fixed_block_len); // block length; 0 = variable (SCSI-2 section 8.3.3)
 	}
 	scsi_data_in(SBUF_MAIN, resp_len);
 	scsi_status_complete(SS_GOOD);
@@ -565,9 +572,6 @@ void nscsi_tape_device::handle_read_6() // mandatory; SCSI-2 section 10.2.4
 	if (req_items_num == 0) // success: we have nothing to do
 		return scsi_status_complete(SS_GOOD);
 
-	if (fixed && !m_fixed_block_len) // error: fixed-length transfer in variable-length mode
-		return report_bad_cdb_field();
-
 	if (!fixed && req_items_num > m_rw_buf_size) {
 		m_rw_buf_size = req_items_num;
 		m_rw_buf = std::make_unique<u8[]>(m_rw_buf_size);
@@ -655,7 +659,7 @@ void nscsi_tape_device::handle_read_block_limits() // mandatory; SCSI-2 section 
 
 	clear_response(m_scsi_cmdbuf, 6);
 	put_u24be(&m_scsi_cmdbuf[1], 0xffffff); // 16MB; "maximum block length limit"
-	put_u16be(&m_scsi_cmdbuf[4], m_fixed_block_len ? m_fixed_block_len : 1); // "minimum block length limit"
+	put_u16be(&m_scsi_cmdbuf[4], m_variable_mode ? 1 : m_fixed_block_len); // "minimum block length limit"
 	scsi_data_in(SBUF_MAIN, 6);
 	scsi_status_complete(SS_GOOD);
 }
@@ -842,9 +846,6 @@ void nscsi_tape_device::handle_write_6() // mandatory; SCSI-2 section 10.2.14
 
 	if (req_items_num == 0) // success: we have nothing to do
 		return scsi_status_complete(SS_GOOD);
-
-	if (fixed && !m_fixed_block_len) // error: fixed-length transfer in variable-length mode
-		return report_bad_cdb_field();
 
 	if (!fixed && req_items_num > m_rw_buf_size) {
 		m_rw_buf_size = req_items_num;
