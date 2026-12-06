@@ -25,6 +25,7 @@ simh_tape_image_device::simh_tape_image_device(const machine_config &config, dev
 	: microtape_image_device(config, type, tag, owner, clock)
 	, m_file()
 	, m_interface(nullptr)
+	, m_saved_pos(0)
 {
 }
 
@@ -81,11 +82,24 @@ void simh_tape_image_device::device_config_complete()
 void simh_tape_image_device::device_start()
 {
 	LOG("simh_tape_image_device::device_start\n");
+	save_item(NAME(m_saved_pos));
 }
 
 void simh_tape_image_device::device_stop()
 {
 	LOG("simh_tape_image_device::device_stop\n");
+}
+
+void simh_tape_image_device::device_pre_save()
+{
+	m_saved_pos = m_file ? m_file->get_pos() : 0;
+}
+
+void simh_tape_image_device::device_post_load()
+{
+	// the tape image file itself isn't part of the state; put the tape back where it was
+	if (m_file)
+		m_file->set_pos(m_saved_pos);
 }
 
 //////////////////////////////////////////////////////////////////////////////

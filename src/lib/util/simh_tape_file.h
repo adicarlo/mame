@@ -10,6 +10,7 @@
 
 #include "osdcomm.h"
 
+#include <algorithm>
 #include <string>
 
 //////////////////////////////////////////////////////////////////////////////
@@ -27,6 +28,10 @@ public:
 	virtual bool is_ew() const override { return m_pos + 32768 >= m_file_size; } // 32KB from EOM; TODO: ANSI says EW should be 10ft from EOM regardless of density
 	virtual osd::u8 get_density_code() const override { return 0; } // TODO: SIMH doesn't define density
 	virtual std::pair<tape_status, osd::u32> read_position() const override;
+
+	// raw tape position (byte offset into the image), for save states
+	osd::u64 get_pos() const { return m_pos; }
+	void set_pos(osd::u64 pos) { m_pos = std::min<osd::u64>(pos & ~osd::u64(1), m_file_size); } // positions are always even
 
 	// non-destructive operations
 	virtual void rewind(bool eom) override;
