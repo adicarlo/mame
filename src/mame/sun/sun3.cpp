@@ -271,6 +271,8 @@ public:
 	{ }
 
 	void sun3(machine_config &config);
+
+	void sun3110(machine_config &config);
 	void sun3e(machine_config &config);
 	void sun3_60(machine_config &config);
 	void sun3200(machine_config &config);
@@ -2133,9 +2135,23 @@ void sun3_state::sun3(machine_config &config)
 	ie(config);
 }
 
+// The 3/110 is a desktop box for three boards: the CPU and two VME
+// expansion slots ("A desktop package that will hold up to three
+// Eurocard-format (triple-height VME) boards ... up to two expansion
+// slots"), with 4 MB on the CPU board, "expandable from 4 to 12 megabytes"
+// (Sun-3 Configuration Guide, Oct 86).
+void sun3_state::sun3110(machine_config &config)
+{
+	sun3_base(config);
+	m_scc_vectored = true;
+	vme(config, 2, "sun_si");
+	ie(config);
+	m_ram->set_extra_options("8M,12M");
+}
+
 // The VMEbus, its slots and the CPU board as system controller.  Slot
-// counts are the backplanes' less the CPU's slot (3/110 and 3/150 share this
-// driver; 6 is the 3/150's, the 3/110 has fewer -- verify).  J300 sets which
+// counts are the backplanes' less the CPU's slot (6 on the 3/150, 2 on the
+// 3/110).  J300 sets which
 // VME levels reach the CPU; all seven are taken as jumpered (verify).  The
 // 3/1xx and 3/2xx come with the SCSI-3 VME board in the first slot (on the
 // real backplane it has a fixed slot, 7 on the 12-slot); the 3/E has its own
@@ -2535,7 +2551,7 @@ ROM_END
 //    YEAR  NAME      PARENT  COMPAT  MACHINE  INPUT    CLASS       INIT        COMPANY             FULLNAME                    FLAGS
 COMP( 1986, sun3_50,  0,      0,      sun3_50, sun3_50, sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 0 ) // Model 25
 COMP( 1987, sun3_60,  0,      0,      sun3_60, sun3_60, sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
-COMP( 1986, sun3_110, 0,      0,      sun3,    sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                MACHINE_NOT_WORKING ) // Prism
+COMP( 1986, sun3_110, 0,      0,      sun3110, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                MACHINE_NOT_WORKING ) // Prism
 COMP( 1985, sun3_150, 0,      0,      sun3,    sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/75/140/150/160/180", MACHINE_NOT_WORKING ) // AKA Carrera
 COMP( 1986, sun3_260, 0,      0,      sun3200, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            0 ) // Prism
 COMP( 1988, sun3_e,   0,      0,      sun3e,   sun3_e,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/E",                  0 ) // Polaris
