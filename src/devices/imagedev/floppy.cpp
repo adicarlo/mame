@@ -1161,6 +1161,17 @@ bool is_neutral(u32 entry)
 	return type == floppy_image::MG_N || type == floppy_image::MG_D;
 }
 
+#ifndef NDEBUG
+// The track editing code relies on the entries being in time order
+bool track_is_sorted(const std::vector<uint32_t> &track)
+{
+	for(size_t i = 1; i < track.size(); i++)
+		if((track[i] & floppy_image::TIME_MASK) < (track[i-1] & floppy_image::TIME_MASK))
+			return false;
+	return true;
+}
+#endif
+
 constexpr s64 WEAK_SLOT_NS = 60000;
 constexpr u32 WEAK_SPREAD_NS = 50000;
 
@@ -1382,11 +1393,26 @@ void floppy_image_device::write_do_flush(const attotime &when)
 	if(when == m_write_start_time && !committed)
 		return;
 
+	// A write that lasts a revolution or more (the Mac IWM/SWIM writes a
+	// whole track in one go) goes over its own beginning, and the newer
+	// data wins.  Positions are only known modulo one revolution, so keep
+	// just the last revolution as a full-circle span.  Otherwise the
+	// transitions of the later turns would be mixed into a span that
+	// looks shorter than a turn and the track would end up out of order.
+	attotime start_time = m_write_start_time;
+	int first = 0;
+	bool const full_turn = when - start_time >= m_rev_time;
+	if(full_turn) {
+		start_time = when - m_rev_time;
+		while(first != committed && m_write_transition_times[first] < start_time)
+			first++;
+	}
+
 	std::vector<wspan> wspans(1);
 	attotime base;
-	wspans[0].start = find_position(base, m_write_start_time);
-	wspans[0].end = find_position(base, when);
-	for(int i = 0; i != committed; i++)
+	wspans[0].start = find_position(base, start_time);
+	wspans[0].end = full_turn ? wspans[0].start + 200000000 : find_position(base, when);
+	for(int i = first; i != committed; i++)
 		wspans[0].flux_change_positions.push_back(find_position(base, m_write_transition_times[i]));
 
 	wspan_split_on_wrap(wspans);
@@ -1399,6 +1425,7 @@ void floppy_image_device::write_do_flush(const attotime &when)
 
 	wspan_remove_damaged(wspans, buf);
 	wspan_write(wspans, buf);
+	assert(track_is_sorted(buf));
 
 	if(committed)
 		m_write_transition_times.erase(m_write_transition_times.begin(), m_write_transition_times.begin() + committed);
@@ -1410,12 +1437,12 @@ void floppy_image_device::wspan_split_on_wrap(std::vector<wspan> &wspans)
 {
 	int ne = wspans.size();
 	for(int i=0; i != ne; i++)
-		if(wspans[i].end < wspans[i].start) {
+		if(wspans[i].end < wspans[i].start || wspans[i].end > 200000000) {
 			wspans.resize(wspans.size()+1);
 			auto &ws = wspans[i];
 			auto &we = wspans.back();
 			we.start = 0;
-			we.end = ws.end;
+			we.end = ws.end > 200000000 ? ws.end - 200000000 : ws.end;
 			ws.end = 200000000;
 			int start = ws.start;
 			int split_index;
