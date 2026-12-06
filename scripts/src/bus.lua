@@ -5982,6 +5982,25 @@ end
 
 ---------------------------------------------------
 --
+--@src/devices/bus/sun3e/pbus.h,BUSES["SUN3E"] = true
+---------------------------------------------------
+
+if BUSES["SUN3E"] then
+	files {
+		MAME_DIR .. "src/devices/bus/sun3e/bwtwo.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/bwtwo.h",
+		MAME_DIR .. "src/devices/bus/sun3e/cards.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/cards.h",
+		MAME_DIR .. "src/devices/bus/sun3e/mem.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/mem.h",
+		MAME_DIR .. "src/devices/bus/sun3e/pbus.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/pbus.h",
+	}
+end
+
+
+---------------------------------------------------
+--
 --@src/devices/bus/sunkbd/sunkbd.h,BUSES["SUNKBD"] = true
 ---------------------------------------------------
 
