@@ -14,7 +14,9 @@
  * 800-8028, would say): the connector -- inferred to be VME P2 rows A and
  * C, which the SCSI/Ethernet board leaves unused and keeps out of "slots
  * reserved for P2 bus expansion" -- and the number of slots, four here (up
- * to three memory boards, plus video).
+ * to three memory boards, plus video).  The video interrupt is inferred
+ * to be a bus line: the CPU board's J800 5-6 "Enable video board interrupt"
+ * is separate from its VME interrupt jumpers.
  */
 #ifndef MAME_BUS_SUN3E_PBUS_H
 #define MAME_BUS_SUN3E_PBUS_H
@@ -39,10 +41,13 @@ public:
 
 	// an access nothing answers: the CPU board's bus timeout
 	auto buserr() { return m_buserr.bind(); }
+	// a video board's vertical retrace, to the CPU's level 4 interrupt
+	auto vint() { return m_vint.bind(); }
 
 	// card interface
 	address_space &space() const { return *m_space; }
 	void unmap(offs_t start, offs_t end);
+	void vint_w(int state) { m_vint(state); }
 
 protected:
 	virtual void device_start() override ATTR_COLD;
@@ -53,6 +58,7 @@ private:
 
 	required_address_space m_space;
 	devcb_write_line m_buserr;
+	devcb_write_line m_vint;
 };
 
 class device_sun3e_pbus_card_interface : public device_interface

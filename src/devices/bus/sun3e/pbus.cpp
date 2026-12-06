@@ -11,6 +11,7 @@ sun3e_pbus_slot_device::sun3e_pbus_slot_device(machine_config const &mconfig, ch
 	, device_single_card_slot_interface<device_sun3e_pbus_card_interface>(mconfig, *this)
 	, m_space(*this, finder_base::DUMMY_TAG, -1, 32)
 	, m_buserr(*this)
+	, m_vint(*this)
 {
 }
 
