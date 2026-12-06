@@ -1462,65 +1462,83 @@ void floppy_image_device::wspan_split_on_wrap(std::vector<wspan> &wspans)
 
 void floppy_image_device::wspan_remove_damaged(std::vector<wspan> &wspans, const std::vector<uint32_t> &track)
 {
-	for(size_t pos = 0; pos != track.size(); pos++)
-		if((track[pos] & floppy_image::MG_MASK) == floppy_image::MG_D) {
-			int start = track[pos] & floppy_image::TIME_MASK;
-			int end = track[pos+1] & floppy_image::TIME_MASK;
-			int ne = wspans.size();
-			for(int i=0; i != ne; i++) {
-				// D range outside of span range
-				if(wspans[i].start > end || wspans[i].end <= start)
-					continue;
+	// This runs on every flush while a controller writes, so don't walk the
+	// whole track: it is sorted by time, only the damaged zones that overlap
+	// a span matter, and each span is cut by them independently.
+	auto const time_before = [] (uint32_t a, int t) { return int(a & floppy_image::TIME_MASK) < t; };
+	std::vector<wspan> result;
+	for(auto &ws : wspans) {
+		std::vector<wspan> pieces(1);
+		pieces[0] = std::move(ws);
 
-				// D range covers span range
-				if(wspans[i].start >= start && wspans[i].end-1 <= end) {
-					wspans.erase(wspans.begin() + i);
-					i --;
-					ne --;
-					continue;
+		// A zone is the entries [pos, pos+1].  One that starts before the
+		// span can still reach into it, hence the entry before the first
+		// one at or after the span start.
+		int const span_start = pieces[0].start;
+		int const span_end = pieces[0].end;
+		size_t const first = std::max<ptrdiff_t>(0, std::lower_bound(track.begin(), track.end(), span_start, time_before) - track.begin() - 1);
+		size_t const last = std::lower_bound(track.begin(), track.end(), span_end, time_before) - track.begin();
+		for(size_t pos = first; pos < last && pos + 1 < track.size(); pos++)
+			if((track[pos] & floppy_image::MG_MASK) == floppy_image::MG_D) {
+				int start = track[pos] & floppy_image::TIME_MASK;
+				int end = track[pos+1] & floppy_image::TIME_MASK;
+				int ne = pieces.size();
+				for(int i=0; i != ne; i++) {
+					// D range outside of span range
+					if(pieces[i].start > end || pieces[i].end <= start)
+						continue;
+
+					// D range covers span range
+					if(pieces[i].start >= start && pieces[i].end-1 <= end) {
+						pieces.erase(pieces.begin() + i);
+						i --;
+						ne --;
+						continue;
+					}
+
+					// D range covers the start of the span range
+					if(pieces[i].start >= start && pieces[i].end-1 > end) {
+						pieces[i].start = end+1;
+						auto &fl = pieces[i].flux_change_positions;
+						fl.erase(fl.begin(), std::upper_bound(fl.begin(), fl.end(), end));
+						continue;
+					}
+
+					// D range covers the end of the span range
+					if(pieces[i].start < start && pieces[i].end-1 <= end) {
+						pieces[i].end = start;
+						auto &fl = pieces[i].flux_change_positions;
+						fl.erase(std::lower_bound(fl.begin(), fl.end(), start), fl.end());
+						continue;
+					}
+
+					// D range is inside the span range, need to split
+					int id = pieces.size();
+					pieces.resize(id+1);
+					pieces[id].start = end+1;
+					pieces[id].end = pieces[i].end;
+					pieces[id].flux_change_positions = pieces[i].flux_change_positions;
+					pieces[i].end = start;
+					auto &fl = pieces[i].flux_change_positions;
+					fl.erase(std::lower_bound(fl.begin(), fl.end(), start), fl.end());
+					auto &fr = pieces[id].flux_change_positions;
+					fr.erase(fr.begin(), std::upper_bound(fr.begin(), fr.end(), end));
 				}
-
-				// D range covers the start of the span range
-				if(wspans[i].start >= start && wspans[i].end-1 > end) {
-					wspans[i].start = end+1;
-					while(!wspans[i].flux_change_positions.empty() && wspans[i].flux_change_positions[0] <= end)
-						wspans[i].flux_change_positions.erase(wspans[i].flux_change_positions.begin());
-					continue;
-				}
-
-				// D range covers the end of the span range
-				if(wspans[i].start < start && wspans[i].end-1 <= end) {
-					wspans[i].end = start;
-					while(!wspans[i].flux_change_positions.empty() && wspans[i].flux_change_positions[wspans[i].flux_change_positions.size()-1] >= start)
-						wspans[i].flux_change_positions.erase(wspans[i].flux_change_positions.end()-1);
-					continue;
-				}
-
-				// D range is inside the span range, need to split
-				int id = wspans.size();
-				wspans.resize(id+1);
-				wspans[id].start = end+1;
-				wspans[id].end = wspans[i].end;
-				wspans[id].flux_change_positions = wspans[i].flux_change_positions;
-				wspans[i].end = start;
-				while(!wspans[i].flux_change_positions.empty() && wspans[i].flux_change_positions[wspans[i].flux_change_positions.size()-1] >= start)
-					wspans[i].flux_change_positions.erase(wspans[i].flux_change_positions.end()-1);
-				while(!wspans[id].flux_change_positions.empty() && wspans[id].flux_change_positions[0] <= end)
-					wspans[id].flux_change_positions.erase(wspans[id].flux_change_positions.begin());
 			}
-		}
+		for(auto &w : pieces)
+			result.push_back(std::move(w));
+	}
+	wspans = std::move(result);
 }
 
 void floppy_image_device::wspan_write(const std::vector<wspan> &wspans, std::vector<uint32_t> &track)
 {
+	auto const time_before = [] (uint32_t a, int t) { return int(a & floppy_image::TIME_MASK) < t; };
 	for(const auto &ws : wspans) {
-		unsigned si, ei;
-		for(si = 0; si != track.size(); si++)
-			if((track[si] & floppy_image::TIME_MASK) >= ws.start)
-				break;
-		for(ei = si; ei != track.size(); ei++)
-			if((track[ei] & floppy_image::TIME_MASK) >= ws.end)
-				break;
+		// The track is sorted by time, so bisect for the first entries at
+		// or after the span start and end.
+		unsigned si = std::lower_bound(track.begin(), track.end(), ws.start, time_before) - track.begin();
+		unsigned ei = std::lower_bound(track.begin() + si, track.end(), ws.end, time_before) - track.begin();
 
 		// Reduce neutral zone at the start, if there's one
 		if(si != track.size() && (track[si] & floppy_image::MG_MASK) == floppy_image::MG_E) {
@@ -1542,13 +1560,22 @@ void floppy_image_device::wspan_write(const std::vector<wspan> &wspans, std::vec
 			ei --;
 		}
 
-		// Clear the covered zone
-		track.erase(track.begin() + si, track.begin() + ei);
-
-		// Insert the flux changes
-		for(auto f : ws.flux_change_positions) {
-			track.insert(track.begin() + si, floppy_image::MG_F | f);
-			si ++;
+		// Replace the covered zone [si, ei) with the flux changes.
+		// Overwrite in place as far as possible and resize the vector at
+		// most once, rather than shifting the track tail for every entry.
+		size_t const covered = ei - si;
+		size_t const nflux = ws.flux_change_positions.size();
+		size_t const common = std::min(covered, nflux);
+		for(size_t i = 0; i != common; i++)
+			track[si + i] = floppy_image::MG_F | ws.flux_change_positions[i];
+		if(nflux < covered)
+			track.erase(track.begin() + si + nflux, track.begin() + ei);
+		else if(nflux > covered) {
+			std::vector<uint32_t> extra;
+			extra.reserve(nflux - covered);
+			for(size_t i = covered; i != nflux; i++)
+				extra.push_back(floppy_image::MG_F | ws.flux_change_positions[i]);
+			track.insert(track.begin() + ei, extra.begin(), extra.end());
 		}
 	}
 }
