@@ -2651,7 +2651,7 @@ ROM_END
 //    YEAR  NAME      PARENT  COMPAT  MACHINE  INPUT    CLASS       INIT        COMPANY             FULLNAME                    FLAGS
 COMP( 1986, sun3_50,  0,      0,      sun3_50,  sun3_50, sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 0 ) // Model 25
 COMP( 1987, sun3_60,  0,      0,      sun3_60,  sun3_60, sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
-COMP( 1986, sun3_110, 0,      0,      sun3_110, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                MACHINE_NOT_WORKING ) // Prism
+COMP( 1986, sun3_110, 0,      0,      sun3_110, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                0 ) // Prism
 COMP( 1985, sun3_150, 0,      0,      sun3,     sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/75/140/150/160/180", MACHINE_NOT_WORKING ) // AKA Carrera
 COMP( 1986, sun3_260, 0,      0,      sun3_260, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            0 ) // Prism
 COMP( 1988, sun3_e,   0,      0,      sun3_e,   sun3_e,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/E",                  0 ) // Polaris
