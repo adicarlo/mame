@@ -11,12 +11,6 @@
 
 DEFINE_DEVICE_TYPE(SIMH_TAPE_IMAGE, simh_tape_image_device, "simh_tape_image", "SIMH tape image");
 
-namespace {
-
-constexpr u64 TAPE_DEFAULT_SIZE = 62914560; // 60MB; capacity of new tape images and of empty writable ones
-
-} // anonymous namespace
-
 //////////////////////////////////////////////////////////////////////////////
 
 // construction
@@ -25,6 +19,7 @@ simh_tape_image_device::simh_tape_image_device(const machine_config &config, dev
 	: microtape_image_device(config, type, tag, owner, clock)
 	, m_file()
 	, m_interface(nullptr)
+	, m_capacity_cb(*this)
 	, m_saved_pos(0)
 {
 }
@@ -42,7 +37,7 @@ std::pair<std::error_condition, std::string> simh_tape_image_device::call_load()
 {
 	LOG("simh_tape_image_device::call_load filename=%s\n", filename());
 	try {
-		m_file.reset(new simh_tape_file(image_core_file(), length(), is_readonly(), false, TAPE_DEFAULT_SIZE));
+		m_file.reset(new simh_tape_file(image_core_file(), length(), tape_capacity(length()), is_readonly()));
 	}
 	catch (std::exception &e) { // error: loading tape failed
 		return std::make_pair(image_error::INTERNAL, std::string(e.what()));
@@ -54,13 +49,20 @@ std::pair<std::error_condition, std::string> simh_tape_image_device::call_create
 {
 	LOG("simh_tape_image_device::call_create filename=%s format_type=%d\n", filename(), format_type);
 	try {
-		u64 file_size = TAPE_DEFAULT_SIZE; // we default to 60MB; TODO: allow specifying tape image size, once MAME supports it
-		m_file.reset(new simh_tape_file(image_core_file(), file_size, is_readonly(), true));
+		m_file.reset(new simh_tape_file(image_core_file(), 0, tape_capacity(0), is_readonly(), true));
 	}
 	catch (std::exception &e) { // error: creating tape failed
 		return std::make_pair(image_error::INTERNAL, std::string(e.what()));
 	}
 	return std::make_pair(std::error_condition(), std::string());
+}
+
+u64 simh_tape_image_device::tape_capacity(u64 image_size) const
+{
+	// The image format has no place for the length of the tape, and the length of the image file is only how much of
+	// the tape has been recorded.  What tape it is on is for the drive to say; without that, the tape is taken to be
+	// full.
+	return m_capacity_cb.isnull() ? image_size : m_capacity_cb(image_size);
 }
 
 void simh_tape_image_device::call_unload()
@@ -82,6 +84,7 @@ void simh_tape_image_device::device_config_complete()
 void simh_tape_image_device::device_start()
 {
 	LOG("simh_tape_image_device::device_start\n");
+	m_capacity_cb.resolve();
 	save_item(NAME(m_saved_pos));
 }
 

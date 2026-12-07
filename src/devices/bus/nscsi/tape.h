@@ -26,6 +26,9 @@ protected:
 	// device_t implementation
 	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
 
+	// length of the tape that holds an image of the given length; see the note in tape.cpp
+	virtual u64 tape_capacity(u64 image_size) const;
+
 	// nscsi_full_device implementation
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;

@@ -19,19 +19,21 @@ class simh_tape_file : public tape_file_interface
 {
 public:
 	// construction and destruction
-	// an empty writable image is treated as a blank tape of blank_size bytes (if nonzero); the file is not touched until data is written
-	simh_tape_file(util::random_read_write &file, osd::u64 file_size, bool read_only, bool create = false, osd::u64 blank_size = 0);
+	// The image file holds only what has been recorded: the tape past the end of the file is blank, and the file grows as
+	// the tape is written.  How long the tape is does not come from the file: capacity gives it, in bytes of image file,
+	// and it is for the drive to say what cartridge or reel it has.  An image longer than that is a tape of its own length.
+	simh_tape_file(util::random_read_write &file, osd::u64 file_size, osd::u64 capacity, bool read_only, bool create = false);
 	virtual ~simh_tape_file();
 
 	// position-preserving operations
 	virtual bool is_read_only() const override { return m_read_only; }
-	virtual bool is_ew() const override { return m_pos + 32768 >= m_file_size; } // 32KB from EOM; TODO: ANSI says EW should be 10ft from EOM regardless of density
+	virtual bool is_ew() const override { return m_pos + 32768 >= m_capacity; } // 32KB from EOM; TODO: ANSI says EW should be 10ft from EOM regardless of density
 	virtual osd::u8 get_density_code() const override { return 0; } // TODO: SIMH doesn't define density
 	virtual std::pair<tape_status, osd::u32> read_position() const override;
 
 	// raw tape position (byte offset into the image), for save states
 	osd::u64 get_pos() const { return m_pos; }
-	void set_pos(osd::u64 pos) { m_pos = std::min<osd::u64>(pos & ~osd::u64(1), m_file_size); } // positions are always even
+	void set_pos(osd::u64 pos) { m_pos = std::min<osd::u64>(pos & ~osd::u64(1), m_capacity); } // positions are always even
 
 	// non-destructive operations
 	virtual void rewind(bool eom) override;
@@ -58,11 +60,13 @@ protected:
 	void write_bytes(const osd::u64 pos, const osd::u8 *const buf, const osd::u32 len);
 	void write_byte_repeat(const osd::u64 pos, const osd::u8 data, const osd::u32 len);
 	void write_word(const osd::u64 pos, const osd::u32 data);
+	void end_recording();
 
 	// state
 	util::random_read_write &m_file; // tape image file
-	osd::u64 m_file_size; // capacity of tape (size of tape image file, unless it started out empty)
-	osd::u64 m_disk_size; // bytes actually present in tape image file; the tape beyond that reads as erased (0xff)
+	osd::u64 m_capacity; // length of the tape, in bytes of image file; physical EOM is here
+	osd::u64 m_data_size; // how far the tape is recorded; the tape beyond that reads as erased (0xff)
+	osd::u64 m_file_len; // length of the tape image file; more than m_data_size after a write has cut a recording short
 	bool m_read_only; // should we disallow destructive operations on tape image
 	osd::u64 m_pos; // tape position
 };

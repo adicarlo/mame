@@ -86,6 +86,22 @@ nscsi_tape_news_device::nscsi_tape_news_device(const machine_config &mconfig, co
 void nscsi_tape_device::device_add_mconfig(machine_config &config)
 {
 	SIMH_TAPE_IMAGE(config, m_image).set_interface("tape");
+	m_image->set_capacity_callback(*this, FUNC(nscsi_tape_device::tape_capacity));
+}
+
+u64 nscsi_tape_device::tape_capacity(u64 image_size) const
+{
+	// A tape image records what is on the tape, not how long the tape is.  This drive takes the cartridge to be the
+	// smallest quarter-inch data cartridge that holds the image: DC600A (60MB), DC6150 (150MB), DC6250 (250MB) or
+	// DC6525 (525MB).  So an image of up to 60MB, a new or empty one included, is a DC600A with the rest of it blank.
+	// An image bigger than the biggest cartridge is a full tape of its own length.  The sizes are in bytes of image,
+	// which counts 8 bytes of framing for each block and 4 for a filemark; a real cartridge loses more to both.
+	// A drive that takes only one kind of cartridge should override this.
+	static constexpr u64 capacities[] = { 60 << 20, 150 << 20, 250 << 20, 525 << 20 };
+	for (u64 capacity : capacities)
+		if (image_size <= capacity)
+			return capacity;
+	return image_size;
 }
 
 //////////////////////////////////////////////////////////////////////////////

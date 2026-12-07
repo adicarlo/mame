@@ -88,10 +88,11 @@ inline osd::u32 get_simh_marker_value(const simh_marker marker)
 
 // construction
 
-simh_tape_file::simh_tape_file(util::random_read_write &file, osd::u64 file_size, bool read_only, bool create, osd::u64 blank_size)
+simh_tape_file::simh_tape_file(util::random_read_write &file, osd::u64 file_size, osd::u64 capacity, bool read_only, bool create)
 	: m_file(file)
-	, m_file_size(file_size)
-	, m_disk_size(file_size)
+	, m_capacity(std::max(capacity, file_size)) // an image holding more than the nominal capacity is a longer tape
+	, m_data_size(file_size)
+	, m_file_len(file_size)
 	, m_read_only(read_only)
 	, m_pos(0)
 {
@@ -99,17 +100,21 @@ simh_tape_file::simh_tape_file(util::random_read_write &file, osd::u64 file_size
 		if (read_only) // error: we cannot create read-only file
 			throw std::runtime_error("read-only file");
 
-		m_disk_size = 0;
-		write_byte_repeat(0, 0xff, m_file_size); // we assume simh_marker::EOM == 0xffffffff
-	}
-	else if (file_size == 0 && !read_only && blank_size) {
-		// empty file: a blank tape of the given capacity; the file is left alone and only grows as data is written
-		m_file_size = blank_size;
+		// a new tape is blank: nothing is written to the file until the tape is written
+		m_data_size = 0;
+		m_file_len = 0;
 	}
 }
 
 simh_tape_file::~simh_tape_file()
 {
+	// the file can't be made shorter, so whatever is left in it of a recording that has since been cut short is erased
+	try {
+		if (!m_read_only && m_data_size < m_file_len)
+			write_byte_repeat(m_data_size, 0xff, m_file_len - m_data_size);
+	}
+	catch (...) {
+	}
 	m_file.finalize();
 }
 
@@ -141,7 +146,7 @@ void simh_tape_file::raw_write(const osd::u8 *const buf, const osd::u32 len) con
 void simh_tape_file::read_bytes(const osd::u64 pos, osd::u8 *const buf, const osd::u32 len) const
 {
 	// bytes past the end of the image file are erased tape
-	const osd::u32 present_len = (pos >= m_disk_size) ? 0 : std::min<osd::u64>(len, m_disk_size - pos);
+	const osd::u32 present_len = (pos >= m_data_size) ? 0 : std::min<osd::u64>(len, m_data_size - pos);
 	if (present_len) {
 		raw_seek(pos);
 		raw_read(buf, present_len);
@@ -159,17 +164,17 @@ osd::u32 simh_tape_file::read_word(const osd::u64 pos) const
 
 void simh_tape_file::write_bytes(const osd::u64 pos, const osd::u8 *const buf, const osd::u32 len)
 {
-	if (pos > m_disk_size) // writing beyond the end of the file: fill the gap with erased tape, not zeroes (filemarks)
-		write_byte_repeat(m_disk_size, 0xff, pos - m_disk_size);
+	if (pos > m_file_len) // writing beyond the end of the file: fill the gap with erased tape, not zeroes (filemarks)
+		write_byte_repeat(m_file_len, 0xff, pos - m_file_len);
 	raw_seek(pos);
 	raw_write(buf, len);
-	m_disk_size = std::max<osd::u64>(m_disk_size, pos + len);
+	m_file_len = std::max<osd::u64>(m_file_len, pos + len);
 }
 
 void simh_tape_file::write_byte_repeat(const osd::u64 pos, const osd::u8 data, const osd::u32 len)
 {
-	if (pos > m_disk_size) // see write_bytes
-		write_byte_repeat(m_disk_size, 0xff, pos - m_disk_size);
+	if (pos > m_file_len) // see write_bytes
+		write_byte_repeat(m_file_len, 0xff, pos - m_file_len);
 	const osd::u32 tmp_len = 4096;
 	osd::u8 tmp_buf[tmp_len];
 	memset(tmp_buf, data, std::min(len, tmp_len));
@@ -177,7 +182,7 @@ void simh_tape_file::write_byte_repeat(const osd::u64 pos, const osd::u8 data, c
 	for (osd::u32 i = 0; i < len / tmp_len; i++)
 		raw_write(tmp_buf, tmp_len);
 	raw_write(tmp_buf, len % tmp_len);
-	m_disk_size = std::max<osd::u64>(m_disk_size, pos + len);
+	m_file_len = std::max<osd::u64>(m_file_len, pos + len);
 }
 
 void simh_tape_file::write_word(const osd::u64 pos, const osd::u32 data)
@@ -188,6 +193,16 @@ void simh_tape_file::write_word(const osd::u64 pos, const osd::u32 data)
 	write_bytes(pos, tmp_buf, tmp_len);
 }
 
+void simh_tape_file::end_recording()
+{
+	// Writing to a tape destroys what was recorded after that point: recorded data now ends at the current position.
+	// The image file can't be made shorter, so if it runs on past here an EOM marker goes in, which ends a SIMH image
+	// wherever it stands; the rest of the old recording is erased when the tape is unloaded.
+	if (m_pos < m_file_len && m_pos + 4 <= m_capacity)
+		write_word(m_pos, osd::u32(simh_marker::EOM));
+	m_data_size = m_pos;
+}
+
 //////////////////////////////////////////////////////////////////////////////
 
 // position-preserving operations
@@ -195,19 +210,19 @@ void simh_tape_file::write_word(const osd::u64 pos, const osd::u32 data)
 std::pair<tape_status, osd::u32> simh_tape_file::read_position() const
 {
 	// this module only keeps track of current tape position, therefore this function scans from BOM to find and return current block address, taking linear time; TODO: this module could be rewritten to also keep track of current block address, therefore enabling this function to only take constant time
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
 	if (m_pos == 0) // we're at BOM and next block is 0
 		return std::pair(tape_status::BOM, 0);
 
-	if (m_pos == m_file_size) // we're at physical EOM and there is no next block
+	if (m_pos == m_capacity) // we're at physical EOM and there is no next block
 		return std::pair(tape_status::EOM, 0);
 
 	// we need to count how many blocks are between BOM and us
 	osd::u32 blocks_num = 0;
 	osd::u64 tmp_pos = 0;
 	while (tmp_pos < m_pos) {
-		if (tmp_pos + 4 > m_file_size) // error: truncated marker
+		if (tmp_pos < m_data_size && tmp_pos + 4 > m_data_size) // error: truncated marker
 			throw std::runtime_error("truncated marker");
 
 		const simh_marker marker = simh_marker(read_word(tmp_pos));
@@ -228,7 +243,7 @@ std::pair<tape_status, osd::u32> simh_tape_file::read_position() const
 				tmp_pos += 4;
 				break;
 			case simh_marker_class::GOOD_DATA_RECORD: // we try to count data blocks
-				if (tmp_pos + read_len > m_file_size) // error: truncated block
+				if (tmp_pos + read_len > m_data_size) // error: truncated block
 					throw std::runtime_error("truncated block");
 
 				// we counted another block
@@ -236,7 +251,7 @@ std::pair<tape_status, osd::u32> simh_tape_file::read_position() const
 				blocks_num++;
 				break;
 			default: // we try to skip other blocks
-				if (tmp_pos + read_len > m_file_size) // error: truncated block
+				if (tmp_pos + read_len > m_data_size) // error: truncated block
 					throw std::runtime_error("truncated block");
 
 				tmp_pos += read_len;
@@ -256,19 +271,19 @@ std::pair<tape_status, osd::u32> simh_tape_file::read_position() const
 
 void simh_tape_file::rewind(bool eom)
 {
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
-	m_pos = eom ? m_file_size : 0;
+	m_pos = eom ? m_capacity : 0;
 }
 
 tape_status simh_tape_file::locate_block(osd::u32 req_block_addr)
 {
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
 	osd::u32 blocks_num = 0;
 	m_pos = 0;
-	while (m_pos < m_file_size) {
-		if (m_pos + 4 > m_file_size) // error: truncated marker
+	while (m_pos < m_capacity) {
+		if (m_pos < m_data_size && m_pos + 4 > m_data_size) // error: truncated marker
 			throw std::runtime_error("truncated marker");
 
 		const simh_marker marker = simh_marker(read_word(m_pos));
@@ -289,7 +304,7 @@ tape_status simh_tape_file::locate_block(osd::u32 req_block_addr)
 				m_pos += 4;
 				break;
 			case simh_marker_class::GOOD_DATA_RECORD: // we try to count data blocks
-				if (m_pos + read_len > m_file_size) // error: truncated block
+				if (m_pos + read_len > m_data_size) // error: truncated block
 					throw std::runtime_error("truncated block");
 
 				if (blocks_num == req_block_addr) // success: we located requested block
@@ -299,23 +314,23 @@ tape_status simh_tape_file::locate_block(osd::u32 req_block_addr)
 				blocks_num++;
 				break;
 			default: // we try to skip other blocks
-				if (m_pos + read_len > m_file_size) // error: truncated block
+				if (m_pos + read_len > m_data_size) // error: truncated block
 					throw std::runtime_error("truncated block");
 
 				m_pos += read_len;
 		}
 	}
 	// error: we reached physical EOM
-	assert(m_pos == m_file_size);
+	assert(m_pos == m_capacity);
 	return tape_status::EOM;
 }
 
 tape_status simh_tape_file::space_eod()
 {
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
-	while (m_pos < m_file_size) {
-		if (m_pos + 4 > m_file_size) // error: truncated marker
+	while (m_pos < m_capacity) {
+		if (m_pos < m_data_size && m_pos + 4 > m_data_size) // error: truncated marker
 			throw std::runtime_error("truncated marker");
 
 		const simh_marker marker = simh_marker(read_word(m_pos));
@@ -337,25 +352,25 @@ tape_status simh_tape_file::space_eod()
 				break;
 			case simh_marker_class::GOOD_DATA_RECORD: // we try to skip all blocks
 			default:
-				if (m_pos + read_len > m_file_size) // error: truncated block
+				if (m_pos + read_len > m_data_size) // error: truncated block
 					throw std::runtime_error("truncated block");
 
 				m_pos += read_len;
 		}
 	}
 	// error: we reached physical EOM
-	assert(m_pos == m_file_size);
+	assert(m_pos == m_capacity);
 	return tape_status::EOM;
 }
 
 std::pair<tape_status, osd::u32> simh_tape_file::space_blocks(osd::u32 req_blocks_num)
 {
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
 	assert(req_blocks_num > 0);
 	osd::u32 blocks_num = 0;
-	while (m_pos < m_file_size) {
-		if (m_pos + 4 > m_file_size) // error: truncated marker
+	while (m_pos < m_capacity) {
+		if (m_pos < m_data_size && m_pos + 4 > m_data_size) // error: truncated marker
 			throw std::runtime_error("truncated marker");
 
 		const simh_marker marker = simh_marker(read_word(m_pos));
@@ -376,7 +391,7 @@ std::pair<tape_status, osd::u32> simh_tape_file::space_blocks(osd::u32 req_block
 				m_pos += 4;
 				break;
 			case simh_marker_class::GOOD_DATA_RECORD: // we try to count data blocks
-				if (m_pos + read_len > m_file_size) // error: truncated block
+				if (m_pos + read_len > m_data_size) // error: truncated block
 					throw std::runtime_error("truncated block");
 
 				m_pos += read_len;
@@ -386,27 +401,27 @@ std::pair<tape_status, osd::u32> simh_tape_file::space_blocks(osd::u32 req_block
 
 				break;
 			default: // we try to skip other blocks
-				if (m_pos + read_len > m_file_size) // error: truncated block
+				if (m_pos + read_len > m_data_size) // error: truncated block
 					throw std::runtime_error("truncated block");
 
 				m_pos += read_len;
 		}
 	}
 	// error: we reached physical EOM
-	assert(m_pos == m_file_size);
+	assert(m_pos == m_capacity);
 	return std::pair(tape_status::EOM, blocks_num);
 }
 
 std::pair<tape_status, osd::u32> simh_tape_file::space_filemarks(osd::u32 req_filemarks_num, bool setmarks, bool sequential)
 {
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
 	assert(req_filemarks_num > 0);
 	assert(!setmarks); // TODO: SIMH doesn't define setmarks
 	assert(!sequential); // TODO: support spacing over sequential filemarks, once we have good way to test it
 	osd::u32 filemarks_num = 0;
-	while (m_pos < m_file_size) {
-		if (m_pos + 4 > m_file_size) // error: truncated marker
+	while (m_pos < m_capacity) {
+		if (m_pos < m_data_size && m_pos + 4 > m_data_size) // error: truncated marker
 			throw std::runtime_error("truncated marker");
 
 		const simh_marker marker = simh_marker(read_word(m_pos));
@@ -432,20 +447,20 @@ std::pair<tape_status, osd::u32> simh_tape_file::space_filemarks(osd::u32 req_fi
 				break;
 			case simh_marker_class::GOOD_DATA_RECORD: // we try to skip all blocks
 			default:
-				if (m_pos + read_len > m_file_size) // error: truncated block
+				if (m_pos + read_len > m_data_size) // error: truncated block
 					throw std::runtime_error("truncated block");
 
 				m_pos += read_len;
 		}
 	}
 	// error: we reached physical EOM
-	assert(m_pos == m_file_size);
+	assert(m_pos == m_capacity);
 	return std::pair(tape_status::EOM, filemarks_num);
 }
 
 std::pair<tape_status, osd::u32> simh_tape_file::space_blocks_reverse(osd::u32 req_blocks_num)
 {
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
 	assert(req_blocks_num > 0);
 	osd::u32 blocks_num = 0;
@@ -494,7 +509,7 @@ std::pair<tape_status, osd::u32> simh_tape_file::space_blocks_reverse(osd::u32 r
 
 std::pair<tape_status, osd::u32> simh_tape_file::space_filemarks_reverse(osd::u32 req_filemarks_num, bool setmarks, bool sequential)
 {
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
 	assert(req_filemarks_num > 0);
 	assert(!setmarks); // TODO: SIMH doesn't define setmarks
@@ -540,10 +555,10 @@ std::pair<tape_status, osd::u32> simh_tape_file::space_filemarks_reverse(osd::u3
 
 std::pair<tape_status, osd::u32> simh_tape_file::read_block(osd::u8 *buf, osd::u32 buf_size)
 {
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
-	while (m_pos < m_file_size) {
-		if (m_pos + 4 > m_file_size) // error: truncated marker
+	while (m_pos < m_capacity) {
+		if (m_pos < m_data_size && m_pos + 4 > m_data_size) // error: truncated marker
 			throw std::runtime_error("truncated marker");
 
 		const simh_marker marker = simh_marker(read_word(m_pos));
@@ -564,7 +579,7 @@ std::pair<tape_status, osd::u32> simh_tape_file::read_block(osd::u8 *buf, osd::u
 				m_pos += 4;
 				break;
 			case simh_marker_class::GOOD_DATA_RECORD: // we try to read data blocks
-				if (m_pos + read_len > m_file_size) // error: truncated block
+				if (m_pos + read_len > m_data_size) // error: truncated block
 					throw std::runtime_error("truncated block");
 
 				if (block_len > buf_size) // error: block length too big
@@ -576,14 +591,14 @@ std::pair<tape_status, osd::u32> simh_tape_file::read_block(osd::u8 *buf, osd::u
 				return std::pair(tape_status::OK, block_len);
 
 			default: // we try to skip other blocks
-				if (m_pos + read_len > m_file_size) // error: truncated block
+				if (m_pos + read_len > m_data_size) // error: truncated block
 					throw std::runtime_error("truncated block");
 
 				m_pos += read_len;
 		}
 	}
 	// error: we reached physical EOM
-	assert(m_pos == m_file_size);
+	assert(m_pos == m_capacity);
 	return std::pair(tape_status::EOM, 0);
 }
 
@@ -594,22 +609,24 @@ std::pair<tape_status, osd::u32> simh_tape_file::read_block(osd::u8 *buf, osd::u
 void simh_tape_file::erase(bool eom)
 {
 	assert(!m_read_only);
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
-	const osd::u32 write_len = m_file_size - m_pos; // we always erase entire remainder of tape
-	if (m_pos < m_disk_size) // the part of the tape beyond the end of the file is already erased
-		write_byte_repeat(m_pos, 0xff, m_disk_size - m_pos); // we assume simh_marker::EOM == 0xffffffff
-	m_pos += write_len;
+	// we always erase entire remainder of tape; the part of it beyond the end of the file is already erased
+	const osd::u64 start = m_pos;
+	if (m_pos < m_file_len)
+		write_byte_repeat(m_pos, 0xff, m_file_len - m_pos); // we assume simh_marker::EOM == 0xffffffff
+	m_data_size = std::min(m_data_size, start);
+	m_pos = m_capacity;
 }
 
 tape_status simh_tape_file::write_block(const osd::u8 *buf, osd::u32 req_block_len)
 {
 	assert(!m_read_only);
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
 	const osd::u32 pad_len = req_block_len % 2; // pad odd-length blocks with 1 byte
 	const osd::u32 write_len = 4 + req_block_len + pad_len + 4;
-	if (m_pos + write_len >= m_file_size) // error: we reached physical EOM
+	if (m_pos + write_len >= m_capacity) // error: we reached physical EOM
 		return tape_status::EOM;
 
 	write_word(m_pos, req_block_len);
@@ -617,22 +634,24 @@ tape_status simh_tape_file::write_block(const osd::u8 *buf, osd::u32 req_block_l
 	write_byte_repeat(m_pos + 4 + req_block_len, 0, pad_len);
 	write_word(m_pos + 4 + req_block_len + pad_len, req_block_len);
 	m_pos += write_len;
+	end_recording();
 	return is_ew() ? tape_status::EW : tape_status::OK; // success: we wrote another block
 }
 
 tape_status simh_tape_file::write_filemarks(osd::u32 req_filemarks_num, bool setmarks)
 {
 	assert(!m_read_only);
-	assert(m_pos <= m_file_size);
+	assert(m_pos <= m_capacity);
 	assert(m_pos % 2 == 0);
 	assert(!setmarks); // TODO: SIMH doesn't define setmarks
 	const osd::u32 write_len = req_filemarks_num * 4;
-	if (m_pos + write_len >= m_file_size) // error: we reached physical EOM
+	if (m_pos + write_len >= m_capacity) // error: we reached physical EOM
 		return tape_status::EOM;
 
 	for (osd::u32 i = 0; i < write_len; i += 4)
 		write_word(m_pos + i, osd::u32(simh_marker::TAPE_MARK));
 	m_pos += write_len;
+	end_recording();
 	return is_ew() ? tape_status::EW : tape_status::OK; // success: we wrote all filemarks
 }
 
