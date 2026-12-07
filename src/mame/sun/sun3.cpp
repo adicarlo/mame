@@ -275,10 +275,10 @@ public:
 
 	void sun3(machine_config &config);
 
-	void sun3110(machine_config &config);
-	void sun3e(machine_config &config);
+	void sun3_110(machine_config &config);
+	void sun3_e(machine_config &config);
 	void sun3_60(machine_config &config);
-	void sun3200(machine_config &config);
+	void sun3_260(machine_config &config);
 	void sun3_50(machine_config &config);
 
 protected:
@@ -2232,7 +2232,7 @@ void sun3_state::sun3(machine_config &config)
 // Eurocard-format (triple-height VME) boards ... up to two expansion
 // slots"), with 4 MB on the CPU board, "expandable from 4 to 12 megabytes"
 // (Sun-3 Configuration Guide, Oct 86).
-void sun3_state::sun3110(machine_config &config)
+void sun3_state::sun3_110(machine_config &config)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
@@ -2388,7 +2388,7 @@ void sun3_state::ie(machine_config &config)
 }
 
 // Sun 3/E
-void sun3_state::sun3e(machine_config &config)
+void sun3_state::sun3_e(machine_config &config)
 {
 	sun3_base(config);
 
@@ -2416,7 +2416,7 @@ void sun3_state::sun3e(machine_config &config)
 }
 
 // 3/260 and 3/280 (the Sun 3200 board)
-void sun3_state::sun3200(machine_config &config)
+void sun3_state::sun3_260(machine_config &config)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
@@ -2649,9 +2649,9 @@ ROM_END
 
 
 //    YEAR  NAME      PARENT  COMPAT  MACHINE  INPUT    CLASS       INIT        COMPANY             FULLNAME                    FLAGS
-COMP( 1986, sun3_50,  0,      0,      sun3_50, sun3_50, sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 0 ) // Model 25
-COMP( 1987, sun3_60,  0,      0,      sun3_60, sun3_60, sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
-COMP( 1986, sun3_110, 0,      0,      sun3110, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                MACHINE_NOT_WORKING ) // Prism
-COMP( 1985, sun3_150, 0,      0,      sun3,    sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/75/140/150/160/180", MACHINE_NOT_WORKING ) // AKA Carrera
-COMP( 1986, sun3_260, 0,      0,      sun3200, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            0 ) // Prism
-COMP( 1988, sun3_e,   0,      0,      sun3e,   sun3_e,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/E",                  0 ) // Polaris
+COMP( 1986, sun3_50,  0,      0,      sun3_50,  sun3_50, sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 0 ) // Model 25
+COMP( 1987, sun3_60,  0,      0,      sun3_60,  sun3_60, sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
+COMP( 1986, sun3_110, 0,      0,      sun3_110, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                MACHINE_NOT_WORKING ) // Prism
+COMP( 1985, sun3_150, 0,      0,      sun3,     sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/75/140/150/160/180", MACHINE_NOT_WORKING ) // AKA Carrera
+COMP( 1986, sun3_260, 0,      0,      sun3_260, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            0 ) // Prism
+COMP( 1988, sun3_e,   0,      0,      sun3_e,   sun3_e,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/E",                  0 ) // Polaris
