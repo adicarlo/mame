@@ -180,9 +180,7 @@ fefc34a - start of mem_size, which queries ECC registers for each memory board
 
 #include "emu.h"
 
-#include "bus/nscsi/cd.h"
-#include "bus/nscsi/hd.h"
-#include "bus/nscsi/tape.h"
+#include "bus/nscsi/devices.h"
 #include "bus/rs232/rs232.h"
 #include "bus/sun3e/cards.h"
 #include "bus/sun3e/pbus.h"
@@ -453,19 +451,6 @@ private:
 	uint32_t m_cache_tags[0x4000], m_cache_data[0x4000];
 	uint32_t m_bcopy[4];        // block copy line buffer (3/2xx)
 };
-
-static void sun_cdrom(device_t *device)
-{
-	downcast<nscsi_cdrom_device &>(*device).set_block_size(512);
-}
-
-static void scsi_devices(device_slot_interface &device)
-{
-	device.option_add("cdrom", NSCSI_CDROM);
-	device.option_add("harddisk", NSCSI_HARDDISK);
-	device.option_add("tape", NSCSI_TAPE);
-	device.set_option_machine_config("cdrom", sun_cdrom);
-}
 
 uint32_t sun3_state::ram_r(offs_t offset)
 {
@@ -2197,13 +2182,13 @@ void sun3_state::machine_reset()
 void sun3_state::onboard_scsi(machine_config &config)
 {
 	auto &scsi(NSCSI_BUS(config, "scsibus"));
-	NSCSI_CONNECTOR(config, "scsibus:0", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:1", scsi_devices, "harddisk");
-	NSCSI_CONNECTOR(config, "scsibus:2", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:3", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:4", scsi_devices, "tape");
-	NSCSI_CONNECTOR(config, "scsibus:5", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:6", scsi_devices, "cdrom");
+	NSCSI_CONNECTOR(config, "scsibus:0", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:1", sun_scsi_devices, "harddisk");
+	NSCSI_CONNECTOR(config, "scsibus:2", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:3", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:4", sun_scsi_devices, "tape");
+	NSCSI_CONNECTOR(config, "scsibus:5", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:6", sun_scsi_devices, "cdrom");
 
 	NCR5380(config, m_sbc);
 	scsi.set_external_device(7, m_sbc);

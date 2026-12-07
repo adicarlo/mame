@@ -67,9 +67,6 @@
 #include "emu.h"
 #include "sun_si.h"
 
-#include "bus/nscsi/cd.h"
-#include "bus/nscsi/hd.h"
-#include "bus/nscsi/tape.h"
 
 //#define VERBOSE (LOG_GENERAL)
 #include "logmacro.h"
@@ -93,14 +90,6 @@ enum csr_bits : u16
 	CSR_FIFO_RES     = 0x0002, // active low
 	CSR_SCSI_RES     = 0x0001, // active low
 };
-
-void sun_si_scsi_devices(device_slot_interface &device)
-{
-	device.option_add("cdrom", NSCSI_CDROM);
-	device.option_add("harddisk", NSCSI_HARDDISK);
-	device.option_add("tape", NSCSI_TAPE);
-	device.set_option_machine_config("cdrom", [] (device_t *device) { downcast<nscsi_cdrom_device &>(*device).set_block_size(512); });
-}
 
 INPUT_PORTS_START(sun_si)
 	PORT_START("CONFIG")
@@ -138,13 +127,13 @@ ioport_constructor vme_sun_si_device::device_input_ports() const
 void vme_sun_si_device::device_add_mconfig(machine_config &config)
 {
 	NSCSI_BUS(config, m_scsibus);
-	NSCSI_CONNECTOR(config, "scsibus:0", sun_si_scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:1", sun_si_scsi_devices, "harddisk");
-	NSCSI_CONNECTOR(config, "scsibus:2", sun_si_scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:3", sun_si_scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:4", sun_si_scsi_devices, "tape");
-	NSCSI_CONNECTOR(config, "scsibus:5", sun_si_scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:6", sun_si_scsi_devices, "cdrom");
+	NSCSI_CONNECTOR(config, "scsibus:0", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:1", sun_scsi_devices, "harddisk");
+	NSCSI_CONNECTOR(config, "scsibus:2", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:3", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:4", sun_scsi_devices, "tape");
+	NSCSI_CONNECTOR(config, "scsibus:5", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:6", sun_scsi_devices, "cdrom");
 
 	NCR5380(config, m_sbc);
 	m_scsibus->set_external_device(7, m_sbc);

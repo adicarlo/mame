@@ -128,9 +128,7 @@
 
 #include "emu.h"
 
-#include "bus/nscsi/cd.h"
-#include "bus/nscsi/hd.h"
-#include "bus/nscsi/tape.h"
+#include "bus/nscsi/devices.h"
 #include "cpu/m68000/m68030.h"
 #include "imagedev/floppy.h"
 #include "machine/icm7170.h"
@@ -578,19 +576,6 @@ static void sun_floppies(device_slot_interface &device)
 	device.option_add("35hd", FLOPPY_35_HD);
 }
 
-static void sun_cdrom(device_t *device)
-{
-	downcast<nscsi_cdrom_device &>(*device).set_block_size(512);
-}
-
-static void scsi_devices(device_slot_interface &device)
-{
-	device.option_add("cdrom", NSCSI_CDROM);
-	device.option_add("harddisk", NSCSI_HARDDISK);
-	device.option_add("tape", NSCSI_TAPE);
-	device.set_option_machine_config("cdrom", sun_cdrom);
-}
-
 void sun3x_state::sun3_80(machine_config &config)
 {
 	/* basic machine hardware */
@@ -621,13 +606,13 @@ void sun3x_state::sun3_80(machine_config &config)
 	rs232b.cts_handler().set(m_scc2, FUNC(z80scc_device::ctsb_w));
 
 	auto &scsi(NSCSI_BUS(config, "scsibus"));
-	NSCSI_CONNECTOR(config, "scsibus:0", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:1", scsi_devices, "harddisk");
-	NSCSI_CONNECTOR(config, "scsibus:2", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:3", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:4", scsi_devices, "tape");
-	NSCSI_CONNECTOR(config, "scsibus:5", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:6", scsi_devices, "cdrom");
+	NSCSI_CONNECTOR(config, "scsibus:0", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:1", sun_scsi_devices, "harddisk");
+	NSCSI_CONNECTOR(config, "scsibus:2", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:3", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:4", sun_scsi_devices, "tape");
+	NSCSI_CONNECTOR(config, "scsibus:5", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:6", sun_scsi_devices, "cdrom");
 
 	NCR53C90(config, m_esp, 20000000/2);
 	scsi.set_external_device(7, m_esp);
