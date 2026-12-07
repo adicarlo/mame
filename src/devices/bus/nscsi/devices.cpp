@@ -21,6 +21,7 @@
 #include "bus/nscsi/dtc510.h"
 #include "bus/nscsi/e01_hd.h"
 #include "bus/nscsi/hd.h"
+#include "bus/nscsi/mt02.h"
 #include "bus/nscsi/omti5100.h"
 #include "bus/nscsi/pc98_hd.h"
 #include "bus/nscsi/s1410.h"
@@ -72,5 +73,6 @@ void sun_scsi_devices(device_slot_interface &device)
 	device.option_add("cdrom", NSCSI_CDROM);
 	device.option_add("harddisk", NSCSI_HARDDISK);
 	device.option_add("tape", NSCSI_TAPE);
+	device.option_add("mt02", NSCSI_MT02);
 	device.set_option_machine_config("cdrom", [] (device_t *device) { downcast<nscsi_cdrom_device &>(*device).set_block_size(512); });
 }
