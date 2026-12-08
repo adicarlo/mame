@@ -497,6 +497,18 @@ void vme_sun3_color_device::rop_w(offs_t offset, u16 data, u16 mem_mask)
  * every chip the per-plane mask enables, a read comes from plane 0.  The
  * upper half of each chip's 4 KB loads the source registers as a pixel-mode
  * transfer would (the header file's "prime").
+ *
+ * What a prime write does to the FIFO is in no document; it is taken from
+ * how SunOS 3.5's pixrect library uses it, always with the direction bit
+ * set and a shift of zero, where the operand is source2:
+ *  - cg2_put primes source2 with the colour and writes one pixel in
+ *    SRWPIX, which loads the FIFO once more before the operand is taken,
+ *    so the colour has to be in source1 as well;
+ *  - cg2_rop's fill primes source1 with the colour and writes the words
+ *    in modes that load no source, so it has to be in source2 as well;
+ *  - the driver's probe primes source1 with zero before a write whose
+ *    result it reads back.
+ * So a prime write sets both halves.
  */
 
 u16 vme_sun3_color_device::ropc_r(offs_t offset)
@@ -545,14 +557,24 @@ void vme_sun3_color_device::ropc_w(offs_t offset, u16 data, u16 mem_mask)
 			// buffer, that is where a write to one of them takes its data
 			// from too: each chip gets its own plane's word of the last
 			// read, not the one word on the data bus.
-			u16 const src = memory_source ? m_read_data[plane] : prime ? pixel_source(data, plane) : data;
-			u16 const src_mask = memory_source ? 0xffff : prime ? ((ACCESSING_BITS_8_15 ? 0xaaaa : 0) | (ACCESSING_BITS_0_7 ? 0x5555 : 0)) : mem_mask;
+			// A prime write always takes the data bus: SunOS 3.5 primes
+			// the fill colour while the last fill's ropmode, which loads
+			// the sources on a read, is still set.
+			u16 const src = prime ? pixel_source(data, plane) : memory_source ? m_read_data[plane] : data;
+			u16 const src_mask = prime ? ((ACCESSING_BITS_8_15 ? 0xaaaa : 0) | (ACCESSING_BITS_0_7 ? 0x5555 : 0)) : memory_source ? 0xffff : mem_mask;
 
 			switch (offset & 15)
 			{
 			case 0x0: COMBINE_DATA(&r.dest); break;
-			case 0x1: r.source2 = (r.source2 & ~src_mask) | (src & src_mask); break;
-			case 0x2: r.source1 = (r.source1 & ~src_mask) | (src & src_mask); break;
+			case 0x1:
+			case 0x2:
+				// a prime write fills the whole FIFO, whichever of the
+				// two registers it is addressed to
+				if (prime || (offset & 15) == 0x1)
+					r.source2 = (r.source2 & ~src_mask) | (src & src_mask);
+				if (prime || (offset & 15) == 0x2)
+					r.source1 = (r.source1 & ~src_mask) | (src & src_mask);
+				break;
 			case 0x3: COMBINE_DATA(&r.pattern); break;
 			case 0x4: COMBINE_DATA(&r.mask1); break;
 			case 0x5: COMBINE_DATA(&r.mask2); break;
