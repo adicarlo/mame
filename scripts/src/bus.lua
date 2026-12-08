@@ -5991,6 +5991,9 @@ if BUSES["SUN3E"] then
 	files {
 		MAME_DIR .. "src/devices/bus/sun3e/bwtwo.cpp",
 		MAME_DIR .. "src/devices/bus/sun3e/bwtwo.h",
+		MAME_DIR .. "src/devices/bus/sun3e/cgeight.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/cgeight.h",
+		MAME_DIR .. "src/devices/bus/sun3e/p4reg.h",
 		MAME_DIR .. "src/devices/bus/sun3e/cards.cpp",
 		MAME_DIR .. "src/devices/bus/sun3e/cards.h",
 		MAME_DIR .. "src/devices/bus/sun3e/cgfour.cpp",
