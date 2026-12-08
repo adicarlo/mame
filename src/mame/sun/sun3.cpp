@@ -202,6 +202,7 @@ fefc34a - start of mem_size, which queries ECC registers for each memory board
 #include "screen.h"
 
 #include "bus/vme/vme.h"
+#include "bus/vme/sun3_mem.h"
 #include "bus/vme/vme_cards.h"
 
 #include "endianness.h"
@@ -299,7 +300,7 @@ private:
 	optional_device<screen_device> m_bwtwo_screen;
 	optional_device<address_map_bank_device> m_type0space, m_type1space, m_type2space, m_type3space;
 	required_memory_region m_rom, m_idprom;
-	required_device<ram_device> m_ram;
+	optional_device<ram_device> m_ram;  // the CPU board's own memory; none on the 3/2xx
 	optional_device<am79c90_device> m_lance;
 	optional_device<i82586_device> m_edlc;
 	optional_device<vme_bus_device> m_vme;   // VME models only
@@ -322,8 +323,6 @@ private:
 	void bus_timeout(offs_t offset);
 	void bus_error(uint8_t type);
 	void block_copy(offs_t offset, bool write);
-	uint32_t ecc_r(offs_t offset);
-	void ecc_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t irqctrl_r();
 	void irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	void rtc_irq_w(int state);
@@ -367,7 +366,7 @@ private:
 	void cpu_halt_w(int state);
 	void onboard_scsi(machine_config &config) ATTR_COLD;
 	void sun3_base(machine_config &config) ATTR_COLD;
-	void vme(machine_config &config, unsigned slots, char const *slot1 = nullptr) ATTR_COLD;
+	void vme(machine_config &config, unsigned slots, char const *slot1 = nullptr, char const *memslots = "", bool ecc = false) ATTR_COLD;
 	void set_irq(unsigned level, bool state);
 	void pbus_vint_w(int state);
 	template <unsigned L> void vme_irq_w(int state);
@@ -408,7 +407,6 @@ private:
 	uint32_t *m_rom_ptr, *m_ram_ptr;
 	uint8_t *m_idprom_ptr;
 	uint32_t m_enable, m_diag, m_dvma_enable, m_parregs[8], m_irqctrl;
-	uint32_t m_ecc[16];         // ecc_r/w decode 16 registers (offset & 0xf)
 	uint16_t m_scsictrl;
 	uint16_t m_scsi_count;      // byte counter, 0x140016
 	uint16_t m_scsi_pack;       // byte-pack latch, read back at 0x140014
@@ -454,26 +452,6 @@ private:
 
 uint32_t sun3_state::ram_r(offs_t offset)
 {
-	if (m_ecc[0] == 0x10c00000)
-	{
-		LOG("ECC testing, RAM read ofs %x\n", offset);
-		m_ecc[1] &= 0x00ffffff;
-
-		if (m_ecc[2] == 0x01000000) // single-bit error test
-		{
-			m_ecc[1] |= 0x8f000000; // put in the syndrome code the first ECC test wants
-
-			if (offset == 0)
-			{
-				return 0x80000000;
-			}
-		}
-		else if (m_ecc[2] == 0x01000200)    // double-bit error test
-		{
-			m_ecc[1] |= 0xfc000000;
-		}
-	}
-
 	if (offset < m_ram_size_words) return m_ram_ptr[offset];
 
 	if (!m_bInBusErr)
@@ -932,7 +910,6 @@ void sun3_state::vmetype1space_map(address_map &map)
 	map(0x00080000, 0x0008000f).rw(FUNC(sun3_state::parity_r), FUNC(sun3_state::parity_w));
 	map(0x000a0000, 0x000a0003).rw(FUNC(sun3_state::irqctrl_r), FUNC(sun3_state::irqctrl_w));
 	map(0x00100000, 0x0010ffff).rom().region("user1", 0);
-	map(0x001e0000, 0x001e00ff).rw(FUNC(sun3_state::ecc_r), FUNC(sun3_state::ecc_w));
 
 	// empty device slots: Intel Ethernet, color map, unassigned, and the
 	// onboard SCSI on the boards without it
@@ -940,6 +917,8 @@ void sun3_state::vmetype1space_map(address_map &map)
 	map(0x00110000, 0x0013ffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 	map(0x00140000, 0x0015ffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 	map(0x00160000, 0x001dffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
+	// the ECC memory boards' registers, 0x40 bytes a board (3/2xx)
+	map(0x001e0000, 0x001e00ff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 	map(0x00200000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 }
 
@@ -1861,35 +1840,6 @@ void sun3_state::udc_map(address_map &map)
 	map(0x000000, 0xffffff).rw(FUNC(sun3_state::dvma_r), FUNC(sun3_state::dvma_w));
 }
 
-uint32_t sun3_state::ecc_r(offs_t offset)
-{
-	LOG("read ECC @ %x, PC=%x\n", offset, m_maincpu->pc());
-	// fefc34a
-	int mbram = (m_ram_size / (1024*1024));
-	int beoff = (mbram / 32) * 0x10;
-
-	LOG("offset %x MB %d beoff %x\n", offset, mbram, beoff);
-
-	if (offset >= beoff)
-	{
-		bus_error(BE_TIMEOUT);
-	}
-
-	uint32_t rv = m_ecc[offset & 0xf];
-
-	if ((offset & 0xf) == 0) rv |= 0x06000000;  // indicate each ECC board is 32MB, for 128MB total
-
-	return rv;
-}
-
-void sun3_state::ecc_w(offs_t offset, uint32_t data, uint32_t mem_mask)
-{
-	LOG("%08x to ecc @ %x, mask %08x\n", data, offset, mem_mask);
-
-	offset &= 0xf;
-	m_ecc[offset] = data;
-}
-
 // the frame buffer is packed at the displayed width, so the visible area
 // gives both the size and the row stride
 uint32_t sun3_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
@@ -2042,9 +1992,9 @@ INPUT_PORTS_END
 void sun3_state::machine_start()
 {
 	m_rom_ptr = (uint32_t *)m_rom->base();
-	m_ram_ptr = (uint32_t *)m_ram->pointer();
+	m_ram_ptr = m_ram ? (uint32_t *)m_ram->pointer() : nullptr;
 	m_idprom_ptr = (uint8_t *)m_idprom->base();
-	m_ram_size = m_ram->size();
+	m_ram_size = m_ram ? m_ram->size() : 0;
 	m_ram_size_words = m_ram_size >> 2;
 	std::fill(std::begin(m_parregs), std::end(m_parregs), 0);
 	m_scsictrl = 0;
@@ -2106,7 +2056,6 @@ void sun3_state::machine_start()
 	save_item(NAME(m_context));
 	save_item(NAME(m_segmap));
 	save_item(NAME(m_pagemap));
-	save_item(NAME(m_ecc));
 	save_item(NAME(m_parregs));
 	save_item(NAME(m_watchdog));
 	std::fill(std::begin(m_bcopy), std::end(m_bcopy), 0);
@@ -2208,8 +2157,12 @@ void sun3_state::sun3(machine_config &config)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
-	vme(config, 6, "sun_si");
+	// memory boards go in slots 2 to 4, the first in slot 2 (Sun-3
+	// Configuration Guide, Oct 86, table 2-1)
+	vme(config, 6, "sun_si", "234");
 	ie(config);
+	// 501-1163 and 501-1074 have 2 MB on the CPU board, the others 4 MB
+	m_ram->set_extra_options("2M");
 }
 
 // The 3/110 is a desktop box for three boards: the CPU and two VME
@@ -2221,9 +2174,13 @@ void sun3_state::sun3_110(machine_config &config)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
-	vme(config, 2, "sun_si");
+	// The memory expansion board also carries the SCSI board piggy-back
+	// (Sun-3 Customer Maintenance Training, Sep 88, figure 3-16), which is
+	// how a real 3/110 has both in two slots.  Here they are separate
+	// cards, so with SCSI in the first slot there is room for one memory
+	// board, 8 MB in all.  The second slot is the first memory position.
+	vme(config, 2, "sun_si", "21");
 	ie(config);
-	m_ram->set_extra_options("8M,12M");
 
 	// the on-board cg4 Type A: a 1152x900 display (the PROM's only size)
 	// with the overlay as its console
@@ -2234,6 +2191,61 @@ void sun3_state::sun3_110(machine_config &config)
 	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_110_map);
 }
 
+// VME cards, and in the slots the memory bus reaches the memory boards too:
+// 2 and 4 MB boards for the 3/1xx CPU, ECC boards for the 3/2xx
+static void sun3_vme_mem_cards(device_slot_interface &device)
+{
+	vme_cards(device);
+	device.option_add("mem2", VME_SUN3_MEM2);
+	device.option_add("mem4", VME_SUN3_MEM4);
+}
+
+static void sun3_vme_ecc_cards(device_slot_interface &device)
+{
+	vme_cards(device);
+	device.option_add("mem8", VME_SUN3_ECC8);
+	device.option_add("mem16", VME_SUN3_ECC16);
+	device.option_add("mem32", VME_SUN3_ECC32);
+}
+
+// Where each memory board answers follows from its place in the card cage:
+// the 2 and 4 MB boards' switches as the first, second or third expansion
+// board (Sun-3 Customer Maintenance Training, Sep 88, 3-22; the third is
+// read off the same switch table), the ECC boards' board number jumper.
+// The switches and the jumper can still be moved in the machine
+// configuration.
+static DEVICE_INPUT_DEFAULTS_START(mem2_second)
+	DEVICE_INPUT_DEFAULTS("U3118", 0xff, 0x08)
+	DEVICE_INPUT_DEFAULTS("U3119", 0xff, 0x08)
+DEVICE_INPUT_DEFAULTS_END
+
+static DEVICE_INPUT_DEFAULTS_START(mem2_third)
+	DEVICE_INPUT_DEFAULTS("U3118", 0xff, 0x10)
+	DEVICE_INPUT_DEFAULTS("U3119", 0xff, 0x10)
+DEVICE_INPUT_DEFAULTS_END
+
+static DEVICE_INPUT_DEFAULTS_START(mem4_second)
+	DEVICE_INPUT_DEFAULTS("U3118", 0xff, 0x10)
+	DEVICE_INPUT_DEFAULTS("U3119", 0xff, 0x20)
+DEVICE_INPUT_DEFAULTS_END
+
+static DEVICE_INPUT_DEFAULTS_START(mem4_third)
+	DEVICE_INPUT_DEFAULTS("U3118", 0xff, 0x40)
+	DEVICE_INPUT_DEFAULTS("U3119", 0xff, 0x80)
+DEVICE_INPUT_DEFAULTS_END
+
+static DEVICE_INPUT_DEFAULTS_START(ecc_board1)
+	DEVICE_INPUT_DEFAULTS("BOARD", 0x03, 0x01)
+DEVICE_INPUT_DEFAULTS_END
+
+static DEVICE_INPUT_DEFAULTS_START(ecc_board2)
+	DEVICE_INPUT_DEFAULTS("BOARD", 0x03, 0x02)
+DEVICE_INPUT_DEFAULTS_END
+
+static DEVICE_INPUT_DEFAULTS_START(ecc_board3)
+	DEVICE_INPUT_DEFAULTS("BOARD", 0x03, 0x03)
+DEVICE_INPUT_DEFAULTS_END
+
 // The VMEbus, its slots and the CPU board as system controller.  Slot
 // counts are the backplanes' less the CPU's slot (6 on the 3/150, 2 on the
 // 3/110).  J300 sets which
@@ -2241,7 +2253,7 @@ void sun3_state::sun3_110(machine_config &config)
 // 3/1xx and 3/2xx come with the SCSI-3 VME board in the first slot (on the
 // real backplane it has a fixed slot, 7 on the 12-slot); the 3/E has its own
 // SCSI/Ethernet board instead.
-void sun3_state::vme(machine_config &config, unsigned slots, char const *slot1)
+void sun3_state::vme(machine_config &config, unsigned slots, char const *slot1, char const *memslots, bool ecc)
 {
 	VME(config, m_vme);
 	m_vme->berr().set([this] (int state) { if (!state && m_vme_cycle) m_vme_berr = true; });
@@ -2254,7 +2266,47 @@ void sun3_state::vme(machine_config &config, unsigned slots, char const *slot1)
 	m_vme->irq<6>().set(FUNC(sun3_state::vme_irq_w<6>));
 	m_vme->irq<7>().set(FUNC(sun3_state::vme_irq_w<7>));
 	for (unsigned i = 1; i <= slots; i++)
-		VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), vme_cards, (i == 1) ? slot1 : nullptr, false);
+	{
+		// memslots lists the memory slots in the order they are filled
+		char const *const found = strchr(memslots, '0' + i);
+		bool const mem = found != nullptr;
+		vme_slot_device &slot(VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), !mem ? vme_cards : ecc ? sun3_vme_ecc_cards : sun3_vme_mem_cards, (i == 1) ? slot1 : nullptr, false));
+		if (!mem)
+			continue;
+
+		// a memory board is on the CPU board's memory bus, not on VME
+		for (char const *const board : { "mem2", "mem4", "mem8", "mem16", "mem32" })
+		{
+			if (!slot.option(board))
+				continue;
+			slot.set_option_machine_config(board,
+					[this] (device_t *device)
+					{
+						vme_sun3_mem_device_base &mem(downcast<vme_sun3_mem_device_base &>(*device));
+						mem.set_memory_space(":type0", AS_PROGRAM);
+						mem.buserr().set([this] (int state) { if (state) bus_error(BE_TIMEOUT); });
+						if (vme_sun3_ecc_mem_device_base *const eccmem = dynamic_cast<vme_sun3_ecc_mem_device_base *>(device))
+							eccmem->set_device_space(":type1", AS_PROGRAM);
+					});
+		}
+
+		static input_device_default const *const mem2_place[] = { nullptr, DEVICE_INPUT_DEFAULTS_NAME(mem2_second), DEVICE_INPUT_DEFAULTS_NAME(mem2_third) };
+		static input_device_default const *const mem4_place[] = { nullptr, DEVICE_INPUT_DEFAULTS_NAME(mem4_second), DEVICE_INPUT_DEFAULTS_NAME(mem4_third) };
+		static input_device_default const *const ecc_place[] = { nullptr, DEVICE_INPUT_DEFAULTS_NAME(ecc_board1), DEVICE_INPUT_DEFAULTS_NAME(ecc_board2), DEVICE_INPUT_DEFAULTS_NAME(ecc_board3) };
+		unsigned const place = found - memslots;
+		if (!place)
+			continue;
+		if (ecc)
+		{
+			for (char const *const board : { "mem8", "mem16", "mem32" })
+				slot.set_option_device_input_defaults(board, ecc_place[place]);
+		}
+		else
+		{
+			slot.set_option_device_input_defaults("mem2", mem2_place[place]);
+			slot.set_option_device_input_defaults("mem4", mem4_place[place]);
+		}
+	}
 
 	m_maincpu->set_addrmap(m68000_base_device::AS_CPU_SPACE, &sun3_state::cpu_space_map);
 	subdevice<address_map_bank_device>("type2")->set_map(&sun3_state::vmetype2space_vme_map);
@@ -2281,7 +2333,8 @@ void sun3_state::sun3_base(machine_config &config)
 	bwtwo.set_physical_aspect(1152, 900);
 	bwtwo.set_refresh_hz(66);
 
-	RAM(config, m_ram).set_default_size("4M").set_extra_options("6M,8M,12M,16M,20M,24M,28M,32M").set_default_value(0x00);
+	// 4 MB on the CPU board; the 3/1xx add memory boards in VME slots
+	RAM(config, m_ram).set_default_size("4M").set_default_value(0x00);
 
 	NVRAM(config, "nvram", nvram_device::DEFAULT_ALL_0);
 
@@ -2354,6 +2407,10 @@ void sun3_state::sun3_60(machine_config &config)
 	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_scsi_map);
 	lance(config);
 
+	// SIMMs in 4 MB steps to 24 MB (Sun-3 Hardware Configuration Guide,
+	// Nov 89, table 1-1: upgrade options 104C to 120C)
+	m_ram->set_extra_options("8M,12M,16M,20M,24M");
+
 	// the P4 connector: empty, or the color frame buffer
 	sun3e_pbus_slot_device &p4(SUN3E_PBUS_SLOT(config, "p4", 0, "type0", AS_PROGRAM, sun3_p4_cards, nullptr));
 	p4.buserr().set([this] (int state) { if (state) bus_error(BE_TIMEOUT); });
@@ -2416,7 +2473,13 @@ void sun3_state::sun3_260(machine_config &config)
 	m_maincpu->reset_cb().set(FUNC(sun3_state::cpu_reset_w));
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
-	vme(config, 11, "sun_si");
+	// The CPU board has no main memory: it is all on ECC boards, the first
+	// in slot 6 and further ones in slots 2, 3 and 4 (813-2018-05, 501-1102
+	// Memory Board Configuration Procedures).  The machine was sold with
+	// one 8 MB board (Sun-3/260 Installation Manual, 800-1528-05).
+	vme(config, 11, "sun_si", "6234", true);
+	subdevice<vme_slot_device>("vme:slot6")->set_default_option("mem8");
+	config.device_remove(RAM_TAG);
 	ie(config);
 
 	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
@@ -2425,8 +2488,6 @@ void sun3_state::sun3_260(machine_config &config)
 	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
 	bwtwo.set_physical_aspect(1600, 1280);
 	bwtwo.set_refresh_hz(66);
-
-	m_ram->set_default_size("32M").set_extra_options("64M,96M,128M");
 }
 
 void sun3_state::sun3_50(machine_config &config)
