@@ -29,22 +29,21 @@
  * at the same addresses, with two differences (NetBSD sun3 p4reg.h, fb.c,
  * cg4.c):
  *
- *   ff300000  P4 register, one longword.  The top byte identifies the
- *             board and cannot be written: 0x41, 8-bit color with overlay,
- *             1152x900.  The low byte is control and status: 0x20 video
- *             enable, 0x10 sync, 0x08 in vertical retrace, 0x04 interrupt
- *             pending (write 1 to clear), 0x02 interrupt enable.
+ *   ff300000  P4 register (p4reg.h): 0x41, 8-bit color with overlay,
+ *             1152x900
  *   ff200000  the Bt458 takes a longword as four bytes in turn, most
  *             significant first, so one write loads four color map bytes
  *             ("Sun3/60 wants 32-bit access, packed", cg4.c).
  *
  * Inferred for the P4 board: the screen is blank while video enable is
- * clear, and the retrace interrupt reaches the CPU only when enabled here.
+ * clear.
  * The 3/60's own monochrome frame buffer keeps working beside it.
  */
 
 #include "emu.h"
 #include "cgfour.h"
+
+#include "p4reg.h"
 
 #include "video/bt45x.h"
 
@@ -69,8 +68,7 @@ protected:
 		, m_ramdac(*this, "ramdac")
 		, m_screen(*this, "screen")
 		, m_p4(p4)
-		, m_p4_ctrl(0)
-		, m_p4_int(false)
+		, m_p4reg(sun3_p4_register::ID_COLOR8P1)
 	{
 	}
 
@@ -89,8 +87,7 @@ protected:
 
 	virtual void device_reset() override ATTR_COLD
 	{
-		m_p4_ctrl = 0;
-		m_p4_int = false;
+		m_p4reg.reset();
 	}
 
 	virtual void device_start() override ATTR_COLD
@@ -102,8 +99,7 @@ protected:
 		save_pointer(NAME(m_enable), PLANE_WORDS);
 		save_pointer(NAME(m_pixels), PIXEL_WORDS);
 
-		save_item(NAME(m_p4_ctrl));
-		save_item(NAME(m_p4_int));
+		m_p4reg.save(*this);
 
 		address_space &space = slot().space();
 		if (m_p4)
@@ -168,22 +164,13 @@ private:
 
 	u32 p4_r()
 	{
-		return (u32(P4_ID) << 24) | m_p4_ctrl | (m_screen->vblank() ? P4_VTRACE : 0) | (m_p4_int ? P4_INT : 0);
+		return m_p4reg.read(m_screen->vblank());
 	}
 
 	void p4_w(offs_t offset, u32 data, u32 mem_mask)
 	{
-		if (!ACCESSING_BITS_0_7)
-			return;
-		m_p4_ctrl = data & P4_WRITABLE;
-		if (data & P4_INT)
-			m_p4_int = false;
-		update_vint();
-	}
-
-	void update_vint()
-	{
-		slot().vint_w(m_p4_int && (m_p4_ctrl & P4_INTEN));
+		m_p4reg.write(data, mem_mask);
+		slot().vint_w(m_p4reg.irq());
 	}
 
 	void vblank_w(int state)
@@ -191,13 +178,13 @@ private:
 		if (!m_p4)
 			return slot().vint_w(state);
 		if (state)
-			m_p4_int = true;
-		update_vint();
+			m_p4reg.retrace();
+		slot().vint_w(m_p4reg.irq());
 	}
 
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect)
 	{
-		if (m_p4 && !(m_p4_ctrl & P4_VIDEO))
+		if (m_p4 && !m_p4reg.video())
 		{
 			bitmap.fill(rgb_t::black(), cliprect);
 			return 0;
@@ -219,20 +206,11 @@ private:
 		return 0;
 	}
 
-	// P4 register: board type, and the bits of its low byte
-	static constexpr u8 P4_ID       = 0x41; // 8-bit color with overlay, 1152x900
-	static constexpr u8 P4_VIDEO    = 0x20;
-	static constexpr u8 P4_VTRACE   = 0x08;
-	static constexpr u8 P4_INT      = 0x04;
-	static constexpr u8 P4_INTEN    = 0x02;
-	static constexpr u8 P4_WRITABLE = 0xf2; // diagnostic, readback clear, video, sync, interrupt enable
-
 	required_device<bt458_device> m_ramdac;
 	required_device<screen_device> m_screen;
 
 	bool const m_p4;    // the 3/60's P4 board
-	u8 m_p4_ctrl;       // P4 register, the bits that are stored
-	bool m_p4_int;      // retrace interrupt pending
+	sun3_p4_register m_p4reg;
 
 	std::unique_ptr<u32[]> m_overlay;
 	std::unique_ptr<u32[]> m_enable;
