@@ -2174,11 +2174,12 @@ void sun3_state::sun3_110(machine_config &config)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
-	// The memory expansion board also carries the SCSI board piggy-back
-	// (Sun-3 Customer Maintenance Training, Sep 88, figure 3-16), which is
-	// how a real 3/110 has both in two slots.  Here they are separate
-	// cards, so with SCSI in the first slot there is room for one memory
-	// board, 8 MB in all.  The second slot is the first memory position.
+	// The SCSI controller takes an expansion slot of its own, so a 3/110
+	// with SCSI has room for one memory board, 8 MB in all; 12 MB needs
+	// both slots (Cardcage Slot Assignments, 813-2004-12, table 2-2: first
+	// memory board in slot 2, second in slot 3, SCSI in slot 3 or else 2).
+	// The CPU's own slot 1 is not modelled as a slot, so the SCSI board
+	// sits in the one called slot 1 here.
 	vme(config, 2, "sun_si", "21");
 	ie(config);
 
