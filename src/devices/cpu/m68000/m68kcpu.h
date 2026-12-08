@@ -468,6 +468,36 @@ inline void m68ki_write_16(u32 address, u32 value)     { m68ki_write_16_fc(addre
 inline void m68ki_write_32(u32 address, u32 value)     { m68ki_write_32_fc(address, m_s_flag | FUNCTION_CODE_USER_DATA, value); }
 inline void m68ki_write_32_pd(u32 address, u32 value)  { m68ki_write_32_pd_fc(address, m_s_flag | FUNCTION_CODE_USER_DATA, value); }
 
+/* The part of a bit field that lies in its first four bytes, left justified.
+ * The field has "bits" bits counted from the top of the first byte.  Only
+ * the bytes that hold some of the field are accessed, as on the processor:
+ * a field that ends at the last byte of a page must not fault on the next. */
+inline u32 m68ki_read_bf(u32 address, u32 bits)
+{
+	if(bits <= 8)
+		return m68ki_read_8(address) << 24;
+	else if(bits <= 16)
+		return m68ki_read_16(address) << 16;
+	else if(bits <= 24)
+		return (m68ki_read_16(address) << 16) | (m68ki_read_8(address + 2) << 8);
+	else
+		return m68ki_read_32(address);
+}
+inline void m68ki_write_bf(u32 address, u32 bits, u32 value)
+{
+	if(bits <= 8)
+		m68ki_write_8(address, value >> 24);
+	else if(bits <= 16)
+		m68ki_write_16(address, value >> 16);
+	else if(bits <= 24)
+	{
+		m68ki_write_16(address, value >> 16);
+		m68ki_write_8(address + 2, (value >> 8) & 0xff);
+	}
+	else
+		m68ki_write_32(address, value);
+}
+
 /* map read immediate 8 to read immediate 16 */
 inline u32 m68ki_read_imm_8()         { return MASK_OUT_ABOVE_8(m68ki_read_imm_16()); }
 
