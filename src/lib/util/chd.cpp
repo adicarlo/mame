@@ -1311,7 +1311,8 @@ std::error_condition chd_file::write_hunk(uint32_t hunknum, const void *buffer)
 	{
 		// an unallocated hunk reads as zeros, or as the parent's hunk when
 		// there's a parent, so an all-zero hunk needn't be stored if that
-		// would read back zeros as well
+		// would read back zeros as well; with the parent missing an
+		// unallocated hunk can't be read at all, so the zeros are stored
 		auto const is_zero =
 				[] (uint8_t const *data, uint32_t bytes)
 				{
