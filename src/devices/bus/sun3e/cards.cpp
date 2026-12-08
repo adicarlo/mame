@@ -22,6 +22,8 @@ void sun3e_pbus_cards(device_slot_interface &device)
 // and raises the same video interrupt, so it uses the same slot.
 void sun3_p4_cards(device_slot_interface &device)
 {
+	device.option_add("bwtwo", SUN3_P4_BWTWO);
+	device.option_add("bwtwo_hr", SUN3_P4_BWTWO_HR);
 	device.option_add("cgfour", SUN3_P4_CGFOUR);
 	device.option_add("cgeight", SUN3_P4_CGEIGHT);
 }
