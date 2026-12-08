@@ -2353,6 +2353,11 @@ void sun3_state::sun3_60(machine_config &config)
 	onboard_scsi(config);
 	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_scsi_map);
 	lance(config);
+
+	// the P4 connector: empty, or the color frame buffer
+	sun3e_pbus_slot_device &p4(SUN3E_PBUS_SLOT(config, "p4", 0, "type0", AS_PROGRAM, sun3_p4_cards, nullptr));
+	p4.buserr().set([this] (int state) { if (state) bus_error(BE_TIMEOUT); });
+	p4.vint().set(FUNC(sun3_state::pbus_vint_w));
 }
 
 void sun3_state::lance(machine_config &config)
