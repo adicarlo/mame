@@ -272,6 +272,7 @@ public:
 		m_bwtwo(*this, "bwtwo")
 	{ }
 
+	void sun3_75(machine_config &config);
 	void sun3_140(machine_config &config);
 	void sun3_150(machine_config &config);
 	void sun3_160(machine_config &config);
@@ -367,7 +368,7 @@ private:
 	void cpu_halt_w(int state);
 	void onboard_scsi(machine_config &config) ATTR_COLD;
 	void sun3_base(machine_config &config) ATTR_COLD;
-	void sun3_3004(machine_config &config, unsigned slots, char const *memslots) ATTR_COLD;
+	void sun3_3004(machine_config &config, unsigned slots, char const *memslots, char const *scsi = "sun_si") ATTR_COLD;
 	void vme(machine_config &config, unsigned slots, char const *slot1 = nullptr, char const *memslots = "", bool ecc = false) ATTR_COLD;
 	void set_irq(unsigned level, bool state);
 	void pbus_vint_w(int state);
@@ -2160,14 +2161,28 @@ void sun3_state::onboard_scsi(machine_config &config)
 // here stands for the cardcage's last slot and holds the SCSI board;
 // slots 2 and up keep Sun's numbers.  memslots lists the slots that take
 // memory boards, in the order they are filled.
-void sun3_state::sun3_3004(machine_config &config, unsigned slots, char const *memslots)
+void sun3_state::sun3_3004(machine_config &config, unsigned slots, char const *memslots, char const *scsi)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
-	vme(config, slots, "sun_si", memslots);
+	vme(config, slots, scsi, memslots);
 	ie(config);
 	// 501-1163 and 501-1074 have 2 MB on the CPU board, the others 4 MB
 	m_ram->set_extra_options("2M");
+}
+
+// 3/75: a two-slot box (backplane 501-1093), so one expansion slot, for
+// one memory board, 8 MB in all.  The SCSI board is the Sun-2 one ("sc",
+// 501-1045), riding on the memory board (501-1111 2 MB, 501-1122 4 MB, or
+// 501-1121 with none: 501-1172 with the SCSI board); the Sun-3 SCSI board
+// is not supported in it (813-2004-12 p. 27; Sun-3 Configuration Guide,
+// Oct 86, table 2-1).  Slot 1 here is that piggy-back position.  The
+// 501-1111 and 501-1122 are modelled by the 2 and 4 MB boards of the
+// larger boxes set as a first expansion board: no switch documentation
+// for them has turned up.
+void sun3_state::sun3_75(machine_config &config)
+{
+	sun3_3004(config, 2, "2", "sun_sc");
 }
 
 // 3/140: the three-slot enclosure of the 3/110 (backplane 501-1127), so two
@@ -2696,7 +2711,8 @@ Sun 3/1[4,5,6,8]0 V3.0 Bootprom
 	ROM_LOAD( "sun3-150-idprom.bin", 0x000000, 0x000020, CRC(58956a93) SHA1(7334936dc945e05d63a94a33340e963a371672c9) )
 ROM_END
 
-// the 3/140 and 3/160 have the 3/150's CPU board, PROM and ID PROM
+// the 3/75, 3/140 and 3/160 have the 3/150's CPU board, PROM and ID PROM
+#define rom_sun3_75  rom_sun3_150
 #define rom_sun3_140 rom_sun3_150
 #define rom_sun3_160 rom_sun3_150
 
@@ -2740,6 +2756,7 @@ COMP( 1986, sun3_50,  0,        0,      sun3_50,  sun3_50, sun3_state, empty_ini
 COMP( 1987, sun3_60,  0,        0,      sun3_60,  sun3_60, sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
 COMP( 1986, sun3_110, 0,        0,      sun3_110, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                0 ) // Prism
 COMP( 1986, sun3_150, 0,        0,      sun3_150, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/150",                0 ) // Carrera
+COMP( 1986, sun3_75,  sun3_150, 0,      sun3_75,  sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/75",                 0 ) // Carrera
 COMP( 1986, sun3_140, sun3_150, 0,      sun3_140, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/140",                0 ) // Carrera
 COMP( 1985, sun3_160, sun3_150, 0,      sun3_160, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/160/180",            0 ) // Carrera
 COMP( 1986, sun3_260, 0,        0,      sun3_260, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            0 ) // Prism
