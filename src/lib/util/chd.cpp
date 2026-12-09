@@ -1326,8 +1326,10 @@ std::error_condition chd_file::write_hunk(uint32_t hunknum, const void *buffer)
 			// if the parent's hunk can't be read or compared, store the zeros
 			if (m_parent->hunk_bytes() == m_hunkbytes)
 			{
-				std::vector<uint8_t> parent_hunk(m_hunkbytes);
-				if (!m_parent->read_hunk(hunknum, parent_hunk.data()) && is_zero(parent_hunk.data(), m_hunkbytes))
+				std::vector<uint8_t> parent_hunk;
+				try { parent_hunk.resize(m_hunkbytes); }
+				catch (std::bad_alloc const &) { }
+				if (!parent_hunk.empty() && !m_parent->read_hunk(hunknum, parent_hunk.data()) && is_zero(parent_hunk.data(), m_hunkbytes))
 					return std::error_condition();
 			}
 		}
