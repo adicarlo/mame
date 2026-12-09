@@ -649,11 +649,15 @@ void vme_sun3_color_device::doublebuf_w(u16 data, u16 mem_mask)
 	u16 reg = m_doublebuf;
 	COMBINE_DATA(&reg);
 
-	// wait is set by writing a 1 and clears itself after a whole retrace
-	// period
+	// wait is set by writing a 1 and clears itself once a complete retrace
+	// period has elapsed (HRM table 3-3): at the end of the next retrace,
+	// or of the one after if the write lands inside a retrace.  SunOS
+	// 4.1.1 tells the Sun-3 board from the Sun-2 one this way: it sets
+	// wait, waits out any retrace in progress and then one whole retrace,
+	// and takes a bit still set for a board without this register.
 	bool const wait = (m_doublebuf | reg) & DB_WAIT;
 	if (!(m_doublebuf & DB_WAIT) && (reg & DB_WAIT))
-		m_wait_frames = 2;
+		m_wait_frames = m_screen->vblank() ? 2 : 1;
 	m_doublebuf = (reg & 0xfd00) | (wait ? DB_WAIT : 0);
 
 	if (!cmap_busy())
