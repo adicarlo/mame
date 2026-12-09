@@ -1328,8 +1328,8 @@ std::error_condition chd_file::write_hunk(uint32_t hunknum, const void *buffer)
 			{
 				std::vector<uint8_t> parent_hunk;
 				try { parent_hunk.resize(m_hunkbytes); }
-				catch (std::bad_alloc const &) { }
-				if (!parent_hunk.empty() && !m_parent->read_hunk(hunknum, parent_hunk.data()) && is_zero(parent_hunk.data(), m_hunkbytes))
+				catch (std::bad_alloc const &) { return std::errc::not_enough_memory; }
+				if (!m_parent->read_hunk(hunknum, parent_hunk.data()) && is_zero(parent_hunk.data(), m_hunkbytes))
 					return std::error_condition();
 			}
 		}
