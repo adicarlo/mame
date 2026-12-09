@@ -272,8 +272,9 @@ public:
 		m_bwtwo(*this, "bwtwo")
 	{ }
 
-	void sun3(machine_config &config);
-
+	void sun3_140(machine_config &config);
+	void sun3_150(machine_config &config);
+	void sun3_160(machine_config &config);
 	void sun3_110(machine_config &config);
 	void sun3_e(machine_config &config);
 	void sun3_60(machine_config &config);
@@ -366,6 +367,7 @@ private:
 	void cpu_halt_w(int state);
 	void onboard_scsi(machine_config &config) ATTR_COLD;
 	void sun3_base(machine_config &config) ATTR_COLD;
+	void sun3_3004(machine_config &config, unsigned slots, char const *memslots) ATTR_COLD;
 	void vme(machine_config &config, unsigned slots, char const *slot1 = nullptr, char const *memslots = "", bool ecc = false) ATTR_COLD;
 	void set_irq(unsigned level, bool state);
 	void pbus_vint_w(int state);
@@ -2152,17 +2154,46 @@ void sun3_state::onboard_scsi(machine_config &config)
 	m_udc->flyby_word_w<0>().set(FUNC(sun3_state::udc_flyby_w));
 }
 
-// The base Sun 3004 CPU board
-void sun3_state::sun3(machine_config &config)
+// The Sun 3004 CPU board ("Carrera") of the 3/75, 3/140, 3/150, 3/160 and
+// 3/180, in a cardcage with the given number of slots besides the CPU's.
+// The CPU's own slot is not modelled as a slot, so the one called slot 1
+// here stands for the cardcage's last slot and holds the SCSI board;
+// slots 2 and up keep Sun's numbers.  memslots lists the slots that take
+// memory boards, in the order they are filled.
+void sun3_state::sun3_3004(machine_config &config, unsigned slots, char const *memslots)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
-	// memory boards go in slots 2 to 4, the first in slot 2 (Sun-3
-	// Configuration Guide, Oct 86, table 2-1)
-	vme(config, 6, "sun_si", "234");
+	vme(config, slots, "sun_si", memslots);
 	ie(config);
 	// 501-1163 and 501-1074 have 2 MB on the CPU board, the others 4 MB
 	m_ram->set_extra_options("2M");
+}
+
+// 3/140: the three-slot enclosure of the 3/110 (backplane 501-1127), so two
+// expansion slots: memory boards in slot 2, then 3, and SCSI in slot 3, or
+// else 2 (Cardcage Slot Assignments, 813-2004-12, table 2-3).  So 4 MB on
+// the CPU and one memory board with SCSI, two boards without.
+void sun3_state::sun3_140(machine_config &config)
+{
+	sun3_3004(config, 2, "21");
+}
+
+// 3/150: six-slot deskside (backplane 501-1128), up to three 4 MB boards in
+// slots 2 to 4, 16 MB in all (813-2004-12 table 2-4; Hardware Configuration
+// Guide, Nov 89, table 3-8)
+void sun3_state::sun3_150(machine_config &config)
+{
+	sun3_3004(config, 5, "234");
+}
+
+// 3/160 and 3/180: the twelve-slot backplane 501-1117, deskside or rack,
+// up to three memory boards, 16 MB.  Memory slots 2, 3, 4 as in the Sun-3
+// Configuration Guide (Oct 86, tables 2-3 and 2-4) and 813-2004-12's 3/180
+// tables; 813-2004-12 table 2-5 has 5, 4, 3 for the 3/160 instead.
+void sun3_state::sun3_160(machine_config &config)
+{
+	sun3_3004(config, 11, "234");
 }
 
 // The 3/110 is a desktop box for three boards: the CPU and two VME
@@ -2665,6 +2696,10 @@ Sun 3/1[4,5,6,8]0 V3.0 Bootprom
 	ROM_LOAD( "sun3-150-idprom.bin", 0x000000, 0x000020, CRC(58956a93) SHA1(7334936dc945e05d63a94a33340e963a371672c9) )
 ROM_END
 
+// the 3/140 and 3/160 have the 3/150's CPU board, PROM and ID PROM
+#define rom_sun3_140 rom_sun3_150
+#define rom_sun3_160 rom_sun3_150
+
 ROM_START( sun3_260 )
 	ROM_REGION32_BE( 0x10000, "user1", ROMREGION_ERASEFF )
 /*
@@ -2700,10 +2735,12 @@ ROM_END
 } // Anonymous namespace
 
 
-//    YEAR  NAME      PARENT  COMPAT  MACHINE  INPUT    CLASS       INIT        COMPANY             FULLNAME                    FLAGS
-COMP( 1986, sun3_50,  0,      0,      sun3_50,  sun3_50, sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 0 ) // Model 25
-COMP( 1987, sun3_60,  0,      0,      sun3_60,  sun3_60, sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
-COMP( 1986, sun3_110, 0,      0,      sun3_110, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                0 ) // Prism
-COMP( 1985, sun3_150, 0,      0,      sun3,     sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/75/140/150/160/180", MACHINE_NOT_WORKING ) // AKA Carrera
-COMP( 1986, sun3_260, 0,      0,      sun3_260, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            0 ) // Prism
-COMP( 1988, sun3_e,   0,      0,      sun3_e,   sun3_e,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/E",                  0 ) // Polaris
+//    YEAR  NAME      PARENT    COMPAT  MACHINE  INPUT    CLASS       INIT        COMPANY             FULLNAME                    FLAGS
+COMP( 1986, sun3_50,  0,        0,      sun3_50,  sun3_50, sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 0 ) // Model 25
+COMP( 1987, sun3_60,  0,        0,      sun3_60,  sun3_60, sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
+COMP( 1986, sun3_110, 0,        0,      sun3_110, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                0 ) // Prism
+COMP( 1986, sun3_150, 0,        0,      sun3_150, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/150",                0 ) // Carrera
+COMP( 1986, sun3_140, sun3_150, 0,      sun3_140, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/140",                0 ) // Carrera
+COMP( 1985, sun3_160, sun3_150, 0,      sun3_160, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/160/180",            0 ) // Carrera
+COMP( 1986, sun3_260, 0,        0,      sun3_260, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            0 ) // Prism
+COMP( 1988, sun3_e,   0,        0,      sun3_e,   sun3_e,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/E",                  0 ) // Polaris
