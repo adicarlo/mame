@@ -2178,8 +2178,9 @@ void sun3_state::sun3_3004(machine_config &config, unsigned slots, char const *m
 // is not supported in it (813-2004-12 p. 27; Sun-3 Configuration Guide,
 // Oct 86, table 2-1).  Slot 1 here is that piggy-back position.  The
 // 501-1111 and 501-1122 are modelled by the 2 and 4 MB boards of the
-// larger boxes set as a first expansion board: no switch documentation
-// for them has turned up.
+// larger boxes set as a first expansion board: the Field Engineer
+// Handbook gives one switch table for 501-1111/1121/1122/1131/1132
+// (800-4006-04, MEM-10/11).
 void sun3_state::sun3_75(machine_config &config)
 {
 	sun3_3004(config, 2, "2", "sun_sc");
