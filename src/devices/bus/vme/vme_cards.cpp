@@ -19,6 +19,7 @@
 #include "mzr8105.h"
 #include "mzr8300.h"
 #include "smvme2000.h"
+#include "sun_alm2.h"
 #include "sun_cg.h"
 #include "sun_ie.h"
 #include "sun_se.h"
@@ -55,6 +56,7 @@ void vme_cards(device_slot_interface &device)
 	device.option_add("mzr8105",          VME_MZR8105);
 	device.option_add("mzr8300",          VME_MZR8300);
 	device.option_add("smvme2000",        VME_SMVME2000);
+	device.option_add("sun_alm2",         VME_SUN_ALM2);
 	device.option_add("sun_cg",           VME_SUN3_COLOR);
 	device.option_add("sun_ie",           VME_SUN_IE);
 	device.option_add("sun_se",           VME_SUN_SE);
