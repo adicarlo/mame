@@ -312,7 +312,12 @@ u8 cio_base_device::read_register(offs_t offset)
 
 	case PORT_C_DATA:
 		// TODO: take data path polarity into account
-		data = 0xf0 | (m_read_pc() & 0x0f);
+		// a read returns the pins, so output bits read back as driven
+		// (Zilog 1985 Data Book, Z8036 Z-CIO, p. 678)
+		{
+		u8 const ddr = m_register[PORT_C_DATA_DIRECTION];
+		data = 0xf0 | (((m_output[PORT_C] & ~ddr) | (m_read_pc() & ddr)) & 0x0f);
+		}
 		break;
 
 	case COUNTER_TIMER_1_CURRENT_COUNT_MS_BYTE:
