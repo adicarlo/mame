@@ -13,6 +13,10 @@
  *   501-1131  2 MB   byte parity
  *   501-1132  4 MB   byte parity
  *
+ * Sun didn't support the 2 MB board in the 3/110 or 3/150 (Field Engineer
+ * Handbook, 800-4006-04, SLOT-37); it is offered there anyway: nothing is
+ * documented about why.
+ *
  * Jumper J3101 (2 MB) or J3102 (4 MB) says how much is fitted.  Two
  * 8-position DIP switches give the board's place in memory: the switch
  * that is on in U3118 is its first megabyte (switch 1 = 0 MB, 2 = 2 MB
