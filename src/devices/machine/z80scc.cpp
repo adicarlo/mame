@@ -567,10 +567,11 @@ int z80scc_device::z80daisy_irq_state()
 			m_int_state[0], m_int_state[1], m_int_state[2],
 			m_int_state[3], m_int_state[4], m_int_state[5]);
 
-	// loop over all interrupt sources
-	for (auto & elem : m_int_state)
+	// loop over the sources from the highest priority down: those above an interrupt under service may still
+	// request, those below it wait for its IUS to be reset
+	for (int const i : INT_PRIORITY)
 	{
-		// if we're servicing a request, don't indicate more interrupts
+		int const elem = m_int_state[i];
 		if (elem & Z80_DAISY_IEO)
 		{
 			state |= Z80_DAISY_IEO;
@@ -601,24 +602,30 @@ int z80scc_device::z80daisy_irq_ack()
 	int ret = -1; // Indicate default vector
 
 	LOGINT("%s\n", FUNCNAME);
-	// loop over all interrupt sources
-	for (auto & elem : m_int_state)
+	// "No IUS bit is set after the MIE bit is cleared to zero"
+	if (m_wr9 & WR9_BIT_MIE)
 	{
-		// find the first channel with an interrupt requested, "No IUS bit is set after the MIE bit is cleared to zero"
-		if ((elem & Z80_DAISY_INT) && (m_wr9 & WR9_BIT_MIE))
+		// the acknowledge goes to the highest priority source with an interrupt pending
+		for (int const i : INT_PRIORITY)
 		{
-			elem = Z80_DAISY_IEO; // Set IUS bit (called IEO in z80 daisy lingo)
-			check_interrupts();
-			LOGINT(" - Found an INT request, ");
-			if (m_wr9 & WR9_BIT_NV)
+			if (m_int_state[i] & Z80_DAISY_INT)
 			{
-				LOGINT("but WR9 D1 set to use autovector, returning the default vector\n");
-				break;
-			}
-			else
-			{
-				LOGINT("returning RR2: %02x\n", m_chanB->m_rr2 );
-				ret = m_chanB->m_rr2;
+				m_int_state[i] = Z80_DAISY_IEO; // Set IUS bit (called IEO in z80 daisy lingo)
+				check_interrupts();
+				LOGINT(" - Found an INT request, ");
+				if (m_wr9 & WR9_BIT_NV)
+				{
+					LOGINT("but WR9 D1 set to use autovector, returning the default vector\n");
+				}
+				else
+				{
+					// the vector is WR2, with the status of this source in it if VIS is set
+					uint8_t vector = m_chanA->m_wr2;
+					if (m_wr9 & WR9_BIT_VIS)
+						vector = modify_vector(vector, i < 3 ? CHANNEL_A : CHANNEL_B, m_int_source[i] & 3);
+					LOGINT("returning vector %02x\n", vector);
+					ret = vector;
+				}
 				break;
 			}
 		}
@@ -1824,10 +1831,11 @@ void z80scc_channel::do_sccreg_wr0(uint8_t data)
 		   daisy chain (even in systems without an external daisy chain) and is the last operation in
 		   an interrupt service routine. */
 		LOGCMD("Reset Highest IUS\n");
-		// loop over all interrupt sources
-		for (auto & elem : m_uart->m_int_state)
+		// loop over the sources from the highest priority down
+		for (int const i : z80scc_device::INT_PRIORITY)
 		{
-			// find the first interrupt under service
+			auto &elem = m_uart->m_int_state[i];
+			// find the highest priority interrupt under service
 			if (elem & Z80_DAISY_IEO)
 			{
 				LOGCMD("- found IUS bit to clear\n");
