@@ -142,6 +142,8 @@
 #include "bus/sunkbd/sunkbd.h"
 #include "bus/sunmouse/sunmouse.h"
 
+#include "video/sun_bwtwo.h"
+
 #include "screen.h"
 
 #include "util/endianness.h"
@@ -171,7 +173,7 @@ public:
 		m_fdc(*this, FDC_TAG),
 		m_floppy_connector(*this, FLOPPY_CONN_TAG),
 		m_p_ram(*this, "p_ram"),
-		m_bw2_vram(*this, "bw2_vram")
+		m_bwtwo(*this, "bwtwo")
 	{ }
 
 	void sun3_80(machine_config &config);
@@ -187,7 +189,7 @@ private:
 	virtual void machine_reset() override ATTR_COLD;
 
 	required_shared_ptr<uint32_t> m_p_ram;
-	optional_shared_ptr<uint32_t> m_bw2_vram;
+	optional_device<sun_bwtwo_device> m_bwtwo;
 
 	uint32_t enable_r();
 	void enable_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
@@ -215,7 +217,6 @@ private:
 
 	TIMER_DEVICE_CALLBACK_MEMBER(sun380_timer);
 
-	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 
 	void sun3_460_mem(address_map &map) ATTR_COLD;
 	void sun3_80_mem(address_map &map) ATTR_COLD;
@@ -230,7 +231,8 @@ void sun3x_state::sun3_80_mem(address_map &map)
 	map(0x00000000, 0x03ffffff).ram().share("p_ram").w(FUNC(sun3x_state::ramwrite_w));
 	map(0x40000000, 0x40000003).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
 	map(0x50300000, 0x50300003).r(FUNC(sun3x_state::p4id_r));
-	map(0x50400000, 0x504fffff).ram().share(m_bw2_vram);
+	map(0x50400000, 0x5043ffff).m(m_bwtwo, FUNC(sun_bwtwo_device::vram_map));
+	map(0x50440000, 0x504fffff).ram();
 	map(0x60000000, 0x60001fff).rw(FUNC(sun3x_state::iommu_r), FUNC(sun3x_state::iommu_w));
 	map(0x61000000, 0x61000003).rw(FUNC(sun3x_state::enable_r), FUNC(sun3x_state::enable_w));
 	map(0x61000400, 0x61000403).rw(FUNC(sun3x_state::buserr_r), FUNC(sun3x_state::buserr_w));
@@ -254,7 +256,7 @@ void sun3x_state::sun3_460_mem(address_map &map)
 	map(0x00000000, 0x03ffffff).ram().share("p_ram").w(FUNC(sun3x_state::ramwrite_w));
 	map(0x09000000, 0x09000003).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
 	map(0x50300000, 0x50300003).r(FUNC(sun3x_state::p4id_r));
-	map(0x50400000, 0x504fffff).ram().share(m_bw2_vram);
+	map(0x50400000, 0x504fffff).ram();
 	map(0x5c000f14, 0x5c000f17).r(FUNC(sun3x_state::fpa_r));
 	map(0x60000000, 0x60001fff).rw(FUNC(sun3x_state::iommu_r), FUNC(sun3x_state::iommu_w));
 	map(0x61000000, 0x61000003).rw(FUNC(sun3x_state::enable_r), FUNC(sun3x_state::enable_w));
@@ -521,33 +523,6 @@ TIMER_DEVICE_CALLBACK_MEMBER(sun3x_state::sun380_timer)
 	}
 }
 
-uint32_t sun3x_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
-{
-	// a set bit is black: Sun monochrome is black ink on a white page
-	static const uint32_t palette[2] = { 0xffffff, 0 };
-	auto const vram = util::big_endian_cast<uint8_t const>(m_bw2_vram.target());
-
-	for (int y = 0; y < 900; y++)
-	{
-		uint32_t *scanline = &bitmap.pix(y);
-		for (int x = 0; x < 1152/8; x++)
-		{
-			uint8_t const pixels = vram[(y * (1152 / 8)) + x];
-
-			*scanline++ = palette[BIT(pixels, 7)];
-			*scanline++ = palette[BIT(pixels, 6)];
-			*scanline++ = palette[BIT(pixels, 5)];
-			*scanline++ = palette[BIT(pixels, 4)];
-			*scanline++ = palette[BIT(pixels, 3)];
-			*scanline++ = palette[BIT(pixels, 2)];
-			*scanline++ = palette[BIT(pixels, 1)];
-			*scanline++ = palette[BIT(pixels, 0)];
-		}
-	}
-
-	return 0;
-}
-
 /* Input ports */
 static INPUT_PORTS_START( sun3x )
 INPUT_PORTS_END
@@ -623,11 +598,7 @@ void sun3x_state::sun3_80(machine_config &config)
 	// the timekeeper has no interrupt output, so 3/80 includes a dedicated timer circuit
 	TIMER(config, "timer").configure_periodic(FUNC(sun3x_state::sun380_timer), attotime::from_hz(100));
 
-	screen_device &bwtwo(SCREEN(config, "bwtwo"));
-	bwtwo.set_screen_update(FUNC(sun3x_state::bw2_update));
-	bwtwo.set_size(1152,900);
-	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
-	bwtwo.set_refresh_hz(72);
+	SUN_BWTWO(config, m_bwtwo, 1152, 900, 72);
 }
 
 void sun3x_state::sun3_460(machine_config &config)

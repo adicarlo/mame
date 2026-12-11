@@ -199,6 +199,8 @@ fefc34a - start of mem_size, which queries ECC registers for each memory board
 #include "machine/timekpr.h"
 #include "machine/z80scc.h"
 
+#include "video/sun_bwtwo.h"
+
 #include "screen.h"
 
 #include "bus/vme/vme.h"
@@ -251,10 +253,9 @@ public:
 		m_udc(*this, "udc"),
 		m_scsibus(*this, "scsibus"),
 		m_p_ram(*this, "p_ram"),
-		m_bw2_vram(*this, "bw2_vram"),
 		m_cg4_enable(*this, "cg4_enable"),
 		m_cg4_pixels(*this, "cg4_pixels"),
-		m_bwtwo_screen(*this, "bwtwo"),
+		m_cg4_screen(*this, "screen"),
 		m_type0space(*this, "type0"),
 		m_type1space(*this, "type1"),
 		m_type2space(*this, "type2"),
@@ -266,7 +267,6 @@ public:
 		m_edlc(*this, "ie"),
 		m_vme(*this, "vme"),
 		m_diagsw(*this, "diagsw"),
-		m_resjmp(*this, "resjmp"),
 		m_j800(*this, "j800"),
 		m_fpu(*this, "fpu"),
 		m_bwtwo(*this, "bwtwo")
@@ -296,10 +296,9 @@ private:
 	optional_device<nscsi_bus_device> m_scsibus;
 
 	optional_shared_ptr<uint32_t> m_p_ram;
-	optional_shared_ptr<uint32_t> m_bw2_vram;
 	optional_shared_ptr<uint32_t> m_cg4_enable;     // 3/110 colour: enable plane
 	optional_shared_ptr<uint32_t> m_cg4_pixels;     // 3/110 colour: 8-bit plane
-	optional_device<screen_device> m_bwtwo_screen;
+	optional_device<screen_device> m_cg4_screen;    // 3/110 colour display
 	optional_device<address_map_bank_device> m_type0space, m_type1space, m_type2space, m_type3space;
 	required_memory_region m_rom, m_idprom;
 	optional_device<ram_device> m_ram;  // the CPU board's own memory; none on the 3/2xx
@@ -307,10 +306,9 @@ private:
 	optional_device<i82586_device> m_edlc;
 	optional_device<vme_bus_device> m_vme;   // VME models only
 	required_ioport m_diagsw;
-	optional_ioport m_resjmp;               // 3/60 resolution jumper
 	optional_ioport m_j800;                 // 3/E CPU board jumpers
 	optional_ioport m_fpu;                  // 3/50 68881 socket
-	optional_device<screen_device> m_bwtwo;
+	optional_device<sun_bwtwo_device> m_bwtwo;
 
 	uint32_t tl_mmu_r(offs_t offset, uint32_t mem_mask = ~0);
 	void tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
@@ -318,8 +316,6 @@ private:
 	void ram_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t parity_r(offs_t offset);
 	void parity_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
-	uint16_t bw2_ctrl_r();
-	void bw2_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask);
 	uint32_t bus_timeout_r(offs_t offset);
 	void bus_timeout_w(offs_t offset, uint32_t data);
 	void bus_timeout(offs_t offset);
@@ -386,8 +382,6 @@ private:
 	void vmetype3space_vme_map(address_map &map) ATTR_COLD;
 	void udc_map(address_map &map) ATTR_COLD;
 
-	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
-	uint32_t bw2_350_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	uint32_t cg4a_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	u8 cg4a_cmap_r(offs_t offset);
 	void cg4a_cmap_w(offs_t offset, u8 data);
@@ -420,7 +414,6 @@ private:
 	bool m_scsi_berr;           // DVMA fault during a SCSI transfer
 	bool m_scsi_final;          // a write reached its count; the closing DACK is due
 	emu_timer *m_scsi_dack_timer;
-	uint16_t m_bw2_ctrl;        // bwtwo video control, as last written
 	bool m_rtc_irq;             // 7170 interrupt output
 	bool m_clk5, m_clk7;        // clock interrupt latches, levels 5 and 7
 	bool m_scc_irq[2];
@@ -884,8 +877,8 @@ void sun3_state::vmetype0space_map(address_map &map)
 	map(0x00000000, 0x08ffffff).rw(FUNC(sun3_state::ram_r), FUNC(sun3_state::ram_w));
 	map(0x09000000, 0xffffffff).rw(FUNC(sun3_state::bus_timeout_r), FUNC(sun3_state::bus_timeout_w));
 	map(0xfe400000, 0xfe41ffff).ram(); // not sure what's going on here (3/110)
-	map(0xff000000, 0xff03ffff).ram().share(m_bw2_vram);
-	map(0xff1c0000, 0xff1c0001).rw(FUNC(sun3_state::bw2_ctrl_r), FUNC(sun3_state::bw2_ctrl_w));
+	map(0xff000000, 0xff03ffff).m(m_bwtwo, FUNC(sun_bwtwo_device::vram_map));
+	map(0xff1c0000, 0xff1c0001).rw(m_bwtwo, FUNC(sun_bwtwo_device::ctrl_r), FUNC(sun_bwtwo_device::ctrl_w));
 }
 
 // type 0 on the 3/E: the CPU board's 4 MB; memory and frame buffer boards on
@@ -1243,25 +1236,6 @@ u8 sun3_state::iack_r(offs_t offset)
 void sun3_state::cpu_space_map(address_map &map)
 {
 	map(0xfffffff0, 0xffffffff).r(FUNC(sun3_state::iack_r));
-}
-
-// bwtwo video control register, obmem 0xff1c0000 (NetBSD sun3 bw2reg.h): D15
-// video enable, D14 copy enable, D13 interrupt enable, D12 interrupt pending,
-// D11-D8 configuration jumpers.  On the 3/60 a read of the top bit gives the
-// resolution jumper, 0 = 1600x1280 (NetBSD bw2.c), so reads return the
-// jumpers rather than the enables: all 0, the default board configuration,
-// hi-res, which is what this driver's 1600-wide screen shows (inferred; no
-// interrupt modelled).  Writes are latched for the debugger only: video
-// enable is not modelled.
-uint16_t sun3_state::bw2_ctrl_r()
-{
-	return m_resjmp ? (m_resjmp->read() & 0x80) << 8 : 0;
-}
-
-void sun3_state::bw2_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask)
-{
-	LOG("bwtwo control <- %04x & %04x\n", data, mem_mask);
-	COMBINE_DATA(&m_bw2_ctrl);
 }
 
 // An access nothing answers ends in a bus timeout, which the PROM and SunOS
@@ -1843,36 +1817,6 @@ void sun3_state::udc_map(address_map &map)
 	map(0x000000, 0xffffff).rw(FUNC(sun3_state::dvma_r), FUNC(sun3_state::dvma_w));
 }
 
-// the frame buffer is packed at the displayed width, so the visible area
-// gives both the size and the row stride
-uint32_t sun3_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
-{
-	int const W = screen.visible_area().width();
-	int const H = screen.visible_area().height();
-	// a set bit is black: Sun monochrome is black ink on a white page
-	static const uint32_t palette[2] = { 0xffffff, 0 };
-	auto const vram = util::big_endian_cast<uint8_t const>(m_bw2_vram.target());
-
-	for (int y = 0; y < H; y++)
-	{
-		uint32_t *scanline = &bitmap.pix(y);
-		for (int x = 0; x < W/8; x++)
-		{
-			uint8_t const pixels = vram[(y * (W / 8)) + x];
-
-			*scanline++ = palette[BIT(pixels, 7)];
-			*scanline++ = palette[BIT(pixels, 6)];
-			*scanline++ = palette[BIT(pixels, 5)];
-			*scanline++ = palette[BIT(pixels, 4)];
-			*scanline++ = palette[BIT(pixels, 3)];
-			*scanline++ = palette[BIT(pixels, 2)];
-			*scanline++ = palette[BIT(pixels, 1)];
-			*scanline++ = palette[BIT(pixels, 0)];
-		}
-	}
-	return 0;
-}
-
 // Where the enable plane is set the overlay shows, black for a set bit as on
 // a bwtwo; elsewhere the 8-bit pixel through the colour map.  Inferred: the
 // PROM sets the whole enable plane and draws its console only in the
@@ -1881,7 +1825,7 @@ uint32_t sun3_state::cg4a_update(screen_device &screen, bitmap_rgb32 &bitmap, co
 {
 	int const W = screen.visible_area().width();
 	auto const enable = util::big_endian_cast<u8 const>(m_cg4_enable.target());
-	auto const overlay = util::big_endian_cast<u8 const>(m_bw2_vram.target());
+	auto const overlay = util::big_endian_cast<u8 const>(m_bwtwo->vram());
 	auto const pixels = util::big_endian_cast<u8 const>(m_cg4_pixels.target());
 
 	for (int y = cliprect.min_y; y <= cliprect.max_y; y++)
@@ -1914,7 +1858,7 @@ u8 sun3_state::cg4a_cmap_r(offs_t offset)
 	if (offset > 0x300)
 		return 0;
 
-	screen_device &screen = *m_bwtwo_screen;
+	screen_device &screen = *m_cg4_screen;
 	if (!screen.vblank())
 		return 0x40;
 	int const top = screen.visible_area().max_y + 1;
@@ -1929,32 +1873,6 @@ void sun3_state::cg4a_cmap_w(offs_t offset, u8 data)
 		m_cg4a_cmap[offset] = data;
 }
 
-uint32_t sun3_state::bw2_350_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
-{
-	// a set bit is black: Sun monochrome is black ink on a white page
-	static const uint32_t palette[2] = { 0xffffff, 0 };
-	auto const vram = util::big_endian_cast<uint8_t const>(m_ram_ptr + (0x100000 >> 2));
-
-	for (int y = 0; y < 900; y++)
-	{
-		uint32_t *scanline = &bitmap.pix(y);
-		for (int x = 0; x < 1152/8; x++)
-		{
-			uint8_t const pixels = vram[(y * (1152 / 8)) + x];
-
-			*scanline++ = palette[BIT(pixels, 7)];
-			*scanline++ = palette[BIT(pixels, 6)];
-			*scanline++ = palette[BIT(pixels, 5)];
-			*scanline++ = palette[BIT(pixels, 4)];
-			*scanline++ = palette[BIT(pixels, 3)];
-			*scanline++ = palette[BIT(pixels, 2)];
-			*scanline++ = palette[BIT(pixels, 1)];
-			*scanline++ = palette[BIT(pixels, 0)];
-		}
-	}
-	return 0;
-}
-
 /* Input ports */
 static INPUT_PORTS_START( sun3 )
 	PORT_START("diagsw")
@@ -1963,9 +1881,6 @@ static INPUT_PORTS_START( sun3 )
 	PORT_CONFSETTING(1, "Diagnostic")
 INPUT_PORTS_END
 
-// The 3/60's resolution jumper is read back as the top bit of the bwtwo
-// control register, clear for 1600x1280 (NetBSD bw2.c).  The PROM sizes the
-// console from it at reset, so a change takes effect on the next reset.
 // 3/50: the 68881 socket, empty unless one is fitted (501-1207 has it)
 static INPUT_PORTS_START( sun3_50 )
 	PORT_INCLUDE(sun3)
@@ -1984,20 +1899,16 @@ static INPUT_PORTS_START( sun3_e )
 	PORT_CONFSETTING(0x01, "In (enabled)")
 INPUT_PORTS_END
 
-static INPUT_PORTS_START( sun3_60 )
-	PORT_INCLUDE(sun3)
-	PORT_START("resjmp")
-	PORT_CONFNAME(0x80, 0x00, "Monochrome Resolution")
-	PORT_CONFSETTING(0x00, "1600x1280 (high)")
-	PORT_CONFSETTING(0x80, "1152x900 (low)")
-INPUT_PORTS_END
-
 void sun3_state::machine_start()
 {
 	m_rom_ptr = (uint32_t *)m_rom->base();
 	m_ram_ptr = m_ram ? (uint32_t *)m_ram->pointer() : nullptr;
 	m_idprom_ptr = (uint8_t *)m_idprom->base();
 	m_ram_size = m_ram ? m_ram->size() : 0;
+
+	// the 3/50's frame buffer is main memory at 1 MB
+	if (m_bwtwo && !m_bwtwo->vram() && m_ram_ptr)
+		m_bwtwo->set_vram(m_ram_ptr + (0x100000 >> 2));
 	m_ram_size_words = m_ram_size >> 2;
 	std::fill(std::begin(m_parregs), std::end(m_parregs), 0);
 	m_scsictrl = 0;
@@ -2021,9 +1932,6 @@ void sun3_state::machine_start()
 	save_item(NAME(m_sbc_drq));
 	save_item(NAME(m_udc_req));
 	save_item(NAME(m_scsi_berr));
-
-	m_bw2_ctrl = 0;
-	save_item(NAME(m_bw2_ctrl));
 
 	m_rtc_irq = m_clk5 = m_clk7 = m_parity_irq = false;
 	m_vint = false;
@@ -2107,13 +2015,6 @@ void sun3_state::machine_reset()
 	m_maincpu->set_emmu_enable(true);
 	if (m_fpu)
 		m_maincpu->set_fpu_enable(BIT(m_fpu->read(), 0));
-
-	if (m_resjmp)
-	{
-		bool const low = m_resjmp->read() & 0x80;
-		int const w = low ? 1152 : 1600, h = low ? 900 : 1280;
-		m_bwtwo->configure(1600, 1280, rectangle(0, w - 1, 0, h - 1), m_bwtwo->frame_period());
-	}
 
 	m_enable = 0;
 	m_buserr = m_watchdog ? BE_WATCHDOG : 0;
@@ -2231,10 +2132,15 @@ void sun3_state::sun3_110(machine_config &config)
 	ie(config);
 
 	// the on-board cg4 Type A: a 1152x900 display (the PROM's only size)
-	// with the overlay as its console
-	screen_device &screen(*subdevice<screen_device>("bwtwo"));
-	screen.set_screen_update(FUNC(sun3_state::cg4a_update));
-	screen.screen_vblank().set(FUNC(sun3_state::pbus_vint_w));
+	// with the bwtwo's memory as its overlay, the console
+	SUN_BWTWO(config.replace(), m_bwtwo, 0, 0);
+	SCREEN(config, m_cg4_screen);
+	m_cg4_screen->set_screen_update(FUNC(sun3_state::cg4a_update));
+	m_cg4_screen->set_size(1600, 1280);
+	m_cg4_screen->set_visarea(0, 1152 - 1, 0, 900 - 1);
+	m_cg4_screen->set_physical_aspect(1152, 900);
+	m_cg4_screen->set_refresh_hz(66);
+	m_cg4_screen->screen_vblank().set(FUNC(sun3_state::pbus_vint_w));
 	subdevice<address_map_bank_device>("type0")->set_map(&sun3_state::vmetype0space_110_map);
 	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_110_map);
 }
@@ -2372,14 +2278,7 @@ void sun3_state::sun3_base(machine_config &config)
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
-	// square pixels: the physical aspect is the visible area's (Sun's
-	// monochrome monitors; MAME would otherwise show a raster screen at 4:3)
-	screen_device &bwtwo(SCREEN(config, "bwtwo"));
-	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
-	bwtwo.set_size(1600,1280);
-	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
-	bwtwo.set_physical_aspect(1152, 900);
-	bwtwo.set_refresh_hz(66);
+	SUN_BWTWO(config, m_bwtwo, 1152, 900);
 
 	// 4 MB on the CPU board; the 3/1xx add memory boards in VME slots
 	RAM(config, m_ram).set_default_size("4M").set_default_value(0x00);
@@ -2442,14 +2341,7 @@ void sun3_state::sun3_60(machine_config &config)
 	m_maincpu->halt_cb().set(FUNC(sun3_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
-	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
-	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
-	bwtwo.set_size(1600,1280);
-	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
-	// for the default high-resolution jumper; MAME takes one aspect, so the
-	// low setting (1152x900, 1.28) is shown about 2% narrow
-	bwtwo.set_physical_aspect(1600, 1280);
-	bwtwo.set_refresh_hz(66);
+	SUN_BWTWO(config.replace(), m_bwtwo, 1600, 1280).set_resolution_jumper(true);
 
 	onboard_scsi(config);
 	subdevice<address_map_bank_device>("type1")->set_map(&sun3_state::vmetype1space_scsi_map);
@@ -2530,12 +2422,7 @@ void sun3_state::sun3_260(machine_config &config)
 	config.device_remove(RAM_TAG);
 	ie(config);
 
-	screen_device &bwtwo(*subdevice<screen_device>("bwtwo"));
-	bwtwo.set_screen_update(FUNC(sun3_state::bw2_update));
-	bwtwo.set_size(1600,1280);
-	bwtwo.set_visarea(0, 1600-1, 0, 1280-1);
-	bwtwo.set_physical_aspect(1600, 1280);
-	bwtwo.set_refresh_hz(66);
+	SUN_BWTWO(config.replace(), m_bwtwo, 1600, 1280);
 }
 
 void sun3_state::sun3_50(machine_config &config)
@@ -2550,12 +2437,8 @@ void sun3_state::sun3_50(machine_config &config)
 
 	lance(config);
 
-	screen_device &bwtwo(SCREEN(config, "bwtwo"));
-	bwtwo.set_screen_update(FUNC(sun3_state::bw2_350_update));
-	bwtwo.set_size(1600,1280);
-	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
-	bwtwo.set_physical_aspect(1152, 900);
-	bwtwo.set_refresh_hz(66);
+	// the frame buffer is main memory at 1 MB (machine_start)
+	SUN_BWTWO(config, m_bwtwo, 1152, 900);
 
 	NVRAM(config, "nvram", nvram_device::DEFAULT_ALL_0);
 
@@ -2754,7 +2637,7 @@ ROM_END
 
 //    YEAR  NAME      PARENT    COMPAT  MACHINE  INPUT    CLASS       INIT        COMPANY             FULLNAME                    FLAGS
 COMP( 1986, sun3_50,  0,        0,      sun3_50,  sun3_50, sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 0 ) // Model 25
-COMP( 1987, sun3_60,  0,        0,      sun3_60,  sun3_60, sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
+COMP( 1987, sun3_60,  0,        0,      sun3_60,  sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 0 ) // Ferrari
 COMP( 1986, sun3_110, 0,        0,      sun3_110, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                0 ) // Prism
 COMP( 1986, sun3_150, 0,        0,      sun3_150, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/150",                0 ) // Carrera
 COMP( 1986, sun3_75,  sun3_150, 0,      sun3_75,  sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/75",                 0 ) // Carrera
