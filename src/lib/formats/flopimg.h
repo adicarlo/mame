@@ -15,6 +15,7 @@
 
 #include "utilfwd.h"
 
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -105,6 +106,15 @@ protected:
 		MG_1      = (5 << MG_SHIFT),
 		MG_W      = (6 << MG_SHIFT)
 	};
+
+	// Apple 3.5" GCR, per the Sony 800K drive spec (ERS 699-0321): the drive turns at a nominal
+	// 394/429/472/525/590 rpm for tracks 0-15/16-31/32-47/48-63/64-79 (2.16), and data is written
+	// at 489.6 kbit/s in every zone (2.3.2, Appendix B), so a cell is 2.0425 us.  The Mac IWM is
+	// clocked at 7.8336 MHz, or 15.6672 MHz divided by two for the 800K drive (Guide to the
+	// Macintosh Family Hardware, 2nd ed., "The IWM"), so the cell is 16 of its clocks.
+	static constexpr int MAC_GCR_RPM[5] = { 394, 429, 472, 525, 590 };
+	static constexpr uint32_t MAC_GCR_CELLS_PER_MINUTE = 60 * 489'600;
+	static constexpr uint32_t MAC_GCR_SECTOR_CELLS = 6208; // sync, header and data field of one sector
 
 	// **** Reader helpers ****
 
@@ -343,6 +353,14 @@ protected:
 		uint8_t *data;
 	};
 
+	//! An address mark on a PC-type track: pos is the first cell after the mark's type byte
+	//! (0xfe or 0xff for an ID mark, 0xf8 to 0xfb for a data mark).
+	struct pc_mark
+	{
+		uint32_t pos;
+		uint8_t type;
+	};
+
 	static int calc_default_pc_gap3_size(uint32_t form_factor, int sector_size);
 	static void build_wd_track_fm(int track, int head, floppy_image &image, int cell_count, int sector_count, const desc_pc_sector *sects, int gap_3, int gap_1, int gap_2);
 	static void build_wd_track_mfm(int track, int head, floppy_image &image, int cell_count, int sector_count, const desc_pc_sector *sects, int gap_3, int gap_1, int gap_2=22);
@@ -350,6 +368,12 @@ protected:
 	static void build_pc_track_mfm(int track, int head, floppy_image &image, int cell_count, int sector_count, const desc_pc_sector *sects, int gap_3, int gap_4a=80, int gap_1=50, int gap_2=22);
 	static void build_apple_16sect_track_gcr(int track, int head, floppy_image &image, const desc_gcr_sector *sects);
 	static void build_mac_track_gcr(int track, int head, floppy_image &image, const desc_gcr_sector *sects);
+
+	// Mac GCR cell size for generate_bitstream_from_track, in 1/200000000ths of a revolution, rounded
+	static constexpr int mac_gcr_cell_size(int speed_zone)
+	{
+		return int((uint64_t(200'000'000) * MAC_GCR_RPM[speed_zone] + MAC_GCR_CELLS_PER_MINUTE / 2) / MAC_GCR_CELLS_PER_MINUTE);
+	}
 
 	//! @brief Extract standard sectors from a regenerated bitstream.
 	//! Returns a vector of the vector contents, indexed by the sector id.  Missing sectors have size zero.
@@ -359,6 +383,15 @@ protected:
 
 	//! PC-type sectors with FM encoding
 	static std::vector<std::vector<uint8_t>> extract_sectors_from_bitstream_fm_pc(const std::vector<bool> &bitstream);
+
+	//! Find the ID and data address marks on a PC-type MFM or FM track, in the order they're found,
+	//! and append them to idams and dams, which then hold at most max_marks each (no limit by
+	//! default).  A mark that straddles the index is found once.
+	static void find_pc_marks(const std::vector<bool> &bitstream, bool mfm, std::vector<pc_mark> &idams, std::vector<pc_mark> &dams, size_t max_marks = std::numeric_limits<size_t>::max());
+
+	//! Index in dams of the data mark that goes with the ID mark at idam_pos, counting across the
+	//! index, or -1 if there is none.
+	static int find_pc_dam(const std::vector<pc_mark> &dams, uint32_t idam_pos, uint32_t track_size, bool mfm);
 
 	//! Commodore type sectors with GCR5 encoding
 	static std::vector<std::vector<uint8_t>> extract_sectors_from_bitstream_gcr5(const std::vector<bool> &bitstream, int head, int tracks);

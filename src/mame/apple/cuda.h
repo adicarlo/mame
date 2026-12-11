@@ -29,10 +29,10 @@ public:
 
 	// VIA interface routines
 	u8 get_treq() { return m_treq; }
-	void set_tip(u8 val) { m_tip = val; }
-	void set_byteack(u8 val) { m_byteack = val; }
+	void set_tip(u8 val) { sync_host_line(HOST_TIP, val); }
+	void set_byteack(u8 val) { sync_host_line(HOST_BYTEACK, val); }
 	u8 get_via_data() { return m_via_data; }
-	void set_via_data(u8 dat) { m_via_data = dat; }
+	void set_via_data(u8 dat) { sync_host_line(HOST_VIA_DATA, dat); }
 	void set_adb_line(int linestate) { m_adb_in = (linestate == ASSERT_LINE); }
 	void set_adb_power(int linestate) { m_adb_power = (linestate == CLEAR_LINE); }
 	void set_iic_sda(u8 data) { m_iic_sda = (data & 1); }
@@ -71,6 +71,10 @@ protected:
 	void pc_w(u8 data);
 
 private:
+	enum : int { HOST_TIP, HOST_BYTEACK, HOST_VIA_DATA };
+	void sync_host_line(int line, u8 val);
+	void host_line_w(s32 param);
+
 	void update_power_request();
 	bool m_power_data = false;
 	bool m_power_direction = false;

@@ -58,6 +58,8 @@ namespace {
 
 #define C15M (15.6672_MHz_XTAL)
 #define C7M  (C15M/2)
+// 3.672 MHz from the GLUE for the ADB transceiver and the SCC's baud rates (Guide to the Macintosh Family Hardware 2nd ed. p. 113)
+#define C3_7M (C15M*15/64)
 
 // video parameters for classic Macs
 constexpr int MAC_H_VIS   = 512;
@@ -100,7 +102,6 @@ public:
 		m_via2_interrupt(false),
 		m_scsi_interrupt(false),
 		m_last_taken_interrupt(0),
-		m_via2_ca1_hack(0),
 		m_rom_size(0),
 		m_rom_ptr(nullptr),
 		m_scanline_timer(nullptr),
@@ -144,8 +145,6 @@ private:
 	void scc_w(offs_t offset, u16 data);
 	u16 scsi_r(offs_t offset, u16 mem_mask = ~0);
 	void scsi_w(offs_t offset, u16 data, u16 mem_mask = ~0);
-	u32 scsi_drq_r(offs_t offset, u32 mem_mask = ~0);
-	void scsi_drq_w(offs_t offset, u32 data, u32 mem_mask = ~0);
 	void scsi_berr_w(u8 data);
 
 	template <int Slot> void nubus_irq_w(int state);
@@ -209,7 +208,6 @@ private:
 	// interrupts
 	int m_scc_interrupt, m_via_interrupt, m_via2_interrupt, m_scsi_interrupt, m_last_taken_interrupt;
 
-	int m_via2_ca1_hack;
 	u32 m_rom_size;
 	u32 *m_rom_ptr;
 
@@ -322,52 +320,6 @@ u16 macii_state::scsi_r(offs_t offset, u16 mem_mask)
 	bool pseudo_dma = (reg == 6) && (offset == 0x130);
 
 	return m_scsihelp->read_wrapper(pseudo_dma, reg) << 8;
-}
-
-u32 macii_state::scsi_drq_r(offs_t offset, u32 mem_mask)
-{
-	switch (mem_mask)
-	{
-	case 0xff000000:
-		return m_scsihelp->read_wrapper(true, 6) << 24;
-
-	case 0xffff0000:
-		return (m_scsihelp->read_wrapper(true, 6) << 24) | (m_scsihelp->read_wrapper(true, 6) << 16);
-
-	case 0xffffffff:
-		return (m_scsihelp->read_wrapper(true, 6) << 24) | (m_scsihelp->read_wrapper(true, 6) << 16) | (m_scsihelp->read_wrapper(true, 6) << 8) | m_scsihelp->read_wrapper(true, 6);
-
-	default:
-		logerror("scsi_drq_r: unknown mem_mask %08x\n", mem_mask);
-	}
-
-	return 0;
-}
-
-void macii_state::scsi_drq_w(offs_t offset, u32 data, u32 mem_mask)
-{
-	switch (mem_mask)
-	{
-	case 0xff000000:
-		m_scsihelp->write_wrapper(true, 0, data >> 24);
-		break;
-
-	case 0xffff0000:
-		m_scsihelp->write_wrapper(true, 0, data >> 24);
-		m_scsihelp->write_wrapper(true, 0, data >> 16);
-		break;
-
-	case 0xffffffff:
-		m_scsihelp->write_wrapper(true, 0, data >> 24);
-		m_scsihelp->write_wrapper(true, 0, data >> 16);
-		m_scsihelp->write_wrapper(true, 0, data >> 8);
-		m_scsihelp->write_wrapper(true, 0, data & 0xff);
-		break;
-
-	default:
-		logerror("scsi_drq_w: unknown mem_mask %08x\n", mem_mask);
-		break;
-	}
 }
 
 void macii_state::scsi_w(offs_t offset, u16 data, u16 mem_mask)
@@ -671,7 +623,6 @@ void macii_state::machine_start()
 	save_item(NAME(m_via2_interrupt));
 	save_item(NAME(m_scsi_interrupt));
 	save_item(NAME(m_last_taken_interrupt));
-	save_item(NAME(m_via2_ca1_hack));
 
 	address_space &space = m_maincpu->space(AS_PROGRAM);
 	const u32 rom_id = space.read_dword(0);
@@ -693,7 +644,6 @@ void macii_state::machine_reset()
 	/* setup videoram */
 	this->m_screen_buffer = 1;
 
-	m_via2_ca1_hack = 1;
 	m_via2->write_ca1(1);
 	m_via2->write_cb1(1);
 
@@ -773,21 +723,8 @@ void macii_state::nubus_slot_interrupt(u8 slot, u32 state)
 		m_nubus_irq_state |= masks[slot];
 	}
 
-	if ((m_nubus_irq_state & mask) != mask)
-	{
-		// HACK: sometimes we miss an ack (possible misbehavior in the VIA?)
-		if (m_via2_ca1_hack == 0)
-		{
-			m_via2->write_ca1(1);
-		}
-		m_via2_ca1_hack = 0;
-		m_via2->write_ca1(0);
-	}
-	else
-	{
-		m_via2_ca1_hack = 1;
-		m_via2->write_ca1(1);
-	}
+	// CA1 is low while any slot interrupt is asserted
+	m_via2->write_ca1(((m_nubus_irq_state & mask) != mask) ? 0 : 1);
 }
 
 void macii_state::vblank_irq()
@@ -857,10 +794,10 @@ void macii_state::macii_map(address_map &map)
 	map(0x50000000, 0x50001fff).rw(FUNC(macii_state::via_r), FUNC(macii_state::via_w)).mirror(0x00f00000);
 	map(0x50002000, 0x50003fff).rw(FUNC(macii_state::via2_r), FUNC(macii_state::via2_w)).mirror(0x00f00000);
 	map(0x50004000, 0x50005fff).rw(FUNC(macii_state::scc_r), FUNC(macii_state::scc_w)).mirror(0x00f00000);
-	map(0x50006000, 0x50006003).rw(FUNC(macii_state::scsi_drq_r), FUNC(macii_state::scsi_drq_w)).mirror(0x00f00000);
-	map(0x50006060, 0x50006063).rw(FUNC(macii_state::scsi_drq_r), FUNC(macii_state::scsi_drq_w)).mirror(0x00f00000);
+	map(0x50006000, 0x50006003).rw(m_scsihelp, FUNC(mac_scsi_helper_device::pseudo_dma_r), FUNC(mac_scsi_helper_device::pseudo_dma_w)).mirror(0x00f00000);
+	map(0x50006060, 0x50006063).rw(m_scsihelp, FUNC(mac_scsi_helper_device::pseudo_dma_r), FUNC(mac_scsi_helper_device::pseudo_dma_w)).mirror(0x00f00000);
 	map(0x50010000, 0x50011fff).rw(FUNC(macii_state::scsi_r), FUNC(macii_state::scsi_w)).mirror(0x00f00000);
-	map(0x50012000, 0x50013fff).rw(FUNC(macii_state::scsi_drq_r), FUNC(macii_state::scsi_drq_w)).mirror(0x00f00000);
+	map(0x50012000, 0x50013fff).rw(m_scsihelp, FUNC(mac_scsi_helper_device::pseudo_dma_r), FUNC(mac_scsi_helper_device::pseudo_dma_w)).mirror(0x00f00000);
 	map(0x50014000, 0x50015fff).rw(m_asc, FUNC(asc_device::read), FUNC(asc_device::write)).mirror(0x00f00000);
 	map(0x50016000, 0x50017fff).rw(FUNC(macii_state::iwm_r), FUNC(macii_state::iwm_w)).mirror(0x00f00000);
 	map(0x50040000, 0x50041fff).rw(FUNC(macii_state::via_r), FUNC(macii_state::via_w)).mirror(0x00f00000);
@@ -902,24 +839,26 @@ void macii_state::macii(machine_config &config)
 	applefdintf_device::add_35_nc(config, m_floppy[1]);
 
 	SCC85C30(config, m_scc, C7M);
-	m_scc->configure_channels(3'686'400, 3'686'400, 3'686'400, 3'686'400);
+	m_scc->configure_channels(C3_7M.value(), C3_7M.value(), C3_7M.value(), C3_7M.value());
 	m_scc->out_int_callback().set(FUNC(macii_state::set_scc_interrupt));
 	m_scc->out_txda_callback().set("modem", FUNC(rs232_port_device::write_txd));
 	m_scc->out_txdb_callback().set("printer", FUNC(rs232_port_device::write_txd));
 	// mini-DIN-8 serial ports: HSKo (pin 1) is driven from the SCC's /DTR
-	// through a 26LS30 line driver; GPi (pin 7) reaches /DCD
+	// through a 26LS30 line driver; GPi (pin 7) reaches /DCD; HSKi (pin 2) reaches
+	// /CTS uninverted, so an asserted HSKi reads as CTS off in RR0 (Guide to the
+	// Macintosh Family Hardware 2nd ed. Table 10-1)
 	m_scc->out_dtra_callback().set("modem", FUNC(rs232_port_device::write_dtr));
 	m_scc->out_dtrb_callback().set("printer", FUNC(rs232_port_device::write_dtr));
 
 	rs232_port_device &rs232a(RS232_PORT(config, "modem", default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(m_scc, FUNC(z80scc_device::rxa_w));
 	rs232a.dcd_handler().set(m_scc, FUNC(z80scc_device::dcda_w));
-	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w));
+	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w)).invert();
 
 	rs232_port_device &rs232b(RS232_PORT(config, "printer", default_rs232_devices, nullptr));
 	rs232b.rxd_handler().set(m_scc, FUNC(z80scc_device::rxb_w));
 	rs232b.dcd_handler().set(m_scc, FUNC(z80scc_device::dcdb_w));
-	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w));
+	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w)).invert();
 
 	auto &scsi(NSCSI_BUS(config, "scsi"));
 	NSCSI_CONNECTOR(config, "scsi:0", mac_scsi_devices, "harddisk");
@@ -942,7 +881,7 @@ void macii_state::macii(machine_config &config)
 	m_scsihelp->scsi_write_callback().set(m_ncr5380, FUNC(ncr53c80_device::write));
 	m_scsihelp->scsi_dma_read_callback().set(m_ncr5380, FUNC(ncr53c80_device::dma_r));
 	m_scsihelp->scsi_dma_write_callback().set(m_ncr5380, FUNC(ncr53c80_device::dma_w));
-	m_scsihelp->cpu_halt_callback().set_inputline(m_maincpu, INPUT_LINE_HALT);
+	m_scsihelp->set_maincpu(m_maincpu);
 	m_scsihelp->timeout_error_callback().set(FUNC(macii_state::scsi_berr_w));
 
 	SOFTWARE_LIST(config, "hdd_list").set_original("mac_hdd").set_filter("MC68020");
@@ -977,7 +916,7 @@ void macii_state::macii(machine_config &config)
 	m_via2->writepb_handler().set(FUNC(macii_state::via2_out_b));
 	m_via2->irq_handler().set(FUNC(macii_state::via2_irq));
 
-	ADBMODEM(config, m_adbmodem, C7M);
+	ADBMODEM(config, m_adbmodem, C3_7M);
 	m_adbmodem->via_clock_callback().set(m_via1, FUNC(via6522_device::write_cb1));
 	m_adbmodem->via_data_callback().set(m_via1, FUNC(via6522_device::write_cb2));
 	m_adbmodem->linechange_callback().set(m_adbbus, FUNC(adb_bus_device::adb_host_line_w));

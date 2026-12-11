@@ -2714,7 +2714,13 @@ void mac_floppy_device::device_reset()
 	floppy_image_device::device_reset();
 	m_reg = 0;
 	m_strb = 0;
-	m_mfm = m_has_mfm;
+
+	// The Superdrive comes up in GCR mode.  Apple's Sony driver sets the mode
+	// explicitly whenever it powers a drive up, so Mac OS doesn't depend on
+	// this, but NetBSD's iwm driver never sends a mode command and reads 800K
+	// disks on Superdrive machines (SE/30, IIsi, IIci).
+	m_mfm = false;
+	track_changed();
 }
 
 // Initial state of bits f-c (2M, ready, MFM, rd1):

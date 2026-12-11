@@ -7,6 +7,10 @@
     This is a PIC1654S that converts ADB bit serial to and from bit serial
     for the VIA shifter.
 
+    Thanks to Tashtari for his extensively commented disassembly and port of this PIC
+    program to the modern PIC16F87 and PIC16F88, which are pin-compatible with the
+    PIC1654S originally used.  https://github.com/lampmerchant/macseadb88
+
     Connections:
     Pin 1 - RA2 - ADB out (inverted)
     Pin 2 - RA3 - ADB in
@@ -47,7 +51,8 @@ void adbmodem_device::adbmodem_map(address_map &map)
 
 void adbmodem_device::device_add_mconfig(machine_config &config)
 {
-	PIC1654S(config, m_maincpu, 3.6864_MHz_XTAL);
+	// The driver supplies the transceiver clock: 3.672 MHz from the SE's BBU and the Mac II GLUE/RBV
+	PIC1654S(config, m_maincpu, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(AS_PROGRAM, &adbmodem_device::adbmodem_map);
 	m_maincpu->read_a().set(FUNC(adbmodem_device::porta_r));
 	m_maincpu->write_a().set(FUNC(adbmodem_device::porta_w));
@@ -110,8 +115,7 @@ adbmodem_device::adbmodem_device(const machine_config &mconfig, const char *tag,
 	m_last_adb_time(0),
 	m_adb_in(false),
 	m_reset_line(0),
-	m_adb_dtime(0),
-	m_last_via_clock(1)
+	m_adb_dtime(0)
 #if USE_BUS_ADB
 	, m_adb_connector{{*this, "adb1"}, {*this, finder_base::DUMMY_TAG}}
 #endif
@@ -167,12 +171,15 @@ void adbmodem_device::device_reset()
 	m_via_clock = 0;
 	m_last_adb_time = m_maincpu->total_cycles();
 	m_last_adb = 0;
-	m_last_via_clock = 1;
 }
+
+// Every PIC1654S I/O line has a pull-up, so a pin nothing outside drives low
+// reads high (PIC Series Microcomputer Data Manual, 1983, 2.1.9).  The PIC
+// combines this with its own output latches.
 
 u8 adbmodem_device::porta_r()
 {
-	return (m_via_state & 3) | (m_adb_in << 3);
+	return (m_via_state & 3) | 0x04 | (m_adb_in << 3);
 }
 
 void adbmodem_device::porta_w(u8 data)
@@ -182,12 +189,13 @@ void adbmodem_device::porta_w(u8 data)
 
 u8 adbmodem_device::portb_r()
 {
-	return (m_via_data << 3);
+	// only CB2 can be pulled low from outside; RB0 and RB1 are unconnected, and
+	// the firmware asserts the interrupt after an auto-poll only if they read high
+	return 0xf7 | (m_via_data << 3);
 }
 
 void adbmodem_device::portb_w(u8 data)
 {
-	m_last_via_clock = BIT(data, 2);
 	write_via_data(BIT(data, 3));
 	write_via_clock(BIT(data, 2));
 	write_irq(BIT(data, 4) ^ 1);
@@ -195,24 +203,13 @@ void adbmodem_device::portb_w(u8 data)
 
 void adbmodem_device::set_via_data(u8 dat)
 {
-	/*
-	    There is a race condition we sometimes lose on fast CPUs like the IIci where
-	    the final bit shifts out of the VIA and the 68k writes the VIA ACR (causing the
-	    data line to go high) before the PIC has sampled it to get the final bit state.
-	    This manifested as ADB TALK mouse commands going to register 1 instead of 0, which
-	    due to implementation details of macadb returned 00 00 for no mouse data available
-	    instead of 80 80, and therefore the mouse button state in MacOS went nuts.
+	// CB2 changes when the 68k writes the VIA, and the 68k can be several microseconds
+	// ahead of the PIC in its timeslice.  Let the PIC catch up first, or the change lands
+	// before the PIC's earlier sample of the last command bit, which then reads wrong.
+	machine().scheduler().synchronize(timer_expired_delegate(FUNC(adbmodem_device::via_data_sync), this), dat);
+}
 
-	    We solve this by only accepting ADB data line state changes when the last VIA clock
-	    we wrote was 0; the VIA is configured with this device to transmit on the falling
-	    edge of the clock.
-
-	    Thanks to Tashtari for his extensively commmented disassembly and port of this PIC
-	    program to the modern PIC16F87 and PIC16F88, which are pin-compatible with the
-	    PIC1654S originally used.  https://github.com/lampmerchant/macseadb88
-	*/
-	if (!m_last_via_clock)
-	{
-		m_via_data = dat;
-	}
+void adbmodem_device::via_data_sync(s32 param)
+{
+	m_via_data = param;
 }

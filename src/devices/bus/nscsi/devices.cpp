@@ -18,6 +18,7 @@
 #include "bus/nscsi/crd254sh.h"
 #include "bus/nscsi/cw7501.h"
 #include "bus/nscsi/d9060hd.h"
+#include "bus/nscsi/daynaport.h"
 #include "bus/nscsi/dtc510.h"
 #include "bus/nscsi/e01_hd.h"
 #include "bus/nscsi/hd.h"
@@ -64,4 +65,5 @@ void mac_scsi_devices(device_slot_interface &device)
 {
 	default_scsi_devices(device);
 	device.option_replace("cdrom", NSCSI_CDROM_APPLE);
+	device.option_add("scsilink", NSCSI_DAYNAPORT);
 }
