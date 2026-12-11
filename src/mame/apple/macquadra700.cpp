@@ -881,6 +881,9 @@ void eclipse_state::via2_out_b_q900(u8 data)
 		m_adbbus->out_adb_callback().set(m_adbmodem, FUNC(adbmodem_device::set_adb_line));
 		config.set_perfect_quantum(m_maincpu);
 
+		// no SCC IOP here: SCC_INT* goes straight to the interrupt PAL (U55, sheet 23)
+		m_scc->out_int_callback().set(FUNC(spike_state::scc_irq_w));
+
 		m_via1->readpa_handler().set(FUNC(spike_state::via_in_a));
 		m_via1->readpb_handler().set(FUNC(spike_state::via_in_b));
 		m_via1->writepa_handler().set(FUNC(spike_state::via_out_a));
