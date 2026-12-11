@@ -3,6 +3,7 @@
 
 #include "emu.h"
 #include "applepp.h"
+#include "etherbox.h"
 #include "storagehle.h"
 
 #include <bit>
@@ -30,11 +31,12 @@ void applepp_connector::device_start()
 
 void applepp_connector::device_reset()
 {
+	// With nothing on the cable the host's TTL inputs float high
 	if(!get_card_device()) {
 		m_write_pchk(1);
 		m_write_pbsy(1);
 		m_write_pparity(1);
-		m_write_pd(1);
+		m_write_pd(0xff);
 	}
 }
 
@@ -84,6 +86,11 @@ void applepp_connector::pbsy_set(int state)
 	m_write_pbsy(state);
 }
 
+void applepp_connector::pparity_set(int state)
+{
+	m_write_pparity(state);
+}
+
 void applepp_connector::pchk_set(int state)
 {
 	m_write_pchk(state);
@@ -104,4 +111,5 @@ void applepp_intf(device_slot_interface &device)
 {
 	device.option_add("profile", APPLEPP_PROFILE);
 	device.option_add("widget",  APPLEPP_WIDGET);
+	device.option_add("etherbox", APPLEPP_ETHERBOX);
 }

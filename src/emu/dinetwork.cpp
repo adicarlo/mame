@@ -14,9 +14,10 @@ device_network_interface::device_network_interface(const machine_config &mconfig
 	, m_poll_timer(nullptr)
 	, m_send_timer(nullptr)
 	, m_recv_timer(nullptr)
+	, m_send_len(0)
 {
-	// Convert to Mibps to Bps
-	m_bandwidth = bandwidth << (20 - 3);
+	// Convert Mbit/s (10 for 10BASE-T: 10,000,000 bit/s) to bytes per second
+	m_bandwidth = bandwidth * (1'000'000 / 8);
 	m_mtu = mtu;
 	m_intf = -1;
 	m_loopback_control = false;
@@ -32,7 +33,11 @@ void device_network_interface::interface_post_start()
 	m_send_timer = device().machine().scheduler().timer_alloc(timer_expired_delegate(FUNC(device_network_interface::send_complete), this));
 	m_recv_timer = device().machine().scheduler().timer_alloc(timer_expired_delegate(FUNC(device_network_interface::recv_complete), this));
 
+	m_send_buf = std::make_unique<u8 []>(SEND_BUF_SIZE);
+
 	device().save_item(NAME(m_loopback_control));
+	device().save_pointer(NAME(m_send_buf), SEND_BUF_SIZE);
+	device().save_item(NAME(m_send_len));
 }
 
 void device_network_interface::interface_post_load()
@@ -53,6 +58,10 @@ int device_network_interface::send(u8 *buf, int len, int fcs)
 
 	int result = 0;
 
+	// a frame still on the wire is finished before the next one starts
+	if (m_send_len)
+		deliver_send();
+
 	if (m_loopback_control)
 	{
 		// loop data back to receiver
@@ -66,10 +75,18 @@ int device_network_interface::send(u8 *buf, int len, int fcs)
 	}
 	else if (m_dev)
 	{
-		// send the data (excluding fcs)
-		result = m_dev->send(buf, len - fcs);
-		if (result)
-			result += fcs;
+		// The far end has the frame only once its last bit is on the wire, so
+		// the host gets it when the transmit completes.  A device that sends
+		// again before then gets its earlier frame delivered at once (above).
+		const int data_len = len - fcs;
+		if (data_len > 0 && u32(data_len) <= SEND_BUF_SIZE)
+		{
+			std::copy_n(buf, data_len, m_send_buf.get());
+			m_send_len = data_len;
+			result = len;
+		}
+		else if (m_dev->send(buf, data_len))
+			result = len;
 	}
 
 	// schedule transmit complete callback
@@ -97,15 +114,29 @@ void device_network_interface::stop_net_device()
 	m_dev->stop();
 }
 
+int device_network_interface::deliver_send()
+{
+	int result = 0;
+	if (m_dev)
+		result = m_dev->send(m_send_buf.get(), m_send_len);
+	m_send_len = 0;
+	return result;
+}
+
 TIMER_CALLBACK_MEMBER(device_network_interface::send_complete)
 {
+	// send the data (excluding fcs)
+	if (m_send_len && !deliver_send())
+		param = 0;
 	send_complete_cb(param);
 }
 
 // Cancel send without delivering a stale completion to a subsequently submitted packet
 void device_network_interface::cancel_send()
 {
+	// a frame cut short on the wire reaches nobody
 	m_send_timer->enable(false);
+	m_send_len = 0;
 }
 
 // Cancel receive and resume polling

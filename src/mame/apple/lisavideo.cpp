@@ -23,9 +23,10 @@ ROM_START( macxl_video )
 ROM_END
 
 
-lisa_video_device::lisa_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock) :
+lisa_video_device::lisa_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, bool frame_end_gated) :
 	device_t(mconfig, type, tag, owner, clock),
 	m_vint_cb(*this),
+	m_frame_end_gated(frame_end_gated),
 	m_vprom(*this, "vprom"),
 	m_ram(*this, finder_base::DUMMY_TAG),
 	m_screen(*this, "screen")
@@ -33,12 +34,12 @@ lisa_video_device::lisa_video_device(const machine_config &mconfig, device_type 
 }
 
 lisa_video_device::lisa_video_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
-	lisa_video_device(mconfig, LISAVIDEO, tag, owner, clock)
+	lisa_video_device(mconfig, LISAVIDEO, tag, owner, clock, true)
 {
 }
 
 macxl_video_device::macxl_video_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
-	lisa_video_device(mconfig, MACXLVIDEO, tag, owner, clock)
+	lisa_video_device(mconfig, MACXLVIDEO, tag, owner, clock, false)
 {
 }
 
@@ -90,10 +91,14 @@ void lisa_video_device::device_start()
 	save_item(NAME(m_vint_raw));
 	save_item(NAME(m_vint_masked));
 	save_item(NAME(m_vtmsk));
+	save_item(NAME(m_power));
+	save_item(NAME(m_white));
 
 	m_vint_raw = false;
 	m_vint_masked = false;
 	m_vtmsk = false;
+	m_power = false;
+	m_white = 0xff;
 }
 
 void lisa_video_device::device_reset()
@@ -157,7 +162,13 @@ TIMER_CALLBACK_MEMBER(lisa_video_device::vint_timer_tick)
 
 u32 lisa_video_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
+	if(!m_power) {
+		bitmap.fill(0x000000, cliprect);
+		return 0;
+	}
+
 	u32 offset = ((m_base & 0x3f) << 14) & ((m_ram.bytes() >> 1) - 1);
+	const u32 white = rgb_t(m_white, m_white, m_white);
 
 	for(int y=0; y != m_max_vy; y++) {
 		u32 *dest = &bitmap.pix(y);
@@ -167,7 +178,7 @@ u32 lisa_video_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap
 				if((v << bit) & 0x8000)
 					*dest++ = 0x000000;
 				else
-					*dest++ = 0xffffff;
+					*dest++ = white;
 		}
 	}
 	return 0;
@@ -198,7 +209,15 @@ void lisa_video_device::analyze_video_rom()
 		if(value & 0x04)
 			address ++;
 
-		if(value & 0x08)   // Zero address (end of frame)
+		// Zero address (end of frame).  The CPU board ANDs a PROM output
+		// with an address line before registering it (U4A, CPU schematic
+		// 050-4009 sheet 5).  Which line is inferred: word address bit 7
+		// gives the 379-line, 60 Hz frame the hardware manual documents
+		// (ungated it would be 371 lines, and bit 8 changes nothing).
+		// The Mac XL's PROM gives its 608x431 picture ungated; the gate
+		// would stretch its frame from 437 to 450 lines, so it isn't
+		// applied there.
+		if((value & 0x08) && (!m_frame_end_gated || (address & 0x80)))
 			break;
 
 		if(value & 0x01) { // Zero counter (end of line)
@@ -213,12 +232,22 @@ void lisa_video_device::analyze_video_rom()
 
 	u16 max_x = 0, max_y = 0, max_vx = 0, max_vy = 0;
 	u32 time_vsint_start = 0; // Interrupt always ends at start of frame
+	m_frame_words = 0;
+
+	// The picture is the lines before vertical sync.  On the Lisa the
+	// lines after sync, until the gated frame end, also fetch words
+	// with sync high; counting them would make the screen 379 lines tall
+	// instead of the 720x364 display the hardware manual describes.
+	bool picture = true;
 
 	for(unsigned int i = 0; i != m_video_states.size(); i++) {
 		const auto &s = m_video_states[i];
+		m_frame_words = std::max<u32>(s.address + 1, m_frame_words);
 		max_x = std::max(s.x, max_x);
 		max_y = std::max(s.y, max_y);
-		if(s.blank && s.vsync) {
+		if(!s.vsync)
+			picture = false;
+		if(picture && s.blank && s.vsync) {
 			max_vx = std::max(s.x, max_vx);
 
 			// Trick to ensure we're far enough in the line than vsync
@@ -257,14 +286,34 @@ bool lisa_video_device::sn_r()
 	return m_video_states[current_state_index()].sn;
 }
 
+u32 lisa_video_device::frame_start() const
+{
+	return (((m_base & 0x3f) << 14) & ((m_ram.bytes() >> 1) - 1)) << 1;
+}
+
+u32 lisa_video_device::fetch_address() const
+{
+	return frame_start() + (m_video_states[current_state_index()].address << 1);
+}
+
+attotime lisa_video_device::frame_period() const
+{
+	return attotime::from_ticks(m_video_states.size() * 16, clock());
+}
+
 u16 lisa_video_device::status_r()
 {
-	const auto &s = m_video_states[current_state_index()];
-	u16 pixels = m_ram[(((m_base & 0x3f) << 14) & ((m_ram.bytes() >> 1) - 1)) | s.address];
+	const u64 dots = machine().time().as_ticks(clock());
+	const u32 index = (dots / 16) % m_video_states.size();
+	const auto &s = m_video_states[index];
+	const auto &prev = m_video_states[index ? index - 1 : m_video_states.size() - 1];
 
-	// We don't exactly know at which pixel time the read happens.
-	// Given the alternance between cpu read and video read, pick
-	// something in the middle.
+	// VID is the shift register's output, the dot being displayed
+	// (050-4009 sheet 5, U6F/U7F/U3E): the word fetched in the previous
+	// state, MSB first, one bit per dot.  Without a fetch the register
+	// fills with INVID, which reads 0 here.  The exact dot offset within
+	// the state isn't modelled.
+	const int vid = prev.blank ? BIT(m_ram[(((m_base & 0x3f) << 14) & ((m_ram.bytes() >> 1) - 1)) | prev.address], 15 - (dots % 16)) : 0;
 
-	return (m_vint_masked ? 0x00 : 0x04) | (pixels & 0x0100 ? 0x10 : 0x00) | (s.csync ? 0x20 : 0x00) | (0 /* invid */ ? 0x40 : 0x00) | 0x80;
+	return (m_vint_masked ? 0x00 : 0x04) | (vid ? 0x10 : 0x00) | (s.csync ? 0x20 : 0x00) | (0 /* invid */ ? 0x40 : 0x00) | 0x80;
 }

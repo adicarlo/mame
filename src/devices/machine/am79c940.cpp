@@ -84,7 +84,6 @@ am79c940_device::am79c940_device(const machine_config &mconfig, device_type type
 	, m_rx_overflow_pending(false)
 	, m_receive_timer(nullptr)
 {
-	m_bandwidth = 10'000'000 / 8;
 }
 
 void am79c940_device::map(address_map &map)

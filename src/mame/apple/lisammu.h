@@ -11,6 +11,8 @@
 
 #include "cpu/m68000/m68000.h"
 
+#include <vector>
+
 
 class lisa_mmu_device : public device_t, public device_memory_interface {
 public:
@@ -19,12 +21,18 @@ public:
 		AS_SPECIAL_IO = AS_DATA
 	};
 
+	// Address map flag for devices that answer with VPA/ instead of
+	// DTACK/: the 68000 then runs a 6800-style cycle synchronised to E
+	enum : u16 {
+		VPA = 1
+	};
+
 	lisa_mmu_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock = 0);
 
 	template <typename T> void set_cpu(T &&tag) { m_maincpu.set_tag(std::forward<T>(tag)); }
 	template <typename T> void set_video(T &&tag) { m_video.set_tag(std::forward<T>(tag)); }
 
-	auto write_parity_err() { return m_parity_err_cb.bind(); }
+	auto write_nmi() { return m_nmi_cb.bind(); }
 
 	u16 sor_r(offs_t adr);
 	void sor_w(offs_t adr, u16 data, u16 mem_mask);
@@ -33,6 +41,7 @@ public:
 	u16 status_r();
 
 	u16 parity_error_address_r();
+	void bus_timeout();
 
 	void setup_1();
 	void setup_0();
@@ -52,6 +61,7 @@ public:
 protected:
 	void device_start() override ATTR_COLD;
 	void device_reset() override ATTR_COLD;
+	void device_post_load() override ATTR_COLD;
 	space_config_vector memory_space_config() const override ATTR_COLD;
 
 private:
@@ -67,9 +77,14 @@ private:
 
 	static const u8 mode_table[16];
 
+	// The MMU adds the segment origin to the offset in 21 bits, so a
+	// memory segment's physical address wraps at 2 MB (hardware manual
+	// 2.3.1); the limit check is on the offset, before the wrap
+	static constexpr offs_t PHYSICAL_MASK = 0x1fffff;
+
 	class mmu : public m68000_device::mmu {
 	public:
-		mmu(m68000_device *maincpu, address_space &ram, address_space &io, address_space &special_io, address_space &cpu_space);
+		mmu(lisa_mmu_device &dev, m68000_device *maincpu, address_space &ram, address_space &io, address_space &special_io, address_space &cpu_space);
 		virtual ~mmu() = default;
 
 		u16 read_program(offs_t addr, u16 mem_mask) override;
@@ -86,6 +101,7 @@ private:
 		void setup_entry(int entry, u16 sor, u16 slr);
 
 	private:
+		lisa_mmu_device &m_dev;
 		m68000_device *m_maincpu;
 		address_space &m_a_ram, &m_a_io, &m_a_special_io, &m_a_cpu_space;
 		memory_access<24, 1, 0, ENDIANNESS_BIG>::specific m_ram, m_io, m_special_io, m_cpu_space;
@@ -100,27 +116,40 @@ private:
 
 		inline u16 read(offs_t addr, u16 mem_mask);
 		inline void write(offs_t addr, u16 data, u16 mem_mask);
+		inline void write_access(offs_t addr, u16 data, u16 mem_mask);
 		void recompute_slot();
 	};
 
-	devcb_write_line m_parity_err_cb;
+	devcb_write_line m_nmi_cb;
 
 	required_device<m68000_device> m_maincpu;
 	required_device<lisa_video_device> m_video;
 	std::unique_ptr<mmu> m_mmu;
-	memory_passthrough_handler m_mph_hard_error_write, m_mph_hard_error_read;
 
 	address_space_config m_ram_config, m_io_config, m_special_io_config, m_cpu_space_config;
 
 	std::array<u16, 128*4> m_sor, m_slr;
 
-	u32 m_hard_error_address;
+	std::vector<u32> m_bad_parity; // one bit per RAM byte written with DIAG2 set
+	u32 m_bad_parity_count;
+	emu_timer *m_video_parity_timer;
+	u16 m_error_address;
+	bool m_bus_timeout;
+	u64 m_vpa_time;
 	u8 m_seg;
-	bool m_hard_error, m_hard_error_mask, m_hard_error_force;
+	bool m_setup;
+	bool m_diag1, m_diag2;
+	bool m_soft_mask, m_soft_error, m_hard_mask, m_hard_error;
 
 	void default_autovectors_map(address_map &map);
-	void setup_or_clear_hard_error(offs_t address);
-	void test_hard_error(offs_t address);
+	void ram_access(offs_t address, u16 mem_mask, bool write);
+	void write_cycle(bool diag1, bool diag2);
+	bool vpa_wait(offs_t address);
+	u16 video_error_address() const;
+	void latch_soft_error(u16 error_address);
+	void latch_hard_error(u16 error_address);
+	void update_nmi();
+	TIMER_CALLBACK_MEMBER(video_parity_check);
 };
 
 DECLARE_DEVICE_TYPE(LISAMMU, lisa_mmu_device)

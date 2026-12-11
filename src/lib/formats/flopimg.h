@@ -350,6 +350,9 @@ protected:
 	static void build_pc_track_mfm(int track, int head, floppy_image &image, int cell_count, int sector_count, const desc_pc_sector *sects, int gap_3, int gap_4a=80, int gap_1=50, int gap_2=22);
 	static void build_apple_16sect_track_gcr(int track, int head, floppy_image &image, const desc_gcr_sector *sects);
 	static void build_mac_track_gcr(int track, int head, floppy_image &image, const desc_gcr_sector *sects);
+	//! Mac/Lisa GCR data field: 12 tag and 512 data bytes, then the checksum
+	static void mac_gcr6_data_w(std::vector<uint32_t> &buffer, const uint8_t *tag, const uint8_t *data);
+	static void mac_gcr6_data_r(const std::vector<uint8_t> &nib, uint32_t &pos, std::vector<uint8_t> &sdata);
 
 	//! @brief Extract standard sectors from a regenerated bitstream.
 	//! Returns a vector of the vector contents, indexed by the sector id.  Missing sectors have size zero.

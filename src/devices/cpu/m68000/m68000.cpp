@@ -407,6 +407,13 @@ void m68000_device::device_reset()
 	update_user_super();
 }
 
+// The program spaces and an MMU's supervisor state follow SR but aren't
+// saved: derive them again from the restored SR
+void m68000_device::device_post_load()
+{
+	update_user_super();
+}
+
 void m68000_device::update_user_super()
 {
 	if(m_sr & SR_S) {
