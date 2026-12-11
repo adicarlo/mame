@@ -110,6 +110,8 @@ dafb_device::dafb_device(const machine_config &mconfig, device_type type, const 
 	m_maincpu(*this, finder_base::DUMMY_TAG)
 {
 	m_drq[0] = m_drq[1] = 0;
+	m_drq_waiting[0] = m_drq_waiting[1] = false;
+	m_drq_wait_start[0] = m_drq_wait_start[1] = attotime::zero;
 	m_ncr[0] = m_ncr[1] = nullptr;
 	m_scsi_ctrl[0] = m_scsi_ctrl[1] = 0;
 	m_scsi_read_cycles[0] = m_scsi_read_cycles[1] = 3;
@@ -873,6 +875,9 @@ void dafb_device::device_start()
 {
 	dafb_base::device_start();
 	m_maincpu->set_emmu_enable(true);
+
+	save_item(NAME(m_drq_waiting));
+	save_item(NAME(m_drq_wait_start));
 }
 
 // The Turbo SCSI control registers exist only on the discrete DAFB and DAFB II;
@@ -1027,6 +1032,47 @@ void dafb_device::turboscsi_w(offs_t offset, u8 data)
 template void dafb_device::turboscsi_w<0>(offs_t offset, u8 data);
 template void dafb_device::turboscsi_w<1>(offs_t offset, u8 data);
 
+// With DRQ Check on, a pseudo-DMA access waits for DRQ: the real DAFB holds
+// off /DTACK, simulated by rewinding and repeating the instruction.  If DRQ
+// doesn't come (the target changed phase short of the transfer count, so the
+// 53C9x never asks for the rest), the access ends in a bus error, and the
+// driver takes the residual count from the chip (Linux mac_esp's PDMA loop
+// has exception table entries for exactly this).  The timeout runs from the
+// first try of the access.  Its length is not documented; 250 us is a guess,
+// long against the gaps inside a transfer.
+// Returns true while the access must not go ahead.
+template <int bus>
+bool dafb_device::turboscsi_drq_wait(offs_t offset, bool write)
+{
+	if (m_drq[bus])
+	{
+		m_drq_waiting[bus] = false;
+		return false;
+	}
+
+	if (machine().side_effects_disabled())
+		return true;
+
+	attotime const now = machine().time();
+	if (!m_drq_waiting[bus])
+	{
+		m_drq_waiting[bus] = true;
+		m_drq_wait_start[bus] = now;
+	}
+	else if ((now - m_drq_wait_start[bus]) >= attotime::from_usec(250))
+	{
+		m_drq_waiting[bus] = false;
+		logerror("%s: Turbo SCSI bus %d pseudo-DMA %s timed out waiting for DRQ\n",
+				machine().describe_context(), bus + 1, write ? "write" : "read");
+		m_maincpu->set_buserror_details(0x5000f100 + (offset << 1), write ? 0 : 1, m_maincpu->get_fc(), true);
+		return true;
+	}
+
+	m_maincpu->restart_this_instruction();
+	m_maincpu->spin_until_time(attotime::from_usec(50));
+	return true;
+}
+
 template <int bus>
 u16 dafb_device::turboscsi_dma_r(offs_t offset, u16 mem_mask)
 {
@@ -1035,16 +1081,9 @@ u16 dafb_device::turboscsi_dma_r(offs_t offset, u16 mem_mask)
 		m_maincpu->adjust_icount(-m_scsi_dma_read_cycles[bus]);
 	}
 
-	if (BIT(m_scsi_ctrl[bus], 7))
+	if (BIT(m_scsi_ctrl[bus], 7) && turboscsi_drq_wait<bus>(offset, false))
 	{
-		if (!m_drq[bus])
-		{
-			// The real DAFB simply holds off /DTACK here, we simulate that
-			// by rewinding and repeating the instruction until DRQ is asserted.
-			m_maincpu->restart_this_instruction();
-			m_maincpu->spin_until_time(attotime::from_usec(50));
-			return 0xffff;
-		}
+		return 0xffff;
 	}
 
 	if (mem_mask == 0xffff)
@@ -1076,10 +1115,8 @@ void dafb_device::turboscsi_dma_w(offs_t offset, u16 data, u16 mem_mask)
 
 	if (BIT(m_scsi_ctrl[bus], 8))
 	{
-		if (!m_drq[bus])
+		if (turboscsi_drq_wait<bus>(offset, true))
 		{
-			m_maincpu->restart_this_instruction();
-			m_maincpu->spin_until_time(attotime::from_usec(50));
 			return;
 		}
 

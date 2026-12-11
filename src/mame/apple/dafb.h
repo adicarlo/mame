@@ -139,10 +139,14 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 
 private:
+	template <int bus> bool turboscsi_drq_wait(offs_t offset, bool write);
+
 	required_device<m68000_musashi_device> m_maincpu;
 	ncr53c94_device *m_ncr[2];
 	u16 m_scsi_ctrl[2];
 	int m_drq[2];
+	bool m_drq_waiting[2];
+	attotime m_drq_wait_start[2];
 	int m_scsi_read_cycles[2], m_scsi_write_cycles[2], m_scsi_dma_read_cycles[2], m_scsi_dma_write_cycles[2];
 };
 
