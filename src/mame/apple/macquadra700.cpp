@@ -85,7 +85,7 @@ public:
 		m_ram_mask(0), m_ram_size(0), m_rom_size(0),
 		m_overlay(0),
 		m_nubus_irq_state(0),
-		m_via_interrupt(0), m_via2_interrupt(0), m_scc_interrupt(0), m_last_taken_interrupt(0)
+		m_via_interrupt(0), m_via2_interrupt(0), m_scc_interrupt(0), m_enet_interrupt(0), m_aux_mode(false), m_last_taken_interrupt(0)
 	{
 	}
 
@@ -95,6 +95,7 @@ protected:
 	virtual void machine_start() override ATTR_COLD;
 	virtual void machine_reset() override ATTR_COLD;
 
+	void aux_inten_w(int state);
 	u32 rom_switch_r(offs_t offset);
 	u16 via_r(offs_t offset);
 	void via_w(offs_t offset, u16 data, u16 mem_mask);
@@ -154,7 +155,12 @@ private:
 	u8 mac_prom(offs_t index) const;
 
 	int m_nubus_irq_state;
-	int m_via_interrupt, m_via2_interrupt, m_scc_interrupt, m_last_taken_interrupt;
+	void enet_irq_w(int state);
+	void update_slot_irq();
+
+	int m_via_interrupt, m_via2_interrupt, m_scc_interrupt, m_enet_interrupt;
+	bool m_aux_mode;
+	int m_last_taken_interrupt;
 };
 
 class spike_state : public quadrax00_state
@@ -223,19 +229,33 @@ private:
 	void via2_out_b_q900(u8 data);
 };
 
+// The interrupt PAL (U55, sheet 23) encodes IPL from VIA1, VIA2, the SCC
+// and the SONIC, and VIA1 PB6 (AUX_INTEN*) selects between two mappings.
+// The PAL equations aren't printed, so the levels follow what A/UX,
+// NetBSD and Linux program for: in the Mac OS mapping VIA1 is level 1 and
+// the SONIC is a VIA2 slot interrupt; in the A/UX mapping (PB6 low) VIA1
+// moves to level 6 and the SONIC gets level 3.
 void quadrax00_state::field_interrupts()
 {
 	int take_interrupt = -1;
 
-	if (m_scc_interrupt)
+	if (m_aux_mode && m_via_interrupt)
+	{
+		take_interrupt = 6;
+	}
+	else if (m_scc_interrupt)
 	{
 		take_interrupt = 4;
+	}
+	else if (m_aux_mode && m_enet_interrupt)
+	{
+		take_interrupt = 3;
 	}
 	else if (m_via2_interrupt)
 	{
 		take_interrupt = 2;
 	}
-	else if (m_via_interrupt)
+	else if (!m_aux_mode && m_via_interrupt)
 	{
 		take_interrupt = 1;
 	}
@@ -267,7 +287,8 @@ void quadrax00_state::machine_start()
 	m_ram_mask = m_ram_size - 1;
 	m_rom_ptr = &memregion("bootrom")->as_u32();
 	m_rom_size = memregion("bootrom")->bytes();
-	m_via_interrupt = m_via2_interrupt = m_scc_interrupt = 0;
+	m_via_interrupt = m_via2_interrupt = m_scc_interrupt = m_enet_interrupt = 0;
+	m_aux_mode = false;
 	m_last_taken_interrupt = -1;
 
 	save_item(NAME(m_nubus_irq_state));
@@ -276,6 +297,8 @@ void quadrax00_state::machine_start()
 	save_item(NAME(m_via_interrupt));
 	save_item(NAME(m_via2_interrupt));
 	save_item(NAME(m_scc_interrupt));
+	save_item(NAME(m_enet_interrupt));
+	save_item(NAME(m_aux_mode));
 	save_item(NAME(m_last_taken_interrupt));
 	save_item(NAME(m_overlay));
 }
@@ -286,7 +309,8 @@ void quadrax00_state::machine_reset()
 	m_via2->write_ca1(1);
 	m_via2->write_cb1(1);
 	m_overlay = true;
-	m_via_interrupt = m_via2_interrupt = m_scc_interrupt = 0;
+	m_via_interrupt = m_via2_interrupt = m_scc_interrupt = m_enet_interrupt = 0;
+	m_aux_mode = false;
 	m_last_taken_interrupt = -1;
 
 	// put ROM mirror at 0
@@ -318,8 +342,6 @@ void eclipse_state::machine_reset()
 void quadrax00_state::nubus_slot_interrupt(u8 slot, u32 state)
 {
 	static const u8 masks[8] = { 0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80 };
-	u8 mask = 0xff;
-
 	slot -= 9;
 
 	if (state)
@@ -331,8 +353,34 @@ void quadrax00_state::nubus_slot_interrupt(u8 slot, u32 state)
 		m_nubus_irq_state |= masks[slot];
 	}
 
-	// CA1 is low while any slot interrupt is asserted
-	m_via2->write_ca1(((m_nubus_irq_state & mask) != mask) ? 0 : 1);
+	update_slot_irq();
+}
+
+// NUSLOT_IRQ* (VIA2 CA1) comes from the interrupt PAL: low while any slot
+// interrupt is asserted, and in the Mac OS mapping also for the SONIC,
+// which appears as slot 9 on VIA2 PA0 (wired directly, in both mappings)
+void quadrax00_state::update_slot_irq()
+{
+	const bool slots = (m_nubus_irq_state & 0xff) != 0xff;
+	m_via2->write_ca1((slots || (m_enet_interrupt && !m_aux_mode)) ? 0 : 1);
+}
+
+void quadrax00_state::enet_irq_w(int state)
+{
+	m_enet_interrupt = state;
+	update_slot_irq();
+	field_interrupts();
+}
+
+// VIA1 PB6, AUX_INTEN*: low selects the A/UX interrupt mapping
+void quadrax00_state::aux_inten_w(int state)
+{
+	if (m_aux_mode != !state)
+	{
+		m_aux_mode = !state;
+		update_slot_irq();
+		field_interrupts();
+	}
 }
 
 void quadrax00_state::nubus_irq_9_w(int state) { nubus_slot_interrupt(9, state); }
@@ -610,6 +658,7 @@ void spike_state::via_out_a(u8 data)
 
 void spike_state::via_out_b(u8 data)
 {
+	aux_inten_w(BIT(data, 6));
 	m_adbmodem->set_via_state((data & 0x30) >> 4);
 
 	m_rtc->ce_w((data & 0x04)>>2);
@@ -619,7 +668,7 @@ void spike_state::via_out_b(u8 data)
 
 u8 quadrax00_state::via2_in_a()
 {
-	return 0x80 | m_nubus_irq_state;
+	return 0x80 | (m_nubus_irq_state & (m_enet_interrupt ? 0xfe : 0xff));
 }
 
 u8 quadrax00_state::via2_in_b()
@@ -668,6 +717,7 @@ void eclipse_state::via2_out_b_q900(u8 data)
 
 	void eclipse_state::via_out_b(u8 data)
 	{
+		aux_inten_w(BIT(data, 6));
 		m_egret->set_via_full(BIT(data, 4));
 		m_egret->set_sys_session(BIT(data, 5));
 	}
@@ -762,7 +812,7 @@ void eclipse_state::via2_out_b_q900(u8 data)
 
 		DP83932C(config, m_sonic, 40_MHz_XTAL / 2); // clock is C20M on the schematics
 		m_sonic->set_bus(m_maincpu, 0);
-		m_sonic->out_int_cb().set(m_via2, FUNC(via6522_device::write_pa0)).invert(); // IRQ is active low
+		m_sonic->out_int_cb().set(FUNC(quadrax00_state::enet_irq_w));
 
 		nubus_device &nubus(NUBUS(config, "nubus", 40_MHz_XTAL / 4));
 		nubus.set_space(m_maincpu, AS_PROGRAM);
