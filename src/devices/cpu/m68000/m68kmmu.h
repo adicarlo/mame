@@ -789,27 +789,7 @@ u32 pmmu_translate_addr_with_fc_040(u32 addr_in, u8 fc, u8 ptest)
 			pointer_ptr = (root_entry & ~0x1ff) + (ptr_idx<<2);
 			pointer_entry = m_program->read_dword(pointer_ptr);
 
-			// PTEST: any write protect bits set in the search tree will set W in SR
-			if ((ptest) && (pointer_entry & 4))
-			{
-				m_mmu_tmp_sr |= 4;
-			}
-
-			// update U bit on this pointer entry too
-			if ((!(pointer_entry & 0x8)) && (!ptest) && !machine().side_effects_disabled())
-			{
-				pointer_entry |= 0x8;
-				m_program->write_dword(pointer_ptr, pointer_entry);
-			}
-
 			MMULOG("pointer entry = %08x\n", pointer_entry);
-
-			// write protected by the root or pointer entries?
-			if ((((root_entry & 4) && !m_mmu_tmp_rw) || ((pointer_entry & 4) && !m_mmu_tmp_rw)) && !ptest)
-			{
-				pmmu_set_buserror(addr_in);
-				return addr_in;
-			}
 
 			// is UDT valid on the pointer entry?
 			if (!(pointer_entry & 2))
@@ -819,6 +799,29 @@ u32 pmmu_translate_addr_with_fc_040(u32 addr_in, u8 fc, u8 ptest)
 					logerror("Invalid pointer entry!  PC=%x, addr=%x\n", m_ppc, addr_in);
 					pmmu_set_buserror(addr_in);
 				}
+				return addr_in;
+			}
+
+			// PTEST: any write protect bits set in the search tree will set W in SR
+			if ((ptest) && (pointer_entry & 4))
+			{
+				m_mmu_tmp_sr |= 4;
+			}
+
+			// update U bit on this pointer entry too: only a valid descriptor
+			// is written (MC68040UM Figure 3-10, an invalid descriptor ends
+			// the fetch; sec. 3.4, the U write happens only if U was clear);
+			// an invalid one's other bits belong to the operating system
+			if ((!(pointer_entry & 0x8)) && (!ptest) && !machine().side_effects_disabled())
+			{
+				pointer_entry |= 0x8;
+				m_program->write_dword(pointer_ptr, pointer_entry);
+			}
+
+			// write protected by the root or pointer entries?
+			if ((((root_entry & 4) && !m_mmu_tmp_rw) || ((pointer_entry & 4) && !m_mmu_tmp_rw)) && !ptest)
+			{
+				pmmu_set_buserror(addr_in);
 				return addr_in;
 			}
 
