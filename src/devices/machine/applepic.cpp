@@ -199,10 +199,8 @@ void applepic_device::host_w(offs_t offset, u8 data)
 		{
 			m_status_reg &= ~(data & 0x30);
 			if ((m_status_reg & 0x30) == 0)
-			{
 				LOG("%s: Host interrupts acknowledged\n", machine().describe_context());
-				m_hint_callback(CLEAR_LINE);
-			}
+			update_host_interrupt();
 		}
 		m_status_reg = (data & 0x06) | (m_status_reg & 0xf0);
 	}
@@ -234,6 +232,19 @@ void applepic_device::pint_w(int state)
 			reset_interrupt(IRQ_PERIPHERAL);
 		}
 	}
+	update_host_interrupt();
+}
+
+// The host interrupt output: the IOP's own requests to the host (INT0 and
+// INT1, status bits 4-5), and in bypass mode the peripheral's interrupt
+// (status bit 6), which the host then services itself.  Inferred: Linux
+// (asm/mac_iop.h IOP_HWINT, "IRQ from hardware; bypass mode only") drives
+// the SCC in bypass mode on the IIfx and Quadra 900/950 from the IOP's
+// interrupt level.
+void applepic_device::update_host_interrupt()
+{
+	const bool hw = BIT(m_scc_control, 0) && BIT(m_status_reg, 6);
+	m_hint_callback(((m_status_reg & 0x30) != 0 || hw) ? ASSERT_LINE : CLEAR_LINE);
 }
 
 void applepic_device::reqa_w(int state)
@@ -437,6 +448,7 @@ void applepic_device::scc_control_w(u8 data)
 	{
 		reset_interrupt(IRQ_PERIPHERAL);
 	}
+	update_host_interrupt();
 	m_gpout_callback[1](BIT(data, 7));
 }
 
@@ -543,10 +555,7 @@ void applepic_device::host_reg_w(u8 data)
 {
 	LOG("%s: INTHST0 %srequested, INTHST1 %srequested\n", machine().describe_context(), BIT(data, 2) ? "" : "not ", BIT(data, 3) ? "" : "not ");
 	m_status_reg |= (data & 0x0c) << 2;
-	if ((data & 0x0c) != 0)
-	{
-		m_hint_callback(ASSERT_LINE);
-	}
+	update_host_interrupt();
 }
 
 u8 applepic_device::device_reg_r(offs_t offset)

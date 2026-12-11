@@ -73,6 +73,7 @@ private:
 	void int_reg_w(u8 data);
 	void set_interrupt(int which);
 	void reset_interrupt(int which);
+	void update_host_interrupt();
 	u8 host_reg_r();
 	void host_reg_w(u8 data);
 	u8 device_reg_r(offs_t offset);
