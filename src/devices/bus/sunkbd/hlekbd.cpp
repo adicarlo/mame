@@ -1085,8 +1085,9 @@ void hle_device_base::device_reset()
 	m_leds[LED_KANA] = 0;
 
 	// no click; the self-test beep sounds at power-on only, not on a host
-	// reset command or a soft reset: a recorded 3/60 power-on has one ~2075 Hz
-	// tone of about 0.7 s and no beep at the PROM's or kernel's reset
+	// reset command or a soft reset: a YouTube video of a 3/60 powering on
+	// has one ~2075 Hz tone of about 0.7 s and no beep at the PROM's or
+	// kernel's keyboard reset
 	m_click_timer->reset();
 	m_bell_timer->reset();
 	if (m_power_on)
