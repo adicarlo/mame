@@ -55,6 +55,9 @@ public:
 	void set_cpu_space(int space_id) { m_cpu_space_id = space_id; }
 	void set_interrupt_mixer(bool enable) { m_interrupt_mixer = enable; }
 	auto reset_cb() { return m_reset_cb.bind(); }
+	// HALT output: asserted when a bus or address error while writing an
+	// exception frame (double bus fault) halts the processor; cleared by reset
+	auto halt_cb() { return m_halt_cb.bind(); }
 
 	virtual bool execute_input_edge_triggered(int inputnum) const noexcept override { return m_interrupt_mixer ? inputnum == M68K_IRQ_7 : false; }
 
@@ -65,12 +68,14 @@ protected:
 	bool   m_interrupt_mixer; // Indicates whether to put a virtual 8->3 priority mixer on the input lines
 	int    m_cpu_space_id;    // CPU space address space id
 	devcb_write_line m_reset_cb;
+	devcb_write_line m_halt_cb;
 
 	m68000_base_device(const machine_config &mconfig, const device_type type, const char *tag, device_t *owner, u32 clock) :
 		cpu_device(mconfig, type, tag, owner, clock),
 		m_interrupt_mixer(true),
 		m_cpu_space_id(AS_CPU_SPACE),
-		m_reset_cb(*this)
+		m_reset_cb(*this),
+		m_halt_cb(*this)
 	{ }
 };
 

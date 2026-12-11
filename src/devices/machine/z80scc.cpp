@@ -2342,12 +2342,24 @@ void z80scc_channel::do_sccreg_wr14(uint8_t data)
 		receive_register_reset();
 
 	// TODO: Add info on the other bits of this register
+	uint8_t const changed = data ^ m_wr14;
 	m_wr14 = data;
 	update_serial();
 	if (!receive_allowed())
 		receive_register_reset();
 	resume_transmit();
 	if (brg_change) update_baudtimer();
+
+	// /DTR//REQ is the transmitter's DMA request in Request mode, else it
+	// follows WR5's DTR bit; switching modes sets the pin to the new
+	// function's state (1995 SCC book, pin descriptions)
+	if (changed & WR14_DTR_REQ_FUNC)
+	{
+		if (data & WR14_DTR_REQ_FUNC)
+			check_dma_request();
+		else
+			set_dtr((m_wr5 & WR5_DTR) ? 0 : 1);
+	}
 }
 
 /* WR15 is the External/Status Source Control register. If the External/Status interrupts are enabled

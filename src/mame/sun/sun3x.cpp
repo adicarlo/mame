@@ -128,9 +128,7 @@
 
 #include "emu.h"
 
-#include "bus/nscsi/cd.h"
-#include "bus/nscsi/hd.h"
-#include "bus/nscsi/tape.h"
+#include "bus/nscsi/devices.h"
 #include "cpu/m68000/m68030.h"
 #include "imagedev/floppy.h"
 #include "machine/icm7170.h"
@@ -143,6 +141,8 @@
 #include "bus/rs232/rs232.h"
 #include "bus/sunkbd/sunkbd.h"
 #include "bus/sunmouse/sunmouse.h"
+
+#include "video/sun_bwtwo.h"
 
 #include "screen.h"
 
@@ -173,7 +173,7 @@ public:
 		m_fdc(*this, FDC_TAG),
 		m_floppy_connector(*this, FLOPPY_CONN_TAG),
 		m_p_ram(*this, "p_ram"),
-		m_bw2_vram(*this, "bw2_vram")
+		m_bwtwo(*this, "bwtwo")
 	{ }
 
 	void sun3_80(machine_config &config);
@@ -189,7 +189,7 @@ private:
 	virtual void machine_reset() override ATTR_COLD;
 
 	required_shared_ptr<uint32_t> m_p_ram;
-	optional_shared_ptr<uint32_t> m_bw2_vram;
+	optional_device<sun_bwtwo_device> m_bwtwo;
 
 	uint32_t enable_r();
 	void enable_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
@@ -217,7 +217,6 @@ private:
 
 	TIMER_DEVICE_CALLBACK_MEMBER(sun380_timer);
 
-	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 
 	void sun3_460_mem(address_map &map) ATTR_COLD;
 	void sun3_80_mem(address_map &map) ATTR_COLD;
@@ -232,7 +231,8 @@ void sun3x_state::sun3_80_mem(address_map &map)
 	map(0x00000000, 0x03ffffff).ram().share("p_ram").w(FUNC(sun3x_state::ramwrite_w));
 	map(0x40000000, 0x40000003).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
 	map(0x50300000, 0x50300003).r(FUNC(sun3x_state::p4id_r));
-	map(0x50400000, 0x504fffff).ram().share(m_bw2_vram);
+	map(0x50400000, 0x5043ffff).m(m_bwtwo, FUNC(sun_bwtwo_device::vram_map));
+	map(0x50440000, 0x504fffff).ram();
 	map(0x60000000, 0x60001fff).rw(FUNC(sun3x_state::iommu_r), FUNC(sun3x_state::iommu_w));
 	map(0x61000000, 0x61000003).rw(FUNC(sun3x_state::enable_r), FUNC(sun3x_state::enable_w));
 	map(0x61000400, 0x61000403).rw(FUNC(sun3x_state::buserr_r), FUNC(sun3x_state::buserr_w));
@@ -256,7 +256,7 @@ void sun3x_state::sun3_460_mem(address_map &map)
 	map(0x00000000, 0x03ffffff).ram().share("p_ram").w(FUNC(sun3x_state::ramwrite_w));
 	map(0x09000000, 0x09000003).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
 	map(0x50300000, 0x50300003).r(FUNC(sun3x_state::p4id_r));
-	map(0x50400000, 0x504fffff).ram().share(m_bw2_vram);
+	map(0x50400000, 0x504fffff).ram();
 	map(0x5c000f14, 0x5c000f17).r(FUNC(sun3x_state::fpa_r));
 	map(0x60000000, 0x60001fff).rw(FUNC(sun3x_state::iommu_r), FUNC(sun3x_state::iommu_w));
 	map(0x61000000, 0x61000003).rw(FUNC(sun3x_state::enable_r), FUNC(sun3x_state::enable_w));
@@ -523,32 +523,6 @@ TIMER_DEVICE_CALLBACK_MEMBER(sun3x_state::sun380_timer)
 	}
 }
 
-uint32_t sun3x_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
-{
-	static const uint32_t palette[2] = { 0, 0xffffff };
-	auto const vram = util::big_endian_cast<uint8_t const>(m_bw2_vram.target());
-
-	for (int y = 0; y < 900; y++)
-	{
-		uint32_t *scanline = &bitmap.pix(y);
-		for (int x = 0; x < 1152/8; x++)
-		{
-			uint8_t const pixels = vram[(y * (1152 / 8)) + x];
-
-			*scanline++ = palette[BIT(pixels, 7)];
-			*scanline++ = palette[BIT(pixels, 6)];
-			*scanline++ = palette[BIT(pixels, 5)];
-			*scanline++ = palette[BIT(pixels, 4)];
-			*scanline++ = palette[BIT(pixels, 3)];
-			*scanline++ = palette[BIT(pixels, 2)];
-			*scanline++ = palette[BIT(pixels, 1)];
-			*scanline++ = palette[BIT(pixels, 0)];
-		}
-	}
-
-	return 0;
-}
-
 /* Input ports */
 static INPUT_PORTS_START( sun3x )
 INPUT_PORTS_END
@@ -575,19 +549,6 @@ void sun3x_state::machine_reset()
 static void sun_floppies(device_slot_interface &device)
 {
 	device.option_add("35hd", FLOPPY_35_HD);
-}
-
-static void sun_cdrom(device_t *device)
-{
-	downcast<nscsi_cdrom_device &>(*device).set_block_size(512);
-}
-
-static void scsi_devices(device_slot_interface &device)
-{
-	device.option_add("cdrom", NSCSI_CDROM);
-	device.option_add("harddisk", NSCSI_HARDDISK);
-	device.option_add("tape", NSCSI_TAPE);
-	device.set_option_machine_config("cdrom", sun_cdrom);
 }
 
 void sun3x_state::sun3_80(machine_config &config)
@@ -620,13 +581,13 @@ void sun3x_state::sun3_80(machine_config &config)
 	rs232b.cts_handler().set(m_scc2, FUNC(z80scc_device::ctsb_w));
 
 	auto &scsi(NSCSI_BUS(config, "scsibus"));
-	NSCSI_CONNECTOR(config, "scsibus:0", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:1", scsi_devices, "harddisk");
-	NSCSI_CONNECTOR(config, "scsibus:2", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:3", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:4", scsi_devices, "tape");
-	NSCSI_CONNECTOR(config, "scsibus:5", scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:6", scsi_devices, "cdrom");
+	NSCSI_CONNECTOR(config, "scsibus:0", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:1", sun_scsi_devices, "harddisk");
+	NSCSI_CONNECTOR(config, "scsibus:2", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:3", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:4", sun_scsi_devices, "tape");
+	NSCSI_CONNECTOR(config, "scsibus:5", sun_scsi_devices, nullptr);
+	NSCSI_CONNECTOR(config, "scsibus:6", sun_scsi_devices, "cdrom");
 
 	NCR53C90(config, m_esp, 20000000/2);
 	scsi.set_external_device(7, m_esp);
@@ -637,11 +598,7 @@ void sun3x_state::sun3_80(machine_config &config)
 	// the timekeeper has no interrupt output, so 3/80 includes a dedicated timer circuit
 	TIMER(config, "timer").configure_periodic(FUNC(sun3x_state::sun380_timer), attotime::from_hz(100));
 
-	screen_device &bwtwo(SCREEN(config, "bwtwo"));
-	bwtwo.set_screen_update(FUNC(sun3x_state::bw2_update));
-	bwtwo.set_size(1152,900);
-	bwtwo.set_visarea(0, 1152-1, 0, 900-1);
-	bwtwo.set_refresh_hz(72);
+	SUN_BWTWO(config, m_bwtwo, 1152, 900, 72);
 }
 
 void sun3x_state::sun3_460(machine_config &config)
@@ -651,6 +608,7 @@ void sun3x_state::sun3_460(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3x_state::sun3_460_mem);
 
 	ICM7170(config, "rtc", 32768).irq().set_inputline(m_maincpu, M68K_IRQ_7);
+	subdevice<icm7170_device>("rtc")->set_epoch(1968);   // Sun counts the year register from 1968
 
 	SCC8530(config, m_scc1, 4.9152_MHz_XTAL);
 	SCC8530(config, m_scc2, 4.9152_MHz_XTAL);

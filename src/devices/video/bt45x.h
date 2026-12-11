@@ -80,6 +80,18 @@ protected:
 class bt45x_rgb_device_base : public bt45x_device_base, public device_palette_interface
 {
 public:
+	// the colour shown for a pixel and overlay input OL1-OL0: an overlay
+	// input enabled in the command register selects an overlay colour,
+	// otherwise the pixel, read mask applied, selects a palette colour
+	// (overlay colour 0 if the palette is disabled)
+	rgb_t lookup(u8 pixel, u8 overlay) const
+	{
+		overlay &= m_command & (CR1 | CR0);
+		if (overlay)
+			return pen_color(m_palette_colors + overlay);
+		return (m_command & CR6) ? pen_color(pixel & m_read_mask) : pen_color(m_palette_colors + 0);
+	}
+
 	virtual u8 palette_r(address_space &space) override;
 	virtual void palette_w(u8 data) override;
 	virtual u8 overlay_r(address_space &space) override;

@@ -4504,6 +4504,8 @@ if BUSES["NSCSI"] then
 		MAME_DIR .. "src/devices/bus/nscsi/sa1403d.h",
 		MAME_DIR .. "src/devices/bus/nscsi/smoc501.cpp",
 		MAME_DIR .. "src/devices/bus/nscsi/smoc501.h",
+		MAME_DIR .. "src/devices/bus/nscsi/mt02.cpp",
+		MAME_DIR .. "src/devices/bus/nscsi/mt02.h",
 		MAME_DIR .. "src/devices/bus/nscsi/tape.cpp",
 		MAME_DIR .. "src/devices/bus/nscsi/tape.h",
 	}
@@ -6028,6 +6030,30 @@ end
 
 ---------------------------------------------------
 --
+--@src/devices/bus/sun3e/pbus.h,BUSES["SUN3E"] = true
+---------------------------------------------------
+
+if BUSES["SUN3E"] then
+	files {
+		MAME_DIR .. "src/devices/bus/sun3e/bwtwo.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/bwtwo.h",
+		MAME_DIR .. "src/devices/bus/sun3e/cgeight.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/cgeight.h",
+		MAME_DIR .. "src/devices/bus/sun3e/p4reg.h",
+		MAME_DIR .. "src/devices/bus/sun3e/cards.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/cards.h",
+		MAME_DIR .. "src/devices/bus/sun3e/cgfour.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/cgfour.h",
+		MAME_DIR .. "src/devices/bus/sun3e/mem.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/mem.h",
+		MAME_DIR .. "src/devices/bus/sun3e/pbus.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/pbus.h",
+	}
+end
+
+
+---------------------------------------------------
+--
 --@src/devices/bus/sunkbd/sunkbd.h,BUSES["SUNKBD"] = true
 ---------------------------------------------------
 
@@ -6770,6 +6796,24 @@ if BUSES["VME"] then
 		MAME_DIR .. "src/devices/bus/vme/mzr8300.h",
 		MAME_DIR .. "src/devices/bus/vme/smvme2000.cpp",
 		MAME_DIR .. "src/devices/bus/vme/smvme2000.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_alm2.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_alm2.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_cg.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_cg.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_ie.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_ie.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_se.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_se.h",
+		MAME_DIR .. "src/devices/bus/vme/sun3_mem.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun3_mem.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_sc.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_sc.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_si.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_si.h",
+		MAME_DIR .. "src/devices/bus/vme/xylogics451.cpp",
+		MAME_DIR .. "src/devices/bus/vme/xylogics451.h",
+		MAME_DIR .. "src/devices/bus/vme/xylogics7053.cpp",
+		MAME_DIR .. "src/devices/bus/vme/xylogics7053.h",
 		MAME_DIR .. "src/devices/bus/vme/sys68k_cpu1.cpp",
 		MAME_DIR .. "src/devices/bus/vme/sys68k_cpu1.h",
 		MAME_DIR .. "src/devices/bus/vme/sys68k_cpu20.cpp",

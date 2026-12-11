@@ -31,6 +31,11 @@ public:
 
 	// miscellaneous
 	void set_interface(const char *interface) { m_interface = interface; }
+
+	// The drive says how long the tape is: it is given the length of the image (how much is recorded) and returns the
+	// capacity of the cartridge or reel that would be on, in the same units (bytes of image file).
+	typedef device_delegate<u64 (u64 image_size)> capacity_delegate;
+	template <typename... T> void set_capacity_callback(T &&... args) { m_capacity_cb.set(std::forward<T>(args)...); }
 	simh_tape_file *get_file() const { return m_file.get(); }
 
 protected:
@@ -41,10 +46,16 @@ protected:
 	virtual void device_config_complete() override;
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_stop() override ATTR_COLD;
+	virtual void device_pre_save() override;
+	virtual void device_post_load() override;
 
 	// state
 	std::unique_ptr<simh_tape_file> m_file; // tape image file
+	u64 tape_capacity(u64 image_size) const;
+
 	const char *m_interface; // image interface
+	capacity_delegate m_capacity_cb; // asks the drive for the length of the tape
+	u64 m_saved_pos; // tape position, as of the last save state
 };
 
 //////////////////////////////////////////////////////////////////////////////
