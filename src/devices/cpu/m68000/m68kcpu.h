@@ -541,11 +541,15 @@ static const u8    m68ki_ea_idx_cycle_table[64];
 
 inline unsigned int m68k_read_pcrelative_8(unsigned int address)
 {
+	if (m68ki_emmu_fault_pending())
+		return 0xff;
 	return ((m_readimm16(address&~1)>>(8*(1-(address & 1))))&0xff);
 }
 
 inline unsigned int m68k_read_pcrelative_16(unsigned int address)
 {
+	if (m68ki_emmu_fault_pending())
+		return 0xffff;
 	if (!WORD_ALIGNED(address))
 		return
 			(m_readimm16(address-1) << 8) |
@@ -558,6 +562,8 @@ inline unsigned int m68k_read_pcrelative_16(unsigned int address)
 
 inline unsigned int m68k_read_pcrelative_32(unsigned int address)
 {
+	if (m68ki_emmu_fault_pending())
+		return 0xffffffff;
 	if (!WORD_ALIGNED(address))
 		return
 			(m_readimm16(address-1) << 24) |
@@ -594,10 +600,25 @@ inline void m68ki_ic_clear()
 	}
 }
 
+// An external MMU has reported a bus error for this instruction
+// (set_buserror_details with rerun).  The real processor abandons the
+// instruction at the first bus error, so its remaining accesses must not
+// reach the bus: reads return all ones, writes are dropped, until the
+// execute loop takes the exception.  Restart requests (restart_this_instruction)
+// set the same latch but keep running, and the internal PMMU wrappers
+// already check it themselves.
+inline bool m68ki_emmu_fault_pending()
+{
+	return m_emmu_enabled && !m_pmmu_enabled && m_mmu_tmp_buserror_occurred && !m_restart_instruction;
+}
+
 // read immediate word using the instruction cache
 
 inline u32 m68ki_ic_readimm16(u32 address)
 {
+	if (m68ki_emmu_fault_pending())
+		return 0xffff;
+
 	if (m_cacr & M68K_CACR_EI)
 	{
 		// 68020 series I-cache (MC68020 User's Manual, Section 4 - On-Chip Cache Memory)
@@ -766,6 +787,8 @@ inline bool m68ki_rerun_match(u32 address, u32 size, u32 write, u32 &data)
 inline u32 m68ki_read_8_fc(u32 address, u32 fc)
 {
 	u32 supplied;
+	if (m68ki_emmu_fault_pending())
+		return 0xff;
 	if (m68ki_rerun_match(address, 1, 0, supplied))
 		return supplied;
 	m_mmu_tmp_fc = fc;
@@ -786,6 +809,8 @@ inline u32 m68ki_read_8_fc(u32 address, u32 fc)
 inline u32 m68ki_read_16_fc(u32 address, u32 fc)
 {
 	u32 supplied;
+	if (m68ki_emmu_fault_pending())
+		return 0xffff;
 	if (m68ki_rerun_match(address, 2, 0, supplied))
 		return supplied;
 	if (CPU_TYPE_IS_010_LESS())
@@ -806,6 +831,8 @@ inline u32 m68ki_read_16_fc(u32 address, u32 fc)
 }
 inline u32 m68ki_read_32_fc(u32 address, u32 fc)
 {
+	if (m68ki_emmu_fault_pending())
+		return 0xffffffff;
 	if (CPU_TYPE_IS_010_LESS())
 	{
 		m68ki_check_address_error(address, MODE_READ, fc);
@@ -825,6 +852,8 @@ inline u32 m68ki_read_32_fc(u32 address, u32 fc)
 
 inline void m68ki_write_8_fc(u32 address, u32 fc, u32 value)
 {
+	if (m68ki_emmu_fault_pending())
+		return;
 	m_mmu_tmp_fc = fc;
 	m_mmu_tmp_rw = 0;
 	m_mmu_tmp_sz = M68K_SZ_BYTE;
@@ -840,6 +869,8 @@ inline void m68ki_write_8_fc(u32 address, u32 fc, u32 value)
 }
 inline void m68ki_write_16_fc(u32 address, u32 fc, u32 value)
 {
+	if (m68ki_emmu_fault_pending())
+		return;
 	if (CPU_TYPE_IS_010_LESS())
 	{
 		m68ki_check_address_error(address, MODE_WRITE, fc);
@@ -859,6 +890,8 @@ inline void m68ki_write_16_fc(u32 address, u32 fc, u32 value)
 }
 inline void m68ki_write_32_fc(u32 address, u32 fc, u32 value)
 {
+	if (m68ki_emmu_fault_pending())
+		return;
 	if (CPU_TYPE_IS_010_LESS())
 	{
 		m68ki_check_address_error(address, MODE_WRITE, fc);
@@ -884,6 +917,8 @@ inline void m68ki_write_32_fc(u32 address, u32 fc, u32 value)
  */
 inline void m68ki_write_32_pd_fc(u32 address, u32 fc, u32 value)
 {
+	if (m68ki_emmu_fault_pending())
+		return;
 	if (CPU_TYPE_IS_010_LESS())
 	{
 		m68ki_check_address_error(address, MODE_WRITE, fc);
