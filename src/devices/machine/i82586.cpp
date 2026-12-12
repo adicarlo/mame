@@ -183,6 +183,7 @@ void i82586_base_device::device_start()
 	save_item(NAME(m_scb_cs));
 	save_item(NAME(m_cba));
 	save_item(NAME(m_rfd));
+	save_item(NAME(m_ru_start));
 
 	save_item(NAME(m_mac_multi));
 }
@@ -196,6 +197,7 @@ void i82586_base_device::device_reset()
 	m_cna = false;
 	m_rnr = false;
 	m_initialised = false;
+	m_ru_start = false;
 
 	m_cu_state = CU_IDLE;
 	m_ru_state = RU_IDLE;
@@ -364,20 +366,32 @@ void i82586_base_device::process_scb()
 		LOG("process_scb ruc start receive frame descriptor address 0x%08x\n", m_rfd);
 
 		m_ru_state = RU_READY;
+		m_ru_start = true;
 		break;
 
+	// RNR means "the receive unit left the Ready state" (82586 data sheet,
+	// SCB status word), so Suspend and Abort raise it only when the unit
+	// was Ready.  Raising it from Idle or No Resources makes a driver that
+	// answers RNR with Abort then Start (Linux sun3_82586, ni52) loop on
+	// the interrupt forever.
 	case RUC_RESUME:
-		m_ru_state = RU_READY;
+		// Resume continues a suspended unit; it has no effect in other states
+		if (m_ru_state == RU_SUSPENDED)
+			m_ru_state = RU_READY;
 		break;
 
 	case RUC_SUSPEND:
-		m_ru_state = RU_SUSPENDED;
-		m_rnr = true;
+		if (m_ru_state == RU_READY)
+		{
+			m_ru_state = RU_SUSPENDED;
+			m_rnr = true;
+		}
 		break;
 
 	case RUC_ABORT:
+		if (m_ru_state == RU_READY)
+			m_rnr = true;
 		m_ru_state = RU_IDLE;
-		m_rnr = true;
 		break;
 	}
 
@@ -760,6 +774,7 @@ void i82586_device::device_start()
 	i82586_base_device::device_start();
 
 	save_item(NAME(m_rbd_offset));
+	save_item(NAME(m_rbd_frame));
 	save_item(NAME(m_cfg_bytes));
 }
 
@@ -769,6 +784,9 @@ void i82586_device::device_reset()
 
 	// configure parameter defaults
 	memcpy(m_cfg_bytes, CFG_DEFAULTS, CFG_SIZE);
+
+	m_rbd_offset = RBD_EMPTY;
+	m_rbd_frame = RBD_EMPTY;
 }
 
 void i82586_device::initialise()
@@ -1099,8 +1117,22 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 	// TODO: alignment error (crc in misaligned frame), status bit 10
 	// TODO: increment alignment error counter
 
-	// fetch initial rbd offset from rfd
-	m_rbd_offset = m_space->read_word(m_rfd + 6);
+	// The free buffer list comes from the first rfd after a start; from
+	// then on the receive unit follows its own pointer, and the later rfds'
+	// buffer descriptor fields are written by the chip, not read: the host
+	// leaves them at ffff (82586 reference manual, 2.5.2).
+	if (m_ru_start)
+	{
+		m_rbd_offset = m_space->read_word(m_rfd + 6);
+		m_ru_start = false;
+	}
+	else
+		// record the first free buffer in the rfd now that a frame is
+		// being received into it; not when the previous rfd completes,
+		// because after a suspend that next rfd may still hold a frame
+		// the host hasn't taken
+		m_space->write_word(m_rfd + 6, m_rbd_offset);
+	m_rbd_frame = m_rbd_offset;
 
 	if (!cfg_no_src_add_ins())
 	{
@@ -1150,6 +1182,14 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 
 	if (remaining)
 	{
+		// the free buffer list is exhausted: the receive unit enters the
+		// no resources state and tells the host (reference manual, 2.5)
+		if (m_ru_state == RU_READY)
+		{
+			m_ru_state = RU_NR;
+			m_rnr = true;
+		}
+
 		// set buffer exhausted status
 		status |= RFD_S_BUFFER;
 
@@ -1185,10 +1225,6 @@ void i82586_device::ru_complete(const u16 status)
 		{
 			// advance to next rfd
 			m_rfd = m_scb_base + m_space->read_word(m_rfd + 4);
-
-			// store next free rbd address into rfd
-			if (m_rbd_offset != RBD_EMPTY)
-				m_space->write_word(m_rfd + 6, m_rbd_offset);
 		}
 		else
 		{
@@ -1210,7 +1246,12 @@ void i82586_device::ru_complete(const u16 status)
 		LOG("ru_complete complete state %s\n", RU_STATE_NAME[m_ru_state]);
 	}
 	else
+	{
+		// the rfd and its buffers are reused for the next frame
+		m_rbd_offset = m_rbd_frame;
+
 		LOG("ru_complete discarded frame with errors status 0x%04x\n", status);
+	}
 }
 
 u32 i82586_device::address(u32 base, int offset, int address, u16 empty)

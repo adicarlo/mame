@@ -232,6 +232,7 @@ protected:
 	u32 m_scb_cs;        // current scb command and status
 	u32 m_cba;           // current command block address
 	u32 m_rfd;           // current receive frame descriptor address
+	bool m_ru_start;     // ru started: the next frame takes the free buffer list from the rfd
 
 	u64 m_mac_multi; // multicast address hash table
 
@@ -297,6 +298,7 @@ private:
 
 	u8 m_cfg_bytes[CFG_SIZE];
 	u16 m_rbd_offset; // next available receive buffer descriptor
+	u16 m_rbd_frame;  // first receive buffer descriptor of the current frame
 };
 
 class i82596_device : public i82586_base_device
