@@ -867,7 +867,7 @@ void sun2_state::vmetype0space_map(address_map &map)
 void sun2_state::vmetype1space_map(address_map &map)
 {
 	map(0x000000, 0x01ffff).ram().share(m_bw2_vram);
-	map(0x020000, 0x020001).rw(FUNC(sun2_state::video_ctrl_r), FUNC(sun2_state::video_ctrl_w));
+	map(0x020000, 0x020001).mirror(0x01fffe).rw(FUNC(sun2_state::video_ctrl_r), FUNC(sun2_state::video_ctrl_w)); // A17 alone selects it (schematic sheet 16)
 	map(0x7f0000, 0x7f07ff).rom().region("bootprom", 0);    // uses MMU loophole to read 32k from a 2k window
 	map(0x7f0800, 0x7f0800).mirror(0x7fe).rw(FUNC(sun2_state::ethernet_r), FUNC(sun2_state::ethernet_w)).cswidth(16);
 	// 7f1000-7f17ff: AM9518 encryption processor
