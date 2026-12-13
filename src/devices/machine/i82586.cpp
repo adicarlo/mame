@@ -333,21 +333,33 @@ void i82586_base_device::process_scb()
 		m_cu_timer->adjust(attotime::zero);
 		break;
 
+	// As for the receive unit below: CNA means the command unit left the
+	// Ready (active) state, Resume is ignored unless the unit is
+	// Suspended and Suspend unless it is Ready (reference manual 210891,
+	// p. 8, and p. 19: "CU not ready interrupts are due to the CU leaving
+	// the READY state").
 	case CUC_RESUME:
-		m_cu_state = CU_ACTIVE;
-		m_cu_timer->adjust(attotime::zero);
+		if (m_cu_state == CU_SUSPENDED)
+		{
+			m_cu_state = CU_ACTIVE;
+			m_cu_timer->adjust(attotime::zero);
+		}
 		break;
 
 	case CUC_SUSPEND:
-		m_cu_state = CU_SUSPENDED;
-		m_cu_timer->reset();
-		m_cna = true;
+		if (m_cu_state == CU_ACTIVE)
+		{
+			m_cu_state = CU_SUSPENDED;
+			m_cu_timer->reset();
+			m_cna = true;
+		}
 		break;
 
 	case CUC_ABORT:
+		if (m_cu_state == CU_ACTIVE)
+			m_cna = true;
 		m_cu_state = CU_IDLE;
 		m_cu_timer->reset();
-		m_cna = true;
 		break;
 
 	case CUC_THROTTLE_D:
@@ -512,8 +524,11 @@ void i82586_base_device::cu_complete(const u16 status)
 		m_cna = true;
 	}
 
-	// suspend on completion
-	if (cb_cs & CB_S)
+	// suspend on completion; the end of the list takes precedence ("If
+	// 'EL' is set ... The CU becomes IDLE or the RU enters its No
+	// Resources state, regardless of any other factor", reference manual
+	// p. 8, and Table 2.1)
+	if ((cb_cs & CB_S) && !(cb_cs & CB_EL))
 	{
 		m_cu_state = CU_SUSPENDED;
 		m_cu_timer->reset();
@@ -523,8 +538,12 @@ void i82586_base_device::cu_complete(const u16 status)
 	static const char *const CU_STATE_NAME[] = { "IDLE", "SUSPENDED", "ACTIVE" };
 	LOG("cu_execute complete state %s\n", CU_STATE_NAME[m_cu_state]);
 
-	// set command executed status
-	m_cx = (cb_cs & CB_I) && (status & CB_OK);
+	// set command executed status: any completed command with the I bit,
+	// whether it succeeded or not ("After a CB with 'I' bit set is
+	// completed, CX interrupt is generated", Table 2.1 note).  The flag is
+	// latched until the host acknowledges it.
+	if (cb_cs & CB_I)
+		m_cx = true;
 
 	update_scb();
 }
@@ -1245,8 +1264,9 @@ void i82586_device::ru_complete(const u16 status)
 		// set frame received status
 		m_fr = true;
 
-		// suspend on completion
-		if (rfd_cs & RFD_S)
+		// suspend on completion, unless this was the last rfd: then the
+		// unit stays in No Resources (Table 2.2)
+		if ((rfd_cs & RFD_S) && !(rfd_cs & RFD_EL))
 		{
 			m_ru_state = RU_SUSPENDED;
 			m_rnr = true;
