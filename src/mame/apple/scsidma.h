@@ -43,6 +43,7 @@ private:
 	u32 control_r(offs_t offset);
 	void control_w(offs_t offset, u32 data);
 	u32 handshake_r(offs_t offset, u32 mem_mask);
+	u32 holding_read(u32 mem_mask) const;
 	u32 handshake_data_r(offs_t offset, u32 mem_mask);
 	void handshake_w(offs_t offset, u32 data, u32 mem_mask);
 

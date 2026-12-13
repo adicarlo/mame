@@ -182,6 +182,13 @@ void scsidma_device::scsi_w(offs_t offset, u8 data)
 	m_ncr->write(ncr_reg, data);
 }
 
+// The bytes of a handshaked read collect in the low end of m_holding; a
+// word read (the upper half of the 32-bit port) takes them from bits 31-16.
+u32 scsidma_device::holding_read(u32 mem_mask) const
+{
+	return (mem_mask == 0xffff0000) ? (m_holding << 16) : m_holding;
+}
+
 u32 scsidma_device::handshake_r(offs_t offset, u32 mem_mask)
 {
 	// if the DRQ handler completed this transfer while we were out, just return the result now
@@ -189,7 +196,7 @@ u32 scsidma_device::handshake_r(offs_t offset, u32 mem_mask)
 	{
 		LOGMASKED(LOG_HANDSHAKE, "%s: Completed read in DRQ, returning\n", tag());
 		m_drq_completed = false;
-		return m_holding;
+		return holding_read(mem_mask);
 	}
 
 	if (mem_mask == 0xff000000)
@@ -249,7 +256,7 @@ u32 scsidma_device::handshake_r(offs_t offset, u32 mem_mask)
 
 		if (!m_holding_remaining)
 		{
-			return m_holding;
+			return holding_read(mem_mask);
 		}
 
 		LOGMASKED(LOG_HANDSHAKE, "Handshaking %d byte read\n", m_holding_remaining);
