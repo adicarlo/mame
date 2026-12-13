@@ -215,6 +215,7 @@ private:
 
 	void vme(machine_config &config, unsigned slots);
 	void keyboard_mouse(machine_config &config);
+	void serial_ports(machine_config &config);
 	uint16_t vme_lo_r(offs_t offset, uint16_t mem_mask = ~0) { return vme_master(offset << 1, 0, mem_mask, false); }
 	void vme_lo_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0) { vme_master(offset << 1, data, mem_mask, true); }
 	uint16_t vme_hi_r(offs_t offset, uint16_t mem_mask = ~0) { return vme_master(0x800000 | (offset << 1), 0, mem_mask, false); }
@@ -1053,22 +1054,49 @@ void sun2_state::sun2vme(machine_config &config)
 	INPUT_MERGER_ANY_HIGH(config, "irq5").output_handler().set(FUNC(sun2_state::irq_w<5>)); // 74LS05 open collectors
 
 	SCC8530(config, SCC1_TAG, 19.6608_MHz_XTAL / 4);
-	scc8530_device& scc2(SCC8530(config, SCC2_TAG, 19.6608_MHz_XTAL / 4));
-	scc2.out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
-	scc2.out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
+	SCC8530(config, SCC2_TAG, 19.6608_MHz_XTAL / 4);
+	serial_ports(config);
+
+	keyboard_mouse(config);
+}
+
+/*
+    Serial ports A and B (2/50 schematic sheet 6; Engineering Manual
+    2.6.1).  Each DB-25 is wired as a DTE: TxD, RTS and DTR out; RxD, CTS
+    and DCD in; DSR to the SCC's SYNC pin, which software reads as a
+    status bit; and the modem's receive and transmit clocks (pins 17 and
+    15) to RTxC and TRxC for synchronous use.  The 2/120 is taken to be
+    wired the same way.
+
+    Not connected here: TRxC as an output drives pin 24, the terminal's
+    transmit clock.
+*/
+void sun2_state::serial_ports(machine_config &config)
+{
+	scc8530_device &scc2(*subdevice<scc8530_device>(SCC2_TAG));
 	scc2.out_int_callback().set("irq6", FUNC(input_merger_device::in_w<1>));
+	scc2.out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
+	scc2.out_rtsa_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_rts));
+	scc2.out_dtra_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_dtr));
+	scc2.out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
+	scc2.out_rtsb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_rts));
+	scc2.out_dtrb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_dtr));
 
 	rs232_port_device &rs232a(RS232_PORT(config, RS232A_TAG, default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxa_w));
-	rs232a.dcd_handler().set(SCC2_TAG, FUNC(z80scc_device::dcda_w));
 	rs232a.cts_handler().set(SCC2_TAG, FUNC(z80scc_device::ctsa_w));
+	rs232a.dcd_handler().set(SCC2_TAG, FUNC(z80scc_device::dcda_w));
+	rs232a.dsr_handler().set(SCC2_TAG, FUNC(z80scc_device::synca_w));
+	rs232a.rxc_handler().set(SCC2_TAG, FUNC(z80scc_device::rtxca_w));
+	rs232a.txc_handler().set(SCC2_TAG, FUNC(z80scc_device::trxca_w));
 
 	rs232_port_device &rs232b(RS232_PORT(config, RS232B_TAG, default_rs232_devices, nullptr));
 	rs232b.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxb_w));
-	rs232b.dcd_handler().set(SCC2_TAG, FUNC(z80scc_device::dcdb_w));
 	rs232b.cts_handler().set(SCC2_TAG, FUNC(z80scc_device::ctsb_w));
-
-	keyboard_mouse(config);
+	rs232b.dcd_handler().set(SCC2_TAG, FUNC(z80scc_device::dcdb_w));
+	rs232b.dsr_handler().set(SCC2_TAG, FUNC(z80scc_device::syncb_w));
+	rs232b.rxc_handler().set(SCC2_TAG, FUNC(z80scc_device::rtxcb_w));
+	rs232b.txc_handler().set(SCC2_TAG, FUNC(z80scc_device::trxcb_w));
 }
 
 // The keyboard and mouse SCC: channel A is the keyboard, channel B the
@@ -1157,20 +1185,8 @@ void sun2_state::sun2mbus(machine_config &config)
 	INPUT_MERGER_ANY_HIGH(config, "irq5").output_handler().set(FUNC(sun2_state::irq_w<5>)); // 74LS05 open collectors
 
 	SCC8530(config, SCC1_TAG, 39.3216_MHz_XTAL / 8);
-	scc8530_device& scc2(SCC8530(config, SCC2_TAG, 39.3216_MHz_XTAL / 8));
-	scc2.out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
-	scc2.out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
-	scc2.out_int_callback().set("irq6", FUNC(input_merger_device::in_w<1>));
-
-	rs232_port_device &rs232a(RS232_PORT(config, RS232A_TAG, default_rs232_devices, nullptr));
-	rs232a.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxa_w));
-	rs232a.dcd_handler().set(SCC2_TAG, FUNC(z80scc_device::dcda_w));
-	rs232a.cts_handler().set(SCC2_TAG, FUNC(z80scc_device::ctsa_w));
-
-	rs232_port_device &rs232b(RS232_PORT(config, RS232B_TAG, default_rs232_devices, nullptr));
-	rs232b.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxb_w));
-	rs232b.dcd_handler().set(SCC2_TAG, FUNC(z80scc_device::dcdb_w));
-	rs232b.cts_handler().set(SCC2_TAG, FUNC(z80scc_device::ctsb_w));
+	SCC8530(config, SCC2_TAG, 39.3216_MHz_XTAL / 8);
+	serial_ports(config);
 
 	keyboard_mouse(config);
 
