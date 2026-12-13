@@ -164,6 +164,7 @@ namespace {
 #define BE_PARERRU   (0x02)         // and in the high byte
 #define BE_PROTERR   (0x08)         // the page's protection bits refuse the access
 #define BE_TIMEOUT   (0x04)         // nothing answered the cycle
+#define BE_BUSMASTER (0x10)         // 2/120: the CPU board was driving the Multibus (AEN)
 #define BE_VMEBERR   (0x40)         // a VME slave ended the cycle with BERR* (2/50 schematic sheet 5; the manuals call the bit reserved)
 #define BE_PAGEVALID (0x80)         // the page map entry was valid
 
@@ -228,6 +229,8 @@ private:
 	void vme_slave_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	bool vme_slave(offs_t va, bool write, uint16_t &data, uint16_t mem_mask);
 	void bus_error(uint8_t cause);
+	uint16_t multibus_r();
+	void multibus_w(uint16_t data);
 	bool parity_abort(uint32_t pte, uint8_t fc);
 	bool page_fault(uint32_t pte, uint8_t fc, bool write);
 	void cpu_reset_w(int state);
@@ -1078,13 +1081,40 @@ void sun2_state::mbustype1space_map(address_map &map)
 }
 
 // type 2 device space (Multibus memory space)
+/*
+    The Multibus (P1): page type 2 is its memory space and type 3 its I/O
+    space.  No cards are modelled yet, so nothing answers and every cycle
+    ends in the board's timeout.
+
+    2/120 bus error register (800-1185-01 section 5.3; schematic sheet 4,
+    U412, an inverting 74LS534): bit 4 comes from AEN-, which is low while
+    the CPU board drives the Multibus, so it reads 1 after an error on a
+    Multibus cycle (the memory diagnostic prints it as BUSMASTER).  Bits 5
+    and 6 have their inputs tied high and read 0.
+
+    Inferred: PAGEVALID is set along with TIMEOUT, as on the 2/50; the
+    timeout's length is not modelled.
+*/
+uint16_t sun2_state::multibus_r()
+{
+	bus_error(BE_PAGEVALID | BE_BUSMASTER | BE_TIMEOUT);
+	return 0xffff;
+}
+
+void sun2_state::multibus_w(uint16_t data)
+{
+	bus_error(BE_PAGEVALID | BE_BUSMASTER | BE_TIMEOUT);
+}
+
 void sun2_state::mbustype2space_map(address_map &map)
 {
+	map(0x000000, 0xffffff).rw(FUNC(sun2_state::multibus_r), FUNC(sun2_state::multibus_w));
 }
 
 // type 3 device space (Multibus I/O space)
 void sun2_state::mbustype3space_map(address_map &map)
 {
+	map(0x000000, 0xffffff).rw(FUNC(sun2_state::multibus_r), FUNC(sun2_state::multibus_w));
 }
 
 uint32_t sun2_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
