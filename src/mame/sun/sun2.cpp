@@ -122,6 +122,8 @@ How the architecture works:
 #include "emu.h"
 
 #include "bus/rs232/rs232.h"
+#include "bus/sunkbd/sunkbd.h"
+#include "bus/sunmouse/sunmouse.h"
 #include "bus/vme/vme.h"
 #include "bus/vme/vme_cards.h"
 #include "cpu/m68000/m68010.h"
@@ -147,6 +149,8 @@ namespace {
 #define SCC2_TAG        "scc2"
 #define RS232A_TAG      "rs232a"
 #define RS232B_TAG      "rs232b"
+#define KEYBOARD_TAG    "keyboard"
+#define MOUSE_TAG       "mouseport"
 
 // page table entry constants
 #define PM_VALID    (0x80000000)    // page is valid
@@ -210,6 +214,7 @@ private:
 	void edlc_mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask);
 
 	void vme(machine_config &config, unsigned slots);
+	void keyboard_mouse(machine_config &config);
 	uint16_t vme_lo_r(offs_t offset, uint16_t mem_mask = ~0) { return vme_master(offset << 1, 0, mem_mask, false); }
 	void vme_lo_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0) { vme_master(offset << 1, data, mem_mask, true); }
 	uint16_t vme_hi_r(offs_t offset, uint16_t mem_mask = ~0) { return vme_master(0x800000 | (offset << 1), 0, mem_mask, false); }
@@ -866,11 +871,11 @@ void sun2_state::vmetype1space_map(address_map &map)
 	map(0x7f0000, 0x7f07ff).rom().region("bootprom", 0);    // uses MMU loophole to read 32k from a 2k window
 	map(0x7f0800, 0x7f0800).mirror(0x7fe).rw(FUNC(sun2_state::ethernet_r), FUNC(sun2_state::ethernet_w)).cswidth(16);
 	// 7f1000-7f17ff: AM9518 encryption processor
-	//map(0x7f1800, 0x7f1800).rw(SCC1_TAG, FUNC(z80scc_device::cb_r), FUNC(z80scc_device::cb_w));
-	//map(0x7f1802, 0x7f1802).rw(SCC1_TAG, FUNC(z80scc_device::db_r), FUNC(z80scc_device::db_w));
-	map(0x7f1804, 0x7f1805).nopr();
-	//map(0x7f1804, 0x7f1804).rw(SCC1_TAG, FUNC(z80scc_device::ca_r), FUNC(z80scc_device::ca_w));
-	//map(0x7f1806, 0x7f1806).rw(SCC1_TAG, FUNC(z80scc_device::da_r), FUNC(z80scc_device::da_w));
+	// keyboard (channel A) and mouse (channel B)
+	map(0x7f1800, 0x7f1800).rw(SCC1_TAG, FUNC(z80scc_device::cb_r), FUNC(z80scc_device::cb_w));
+	map(0x7f1802, 0x7f1802).rw(SCC1_TAG, FUNC(z80scc_device::db_r), FUNC(z80scc_device::db_w));
+	map(0x7f1804, 0x7f1804).rw(SCC1_TAG, FUNC(z80scc_device::ca_r), FUNC(z80scc_device::ca_w));
+	map(0x7f1806, 0x7f1806).rw(SCC1_TAG, FUNC(z80scc_device::da_r), FUNC(z80scc_device::da_w));
 	map(0x7f2000, 0x7f2000).rw(SCC2_TAG, FUNC(z80scc_device::cb_r), FUNC(z80scc_device::cb_w));
 	map(0x7f2002, 0x7f2002).rw(SCC2_TAG, FUNC(z80scc_device::db_r), FUNC(z80scc_device::db_w));
 	map(0x7f2004, 0x7f2004).rw(SCC2_TAG, FUNC(z80scc_device::ca_r), FUNC(z80scc_device::ca_w));
@@ -904,9 +909,13 @@ void sun2_state::vmetype3space_vme_map(address_map &map)
 void sun2_state::mbustype0space_map(address_map &map)
 {
 	map(0x000000, 0x3fffff).rw(FUNC(sun2_state::ram_r), FUNC(sun2_state::ram_w));
-	// 7f80000-7f807ff: Keyboard/mouse SCC8530
-	//map(0x7f8000, 0x7f8007).rw(SCC1_TAG, FUNC(z80scc_device::ab_dc_r), FUNC(z80scc_device::ab_dc_w)).umask16(0xff00);
+	// the video board (800-1187-01 section 2): frame buffer, the keyboard
+	// (channel A) and mouse (channel B) SCC on the high byte, control register
 	map(0x700000, 0x71ffff).ram().share("bw2_vram");
+	map(0x780000, 0x780000).rw(SCC1_TAG, FUNC(z80scc_device::cb_r), FUNC(z80scc_device::cb_w));
+	map(0x780002, 0x780002).rw(SCC1_TAG, FUNC(z80scc_device::db_r), FUNC(z80scc_device::db_w));
+	map(0x780004, 0x780004).rw(SCC1_TAG, FUNC(z80scc_device::ca_r), FUNC(z80scc_device::ca_w));
+	map(0x780006, 0x780006).rw(SCC1_TAG, FUNC(z80scc_device::da_r), FUNC(z80scc_device::da_w));
 	map(0x781800, 0x781801).rw(FUNC(sun2_state::video_ctrl_r), FUNC(sun2_state::video_ctrl_w));
 }
 
@@ -1047,7 +1056,7 @@ void sun2_state::sun2vme(machine_config &config)
 	scc8530_device& scc2(SCC8530(config, SCC2_TAG, 19.6608_MHz_XTAL / 4));
 	scc2.out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
 	scc2.out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
-	scc2.out_int_callback().set(FUNC(sun2_state::irq_w<6>));
+	scc2.out_int_callback().set("irq6", FUNC(input_merger_device::in_w<1>));
 
 	rs232_port_device &rs232a(RS232_PORT(config, RS232A_TAG, default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxa_w));
@@ -1058,6 +1067,24 @@ void sun2_state::sun2vme(machine_config &config)
 	rs232b.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxb_w));
 	rs232b.dcd_handler().set(SCC2_TAG, FUNC(z80scc_device::dcdb_w));
 	rs232b.cts_handler().set(SCC2_TAG, FUNC(z80scc_device::ctsb_w));
+
+	keyboard_mouse(config);
+}
+
+// The keyboard and mouse SCC: channel A is the keyboard, channel B the
+// mouse (2/50 Field Service Manual; 2/120 video board manual).  It shares
+// level 6 with the serial port SCC.
+void sun2_state::keyboard_mouse(machine_config &config)
+{
+	INPUT_MERGER_ANY_HIGH(config, "irq6").output_handler().set(FUNC(sun2_state::irq_w<6>));
+
+	scc8530_device &scc1(*subdevice<scc8530_device>(SCC1_TAG));
+	scc1.out_int_callback().set("irq6", FUNC(input_merger_device::in_w<0>));
+	scc1.out_txda_callback().set(KEYBOARD_TAG, FUNC(sun_keyboard_port_device::write_txd));
+	scc1.out_txdb_callback().set(MOUSE_TAG, FUNC(sun_mouse_port_device::write_txd));
+
+	SUNKBD_PORT(config, KEYBOARD_TAG, default_sun_keyboard_devices, "type2hle").rxd_handler().set(SCC1_TAG, FUNC(z80scc_device::rxa_w));
+	SUNMOUSE_PORT(config, MOUSE_TAG, default_sun_mouse_devices, "hle1200").rxd_handler().set(SCC1_TAG, FUNC(z80scc_device::rxb_w));
 }
 
 /*
@@ -1133,7 +1160,7 @@ void sun2_state::sun2mbus(machine_config &config)
 	scc8530_device& scc2(SCC8530(config, SCC2_TAG, 39.3216_MHz_XTAL / 8));
 	scc2.out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
 	scc2.out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
-	scc2.out_int_callback().set(FUNC(sun2_state::irq_w<6>));
+	scc2.out_int_callback().set("irq6", FUNC(input_merger_device::in_w<1>));
 
 	rs232_port_device &rs232a(RS232_PORT(config, RS232A_TAG, default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxa_w));
@@ -1144,6 +1171,8 @@ void sun2_state::sun2mbus(machine_config &config)
 	rs232b.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxb_w));
 	rs232b.dcd_handler().set(SCC2_TAG, FUNC(z80scc_device::dcdb_w));
 	rs232b.cts_handler().set(SCC2_TAG, FUNC(z80scc_device::ctsb_w));
+
+	keyboard_mouse(config);
 
 	MM58167(config, "rtc", 32.768_kHz_XTAL);
 }
