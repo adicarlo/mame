@@ -282,6 +282,13 @@ uint16_t sun2_state::ram_r(offs_t offset)
 void sun2_state::ram_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 {
 	if (offset < m_ram_size_words) COMBINE_DATA(&m_ram_ptr[offset]);
+
+	// Copy mode (Architecture Manual 6.2; 2/50 schematic sheet 16, U1623):
+	// with COPYEN set, a write whose A17-A22 match the register's base
+	// field, A23 being 0, also goes to the frame buffer at the same
+	// offset in its 128K.
+	if (BIT(m_bw2_ctrl, 14) && (offset >> 16) == BIT(m_bw2_ctrl, 1, 6))
+		COMBINE_DATA(&m_bw2_vram[offset & 0xffff]);
 }
 
 uint16_t sun2_state::mmu_r(offs_t offset, uint16_t mem_mask)
