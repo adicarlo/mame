@@ -204,6 +204,7 @@ private:
 	uint16_t tl_mmu_r(uint8_t fc, offs_t offset, uint16_t mem_mask);
 	void tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem_mask);
 	uint16_t video_ctrl_r();
+	void video_vblank_w(int state);
 	void video_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
 	uint16_t ram_r(offs_t offset);
 	void ram_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
@@ -258,6 +259,7 @@ private:
 	uint32_t m_pagemap[4097];
 	uint32_t m_ram_size, m_ram_size_words;
 	uint16_t m_bw2_ctrl;
+	bool m_video_irq;           // the video interrupt flip-flop
 	uint8_t m_ethernet_status;
 
 	uint8_t m_fc;               // function code of the access being translated
@@ -565,15 +567,35 @@ void sun2_state::tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem
 }
 
 // BW2 video control
+/*
+    Video interrupt (Architecture Manual 6.3; 2/50 Engineering Manual
+    3.16.14).  A flip-flop is set at the start of vertical blanking while
+    INTEN (bit 13) is set; it reads back as bit 12 and requests level 4.
+    Clearing INTEN clears it.
+*/
 uint16_t sun2_state::video_ctrl_r()
 {
-	return m_bw2_ctrl;
+	return (m_bw2_ctrl & ~0x1000) | (m_video_irq ? 0x1000 : 0);
+}
+
+void sun2_state::video_vblank_w(int state)
+{
+	if (state && BIT(m_bw2_ctrl, 13) && !m_video_irq)
+	{
+		m_video_irq = true;
+		set_irq(4, true);
+	}
 }
 
 void sun2_state::video_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 {
 	LOG("sun2: BW2: %x to video_ctrl\n", data);
 	COMBINE_DATA(&m_bw2_ctrl);
+	if (!BIT(m_bw2_ctrl, 13) && m_video_irq)
+	{
+		m_video_irq = false;
+		set_irq(4, false);
+	}
 }
 
 // 82586 Ethernet Data Link Controller interface
@@ -985,6 +1007,7 @@ void sun2_state::machine_start()
 	m_ram_size_words = m_ram_size >> 1;
 
 	m_bw2_ctrl = 0;
+	m_video_irq = false;
 
 	m_ethernet_status = 0;
 
@@ -1083,6 +1106,7 @@ void sun2_state::sun2vme(machine_config &config)
 
 	screen_device &bwtwo(SCREEN(config, "bwtwo"));
 	bwtwo.set_screen_update(FUNC(sun2_state::bw2_update));
+	bwtwo.screen_vblank().set(FUNC(sun2_state::video_vblank_w));
 	bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
 
 	I82586(config, m_edlc, 16_MHz_XTAL / 2);
@@ -1219,6 +1243,7 @@ void sun2_state::sun2mbus(machine_config &config)
 
 	screen_device &bwtwo(SCREEN(config, "bwtwo"));
 	bwtwo.set_screen_update(FUNC(sun2_state::bw2_update));
+	bwtwo.screen_vblank().set(FUNC(sun2_state::video_vblank_w));
 	bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
 	//bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1024, 1061, 0, 1024);
 
