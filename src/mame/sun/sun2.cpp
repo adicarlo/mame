@@ -572,10 +572,17 @@ void sun2_state::tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem
     3.16.14).  A flip-flop is set at the start of vertical blanking while
     INTEN (bit 13) is set; it reads back as bit 12 and requests level 4.
     Clearing INTEN clears it.
+
+    The register (2/50 schematic sheet 16, U1610-U1613): bit 15 display
+    enable, 14 copy enable, 13 interrupt enable, 12 interrupt pending,
+    11-8 sense jumpers J1600, 6-1 copy base (A22-A17).  Bits 7 and 0 read
+    as 0.  A sense bit reads 0 with its jumper fitted, and all four are
+    fitted as shipped (Engineering Manual 2.7.1).  The 2/120 video board's
+    register is taken to be the same.
 */
 uint16_t sun2_state::video_ctrl_r()
 {
-	return (m_bw2_ctrl & ~0x1000) | (m_video_irq ? 0x1000 : 0);
+	return (m_bw2_ctrl & 0xe07e) | (m_video_irq ? 0x1000 : 0);
 }
 
 void sun2_state::video_vblank_w(int state)
@@ -1070,6 +1077,11 @@ void sun2_state::cpu_halt_w(int state)
 void sun2_state::machine_reset()
 {
 	m_watchdog = false;
+
+	// P2.INIT- clears the video control register (2/50 schematic sheet 16)
+	m_bw2_ctrl = 0;
+	m_video_irq = false;
+	m_onboard_irq &= ~(1U << 4);
 	m_diagreg = 0;
 	m_sysenable = 0;
 	m_context = 0;
