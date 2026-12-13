@@ -122,6 +122,8 @@ How the architecture works:
 #include "emu.h"
 
 #include "bus/rs232/rs232.h"
+#include "bus/vme/vme.h"
+#include "bus/vme/vme_cards.h"
 #include "cpu/m68000/m68010.h"
 #include "machine/am9513.h"
 #include "machine/bankdev.h"
@@ -156,6 +158,7 @@ namespace {
 // bus error register (a set bit names the cause, except PAGEVALID)
 #define BE_PROTERR   (0x08)         // the page's protection bits refuse the access
 #define BE_TIMEOUT   (0x04)         // nothing answered the cycle
+#define BE_VMEBERR   (0x40)         // a VME slave ended the cycle with BERR* (2/50 schematic sheet 5; the manuals call the bit reserved)
 #define BE_PAGEVALID (0x80)         // the page map entry was valid
 
 class sun2_state : public driver_device
@@ -172,11 +175,13 @@ public:
 		, m_type2space(*this, "type2")
 		, m_type3space(*this, "type3")
 		, m_edlc(*this, "edlc")
+		, m_vme(*this, "vme")
 		, m_bw2_vram(*this, "bw2_vram")
 	{ }
 
 	void sun2mbus(machine_config &config);
 	void sun2vme(machine_config &config);
+	void sun2_50(machine_config &config);
 
 private:
 	required_device<m68010_device> m_maincpu;
@@ -184,6 +189,7 @@ private:
 	required_device<ram_device> m_ram;
 	required_device<address_map_bank_device> m_type0space, m_type1space, m_type2space, m_type3space;
 	optional_device<i82586_device> m_edlc;
+	optional_device<vme_bus_device> m_vme;
 	required_shared_ptr<uint16_t> m_bw2_vram;
 
 	virtual void machine_start() override ATTR_COLD;
@@ -203,11 +209,19 @@ private:
 	uint16_t edlc_mmu_r(offs_t offset, uint16_t mem_mask);
 	void edlc_mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask);
 
+	void vme(machine_config &config, unsigned slots);
+	uint16_t vme_lo_r(offs_t offset, uint16_t mem_mask = ~0) { return vme_master(offset << 1, 0, mem_mask, false); }
+	void vme_lo_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0) { vme_master(offset << 1, data, mem_mask, true); }
+	uint16_t vme_hi_r(offs_t offset, uint16_t mem_mask = ~0) { return vme_master(0x800000 | (offset << 1), 0, mem_mask, false); }
+	void vme_hi_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0) { vme_master(0x800000 | (offset << 1), data, mem_mask, true); }
+	uint16_t vme_master(offs_t addr, uint16_t data, uint16_t mem_mask, bool write);
 	void bus_error(uint8_t cause);
 	bool page_fault(uint32_t pte, uint8_t fc, bool write);
 	void update_irqs();
 	void set_irq(unsigned level, bool state);
 	template <unsigned L> void irq_w(int state) { set_irq(L, state); }
+	void vmetype2space_vme_map(address_map &map) ATTR_COLD;
+	void vmetype3space_vme_map(address_map &map) ATTR_COLD;
 
 	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 
@@ -237,6 +251,8 @@ private:
 	bool m_fault_write;
 	bool m_dvma_cycle;          // the MMU is translating for a bus master, not the CPU
 	bool m_dvma_error;
+	bool m_vme_cycle;           // the CPU is master of a VME cycle
+	bool m_vme_berr, m_vme_bto;
 	uint8_t m_onboard_irq;
 };
 
@@ -587,6 +603,61 @@ void sun2_state::edlc_mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 	m_dvma_cycle = false;
 }
 
+/*
+    VMEbus master (2/50 Engineering Manual 800-1146-01, 1.9, 2.3, 3.14;
+    schematic sheet 9).  Page type 2 is VME A24 0-8 MB and type 3 is 8-16 MB:
+    the type's low bit is A23, the page number A22-A11.  The top 64K of type
+    3 goes out as a 16-bit address instead (M64K).  D16 only.  The address
+    modifier is 1, M64K-, 1, FC2-0, so user or supervisor, data or program
+    follow the CPU's function code.  No standard A16 program AM exists, so
+    nothing answers a program fetch from the 64K window (inferred).
+
+    A cycle nobody answers: the board reruns it until a counter gives up and
+    sets TIMEOUT (100 us in the data sheet).  A slave's BERR* sets its own
+    bit.  PAGEVALID is set with either, the page having been valid.
+*/
+uint16_t sun2_state::vme_master(offs_t addr, uint16_t data, uint16_t mem_mask, bool write)
+{
+	// a bus master's DVMA page maps back onto the bus: the board can't
+	// master the bus while a card holds it (inferred, as on the Sun-3)
+	if (m_dvma_cycle)
+	{
+		m_dvma_error = true;
+		return 0xffff;
+	}
+
+	bool const a16 = addr >= 0xff0000;
+	bool const program = BIT(m_fc, 1);
+	if (!BIT(m_fc, 0, 2) || (a16 && program))
+	{
+		bus_error(BE_PAGEVALID | BE_TIMEOUT);
+		return 0xffff;
+	}
+
+	address_space &space = m_vme->space(vme::address_modifier((a16 ? 0x28 : 0x38) | (m_fc & 7)));
+	if (a16)
+		addr &= 0xffff;
+
+	m_vme_cycle = true;
+	m_vme_berr = m_vme_bto = false;
+	if (write)
+		space.write_word(addr, data, mem_mask);
+	else
+		data = space.read_word(addr, mem_mask);
+	m_vme_cycle = false;
+
+	if (m_vme_bto)
+	{
+		if (!machine().side_effects_disabled())
+			LOG("sun2: VME timeout at %06x, PC=%x\n", addr, m_maincpu->pc());
+		bus_error(BE_PAGEVALID | BE_TIMEOUT);
+	}
+	else if (m_vme_berr)
+		bus_error(BE_PAGEVALID | BE_VMEBERR);
+
+	return data;
+}
+
 // Raise a bus error for the CPU access in progress.  The MMU is outside the
 // 68010, so this takes the core's external-MMU path: the instruction is
 // abandoned and the frame carries the fault's address, direction and
@@ -705,6 +776,17 @@ void sun2_state::vmetype3space_map(address_map &map)
 {
 }
 
+// type 2 and 3 with the VMEbus fitted
+void sun2_state::vmetype2space_vme_map(address_map &map)
+{
+	map(0x000000, 0x7fffff).rw(FUNC(sun2_state::vme_lo_r), FUNC(sun2_state::vme_lo_w));
+}
+
+void sun2_state::vmetype3space_vme_map(address_map &map)
+{
+	map(0x000000, 0x7fffff).rw(FUNC(sun2_state::vme_hi_r), FUNC(sun2_state::vme_hi_w));
+}
+
 // Multibus memory spaces
 // type 0 device space
 void sun2_state::mbustype0space_map(address_map &map)
@@ -785,6 +867,7 @@ void sun2_state::machine_start()
 	m_fault_va = 0;
 	m_fault_write = false;
 	m_dvma_cycle = m_dvma_error = false;
+	m_vme_cycle = m_vme_berr = m_vme_bto = false;
 	m_onboard_irq = 0;
 }
 
@@ -855,6 +938,32 @@ void sun2_state::sun2vme(machine_config &config)
 	rs232b.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxb_w));
 	rs232b.dcd_handler().set(SCC2_TAG, FUNC(z80scc_device::dcdb_w));
 	rs232b.cts_handler().set(SCC2_TAG, FUNC(z80scc_device::ctsb_w));
+}
+
+/*
+    VMEbus.  The slot count is the backplane's less the CPU board's slot.
+    Cards are the user's choice; none is fitted by default.
+*/
+void sun2_state::vme(machine_config &config, unsigned slots)
+{
+	VME(config, m_vme);
+	m_vme->berr().set([this] (int state) { if (!state && m_vme_cycle) m_vme_berr = true; });
+	m_vme->bto().set([this] (int state) { if (!state && m_vme_cycle) m_vme_bto = true; });
+
+	for (unsigned i = 1; i <= slots; i++)
+		VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), vme_cards, nullptr, false);
+
+	subdevice<address_map_bank_device>("type2")->set_map(&sun2_state::vmetype2space_vme_map);
+	subdevice<address_map_bank_device>("type3")->set_map(&sun2_state::vmetype3space_vme_map);
+}
+
+// 2/50: two-slot backplane, the CPU board and one more.  Sun fitted the
+// 2051 memory board there; its SCSI option (501-1147) is the VME SCSI
+// board (sun_sc) piggybacked on it.
+void sun2_state::sun2_50(machine_config &config)
+{
+	sun2vme(config);
+	vme(config, 1);
 }
 
 void sun2_state::sun2mbus(machine_config &config)
@@ -953,5 +1062,5 @@ ROM_END
 /* Driver */
 
 //    YEAR  NAME      PARENT  COMPAT  MACHINE   INPUT  CLASS       INIT        COMPANY             FULLNAME     FLAGS
-COMP( 1984, sun2_50,  0,      0,      sun2vme,  sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/50",  MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
+COMP( 1984, sun2_50,  0,      0,      sun2_50,  sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/50",  MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
 COMP( 1984, sun2_120, 0,      0,      sun2mbus, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/120", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
