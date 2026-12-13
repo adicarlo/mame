@@ -261,6 +261,7 @@ private:
 	uint16_t m_bw2_ctrl;
 	bool m_video_irq;           // the video interrupt flip-flop
 	uint8_t m_ethernet_status;
+	bool m_ethernet_err;        // a bus error on an 82586 cycle, until its reset
 
 	uint8_t m_fc;               // function code of the access being translated
 	offs_t m_fault_va;          // and its virtual address and direction, for the bus error frame
@@ -613,16 +614,35 @@ void sun2_state::video_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 }
 
 // 82586 Ethernet Data Link Controller interface
+/*
+    Ethernet control register (2/50 schematic sheet 7, U716 and U717;
+    Engineering Manual 3.13).  Written: bit 7 RESET- (0 holds the 82586
+    in reset), 6 LOOPB- (0 = loopback), 5 CA, 4 INTEN.  Read: the same
+    four, then 3 always 0, 2 DCL- (jumper J704, 0 as shipped), 1 ERR and
+    0 the 82586's interrupt request, whatever INTEN is.
+
+    ERR is set by a bus error on one of the 82586's memory cycles.  While
+    it is set the chip's bus requests are refused, and only RESET- low
+    clears it.  It does not interrupt.
+
+    The 82586 device acts on every call that asserts CA, so it is passed
+    on only when the bit goes from 0 to 1 (as sun3.cpp does).
+*/
 uint8_t sun2_state::ethernet_r()
 {
-	return m_ethernet_status;
+	return (m_ethernet_status & 0xf1) | (m_ethernet_err ? 0x02 : 0);
 }
 
 void sun2_state::ethernet_w(uint8_t data)
 {
+	bool const ca = BIT(data, 5) && !BIT(m_ethernet_status, 5);
+
 	m_edlc->reset_w(!BIT(data, 7));
 	m_edlc->set_loopback(!BIT(data, 6)); // LBC on MB502
-	m_edlc->ca(BIT(data, 5));
+	if (!BIT(data, 7))
+		m_ethernet_err = false;
+	if (ca)
+		m_edlc->ca(1);
 
 	m_ethernet_status = (data & 0xf0) | (m_ethernet_status & 0x0f);
 	set_irq(3, BIT(m_ethernet_status, 0) && BIT(m_ethernet_status, 4));
@@ -641,17 +661,36 @@ void sun2_state::ethernet_int_w(int state)
 // context as supervisor data.  A fault on its cycle is not a CPU bus error.
 uint16_t sun2_state::edlc_mmu_r(offs_t offset, uint16_t mem_mask)
 {
+	if (m_ethernet_err || machine().side_effects_disabled())
+		return 0xffff;
+
 	m_dvma_cycle = true;
+	m_dvma_error = false;
 	uint16_t const data = swapendian_int16(tl_mmu_r(M68K_FC_SUPERVISOR_DATA, offset, swapendian_int16(mem_mask)));
 	m_dvma_cycle = false;
+	if (m_dvma_error)
+	{
+		logerror("sun2: Ethernet DVMA read error at %06x\n", offset << 1);
+		m_ethernet_err = true;
+		return 0xffff;
+	}
 	return data;
 }
 
 void sun2_state::edlc_mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 {
+	if (m_ethernet_err)
+		return;
+
 	m_dvma_cycle = true;
+	m_dvma_error = false;
 	tl_mmu_w(M68K_FC_SUPERVISOR_DATA, offset, swapendian_int16(data), swapendian_int16(mem_mask));
 	m_dvma_cycle = false;
+	if (m_dvma_error)
+	{
+		logerror("sun2: Ethernet DVMA write error at %06x\n", offset << 1);
+		m_ethernet_err = true;
+	}
 }
 
 /*
@@ -1028,6 +1067,7 @@ void sun2_state::machine_start()
 	m_video_irq = false;
 
 	m_ethernet_status = 0;
+	m_ethernet_err = false;
 
 	// No reset reaches the context register, the segment and page maps or
 	// the bus error register (Architecture Manual: "Initialization: none").
