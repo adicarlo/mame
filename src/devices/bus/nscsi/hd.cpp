@@ -302,8 +302,11 @@ void nscsi_harddisk_device::scsi_command()
 			else
 				std::copy_n(m_inquiry_data.begin(), std::min(m_inquiry_data.size(), size_t(48)), &m_scsi_cmdbuf[8]);
 
-			if(size > 56)
-				size = 56;
+			// the additional length (byte 4) makes the data 57 bytes long:
+			// send all of it when asked, as a short transfer leaves an
+			// initiator that trusts the length waiting for the last byte
+			if(size > 57)
+				size = 57;
 			scsi_data_in(0, size);
 			break;
 		}
