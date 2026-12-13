@@ -422,6 +422,7 @@ void sun2_state::tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem
 				case 7:
 					LOG("sun2: Write %04x to system enable\n", data);
 					COMBINE_DATA(&m_sysenable);
+					update_irqs();
 					return;
 			}
 		}
@@ -555,10 +556,14 @@ void sun2_state::edlc_mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 	tl_mmu_w(M68K_FC_SUPERVISOR_DATA, offset, swapendian_int16(data), swapendian_int16(mem_mask));
 }
 
-// Interrupts (Engineering Manual 2.4).  On-board sources are autovectored.
+/*
+    Interrupts (Engineering Manual 2.4; Architecture Manual 4.5).  On-board
+    sources are autovectored.  System enable bits 1-3 request levels 1-3
+    from software, and bit 6 (EN.INT) gates every level, 7 included.
+*/
 void sun2_state::update_irqs()
 {
-	uint8_t const pending = m_onboard_irq;
+	uint8_t const pending = BIT(m_sysenable, 6) ? (m_onboard_irq | (m_sysenable & 0x0e)) : 0;
 	for (unsigned level = 1; level <= 7; level++)
 		m_maincpu->set_input_line(INPUT_LINE_IRQ0 + level, BIT(pending, level) ? ASSERT_LINE : CLEAR_LINE);
 }
