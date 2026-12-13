@@ -227,6 +227,7 @@ private:
 	void bus_error(uint8_t cause);
 	bool page_fault(uint32_t pte, uint8_t fc, bool write);
 	void cpu_reset_w(int state);
+	void cpu_halt_w(int state);
 	void update_irqs();
 	void set_irq(unsigned level, bool state);
 	template <unsigned L> void irq_w(int state) { set_irq(L, state); }
@@ -267,6 +268,7 @@ private:
 	bool m_vme_cycle;           // the CPU is master of a VME cycle
 	bool m_vme_berr, m_vme_bto;
 	uint8_t m_onboard_irq, m_vme_irq;
+	bool m_watchdog;            // a watchdog reset is on its way
 };
 
 uint16_t sun2_state::ram_r(offs_t offset)
@@ -1003,9 +1005,9 @@ void sun2_state::machine_start()
 }
 
 /*
-    Resets (Architecture Manual 4.6.1).  Power-on clears the system enable
-    register, which forces boot state, and the diagnostic register;
-    machine_reset() is that reset.
+    Resets (Architecture Manual 4.6.1).  Power-on and the watchdog clear the
+    system enable register, which forces boot state, and the diagnostic
+    register; machine_reset() is that reset.
 
     The 68010's RESET instruction resets I/O devices that have a reset
     input and leaves the system enable and diagnostic registers alone.
@@ -1031,8 +1033,20 @@ void sun2_state::cpu_reset_w(int state)
 	}
 }
 
+// The watchdog: a 68010 halted by a double bus fault is reset as at
+// power-on (Architecture Manual 4.6.1; 2/50 Engineering Manual 3.7.1).
+void sun2_state::cpu_halt_w(int state)
+{
+	if (!state || m_watchdog)
+		return;
+	logerror("sun2: double bus fault at %06x, watchdog reset\n", m_maincpu->pc());
+	m_watchdog = true;
+	machine().schedule_soft_reset();
+}
+
 void sun2_state::machine_reset()
 {
+	m_watchdog = false;
 	m_diagreg = 0;
 	m_sysenable = 0;
 	m_context = 0;
@@ -1050,6 +1064,7 @@ void sun2_state::sun2vme(machine_config &config)
 	/* basic machine hardware */
 	M68010(config, m_maincpu, 19.6608_MHz_XTAL / 2); // or 24_MHz_XTAL / 2 by jumper setting
 	m_maincpu->reset_cb().set(FUNC(sun2_state::cpu_reset_w));
+	m_maincpu->halt_cb().set(FUNC(sun2_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun2_state::sun2_mem);
 
 	RAM(config, RAM_TAG).set_default_size("2M").set_extra_options("4M,6M,8M").set_default_value(0x00);
@@ -1185,6 +1200,7 @@ void sun2_state::sun2mbus(machine_config &config)
 	/* basic machine hardware */
 	M68010(config, m_maincpu, 39.3216_MHz_XTAL / 4);
 	m_maincpu->reset_cb().set(FUNC(sun2_state::cpu_reset_w));
+	m_maincpu->halt_cb().set(FUNC(sun2_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun2_state::sun2_mem);
 
 	RAM(config, RAM_TAG).set_default_size("2M").set_extra_options("4M").set_default_value(0x00);
