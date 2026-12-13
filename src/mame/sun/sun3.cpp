@@ -629,7 +629,8 @@ uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 		if ((m_pagemap[entry] & PM_SYSMASK) && (fc < M68K_FC_SUPERVISOR_DATA))
 		{
 			bus_error(BE_PROTERR);
-			m_bInBusErr = true;
+			if (!machine().side_effects_disabled())
+				m_bInBusErr = true;
 			return 0xffffffff;
 		}
 
@@ -668,7 +669,8 @@ uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 		if (!machine().side_effects_disabled())
 			LOG("sun3: pagemap entry not valid! (PC=%x)\n", m_maincpu->pc());
 		bus_error(BE_INVALID);
-		m_bInBusErr = true;
+		if (!machine().side_effects_disabled())
+			m_bInBusErr = true;
 		return 0xffffffff;
 	}
 
@@ -786,7 +788,8 @@ void sun3_state::tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		{
 			LOG("sun3: write protect MMU error (PC=%x)\n", m_maincpu->pc());
 			bus_error(BE_PROTERR);
-			m_bInBusErr = true;
+			if (!machine().side_effects_disabled())
+				m_bInBusErr = true;
 			return;
 		}
 
@@ -823,7 +826,8 @@ void sun3_state::tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		if (!machine().side_effects_disabled())
 			LOG("sun3: pagemap entry not valid!\n");
 		bus_error(BE_INVALID);
-		m_bInBusErr = true;
+		if (!machine().side_effects_disabled())
+			m_bInBusErr = true;
 		return;
 	}
 
@@ -1955,6 +1959,7 @@ void sun3_state::machine_start()
 	m_fault_write = false;
 	save_item(NAME(m_fault_va));
 	save_item(NAME(m_fault_write));
+	save_item(NAME(m_bInBusErr));
 
 	// the MMU and system registers: without them a saved state restores
 	// with an empty segment map
