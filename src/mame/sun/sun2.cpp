@@ -153,6 +153,11 @@ namespace {
 #define PM_ACCESSED (0x00200000)    // accessed flag
 #define PM_MODIFIED (0x00100000)    // modified flag
 
+// bus error register (a set bit names the cause, except PAGEVALID)
+#define BE_PROTERR   (0x08)         // the page's protection bits refuse the access
+#define BE_TIMEOUT   (0x04)         // nothing answered the cycle
+#define BE_PAGEVALID (0x80)         // the page map entry was valid
+
 class sun2_state : public driver_device
 {
 public:
@@ -198,6 +203,8 @@ private:
 	uint16_t edlc_mmu_r(offs_t offset, uint16_t mem_mask);
 	void edlc_mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask);
 
+	void bus_error(uint8_t cause);
+	bool page_fault(uint32_t pte, uint8_t fc, bool write);
 	void update_irqs();
 	void set_irq(unsigned level, bool state);
 	template <unsigned L> void irq_w(int state) { set_irq(L, state); }
@@ -225,6 +232,11 @@ private:
 	uint16_t m_bw2_ctrl;
 	uint8_t m_ethernet_status;
 
+	uint8_t m_fc;               // function code of the access being translated
+	offs_t m_fault_va;          // and its virtual address and direction, for the bus error frame
+	bool m_fault_write;
+	bool m_dvma_cycle;          // the MMU is translating for a bus master, not the CPU
+	bool m_dvma_error;
 	uint8_t m_onboard_irq;
 };
 
@@ -311,11 +323,17 @@ uint16_t sun2_state::tl_mmu_r(uint8_t fc, offs_t offset, uint16_t mem_mask)
 	}
 
 	// it's translation time
+	m_fc = fc;
+	m_fault_va = offset << 1;
+	m_fault_write = false;
 	uint8_t context = (fc & 4) ? ((m_context >> 8) & 7) : (m_context & 7);
 	uint8_t pmeg = m_segmap[context][offset >> 14];
 	uint32_t entry = (pmeg << 4) + ((offset >> 10) & 0xf);
 
 	LOG("sun2: Context = %d, pmeg = %d, offset >> 14 = %x, entry = %d, page = %d\n", context, pmeg, offset >> 14, entry, (offset >> 10) & 0xf);
+
+	if (page_fault(m_pagemap[entry], fc, false))
+		return 0xffff;
 
 	if (m_pagemap[entry] & PM_VALID)
 	{
@@ -465,9 +483,15 @@ void sun2_state::tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem
 	}
 
 	// it's translation time
+	m_fc = fc;
+	m_fault_va = offset << 1;
+	m_fault_write = true;
 	uint8_t context = (fc & 4) ? ((m_context >> 8) & 7) : (m_context & 7);
 	uint8_t pmeg = m_segmap[context][offset >> 14];
 	uint32_t entry = (pmeg << 4) + ((offset >> 10) & 0xf);
+
+	if (page_fault(m_pagemap[entry], fc, true))
+		return;
 
 	if (m_pagemap[entry] & PM_VALID)
 	{
@@ -546,14 +570,71 @@ void sun2_state::ethernet_int_w(int state)
 	set_irq(3, BIT(m_ethernet_status, 0) && BIT(m_ethernet_status, 4));
 }
 
+// The 82586 reaches memory as a DVMA master: through the MMU in the system
+// context as supervisor data.  A fault on its cycle is not a CPU bus error.
 uint16_t sun2_state::edlc_mmu_r(offs_t offset, uint16_t mem_mask)
 {
-	return swapendian_int16(tl_mmu_r(M68K_FC_SUPERVISOR_DATA, offset, swapendian_int16(mem_mask)));
+	m_dvma_cycle = true;
+	uint16_t const data = swapendian_int16(tl_mmu_r(M68K_FC_SUPERVISOR_DATA, offset, swapendian_int16(mem_mask)));
+	m_dvma_cycle = false;
+	return data;
 }
 
 void sun2_state::edlc_mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 {
+	m_dvma_cycle = true;
 	tl_mmu_w(M68K_FC_SUPERVISOR_DATA, offset, swapendian_int16(data), swapendian_int16(mem_mask));
+	m_dvma_cycle = false;
+}
+
+// Raise a bus error for the CPU access in progress.  The MMU is outside the
+// 68010, so this takes the core's external-MMU path: the instruction is
+// abandoned and the frame carries the fault's address, direction and
+// function code, so a handler can fix the cause and rerun it.
+void sun2_state::bus_error(uint8_t cause)
+{
+	if (machine().side_effects_disabled())
+		return;
+
+	if (m_dvma_cycle)
+	{
+		m_dvma_error = true;
+		return;
+	}
+
+	m_buserror = cause;
+	m_maincpu->set_buserror_details(m_fault_va, m_fault_write ? 0 : 1, m_fc, true);
+}
+
+/*
+    Invalid page and protection errors (Architecture Manual 4.4, 5.6; 2/50
+    schematic sheet 3, U315).  The page map entry's protection field is,
+    from bit 30 down, supervisor read, write, execute, then user read,
+    write, execute; a set bit allows the access.  A data read needs read, a
+    write needs write, a program fetch needs execute.  The field is checked
+    whether or not the page is valid, so an invalid page can report a
+    protection error as well.  Accessed and modified are left alone on a
+    faulting cycle.  Returns true if the cycle faults.
+
+    Not checked here: accesses in MMU space (FC 3) and supervisor program
+    fetches in boot state, which never reach the map.
+*/
+bool sun2_state::page_fault(uint32_t pte, uint8_t fc, bool write)
+{
+	if (!BIT(fc, 0, 2))
+		return false;
+
+	bool const program = BIT(fc, 1);
+	unsigned const read_bit = BIT(fc, 2) ? 30 : 27;
+	bool const allowed = write ? (!program && BIT(pte, read_bit - 1)) : BIT(pte, program ? read_bit - 2 : read_bit);
+	bool const valid = pte & PM_VALID;
+	if (valid && allowed)
+		return false;
+
+	if (!machine().side_effects_disabled())
+		LOG("sun2: %s%s%s %06x FC %d pte %08x PC=%x\n", valid ? "" : "invalid page ", allowed ? "" : "protection ", write ? "write" : "read", m_fault_va, fc, pte, m_maincpu->pc());
+	bus_error((valid ? BE_PAGEVALID : 0) | (allowed ? 0 : BE_PROTERR));
+	return true;
 }
 
 /*
@@ -700,6 +781,10 @@ void sun2_state::machine_start()
 
 	m_ethernet_status = 0;
 
+	m_fc = 0;
+	m_fault_va = 0;
+	m_fault_write = false;
+	m_dvma_cycle = m_dvma_error = false;
 	m_onboard_irq = 0;
 }
 
@@ -709,6 +794,7 @@ void sun2_state::machine_reset()
 	m_sysenable = 0;
 	m_context = 0;
 	m_buserror = 0;
+	m_maincpu->set_emmu_enable(true);
 	memset(m_segmap, 0, sizeof(m_segmap));
 	memset(m_pagemap, 0, sizeof(m_pagemap));
 
