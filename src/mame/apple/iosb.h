@@ -112,7 +112,7 @@ private:
 	attotime m_scsi_stall_start;
 	bool m_scsi_stalled;
 
-	void turboscsi_stall();
+	void turboscsi_stall(bool write);
 
 	u16 mac_via_r(offs_t offset);
 	void mac_via_w(offs_t offset, u16 data, u16 mem_mask);

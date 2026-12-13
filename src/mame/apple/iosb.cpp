@@ -569,7 +569,7 @@ void iosb_base::turboscsi_w(offs_t offset, u8 data)
 
 u32 iosb_base::turboscsi_dma_r(offs_t offset, u32 mem_mask)
 {
-	if (mem_mask != 0xffffffff && mem_mask != 0xffff0000)
+	if (mem_mask != 0xffffffff && mem_mask != 0xffff0000 && mem_mask != 0xff000000)
 	{
 		fatalerror("IOSB: turboscsi_dma_r mem_mask not handled %08x\n", mem_mask);
 	}
@@ -583,7 +583,7 @@ u32 iosb_base::turboscsi_dma_r(offs_t offset, u32 mem_mask)
 	{
 		// The real DAFB simply holds off /DTACK here, we simulate that
 		// by rewinding and repeating the instruction until DRQ is asserted or, on the PowerPC, the access times out.
-		turboscsi_stall();
+		turboscsi_stall(false);
 		return 0xffff;
 	}
 	m_scsi_stalled = false;
@@ -602,7 +602,7 @@ u32 iosb_base::turboscsi_dma_r(offs_t offset, u32 mem_mask)
 		{
 			// The real DAFB simply holds off /DTACK here, we simulate that
 			// by rewinding and repeating the instruction until DRQ is asserted or, on the PowerPC, the access times out.
-			turboscsi_stall();
+			turboscsi_stall(false);
 			return 0xffff;
 		}
 		m_scsi_stalled = false;
@@ -613,6 +613,12 @@ u32 iosb_base::turboscsi_dma_r(offs_t offset, u32 mem_mask)
 	else if (mem_mask == 0xffff0000)
 	{
 		m_scsi_dma_result = m_ncr->dma16_swap_r()<<16;
+	}
+	else
+	{
+		// A byte read, as dma_w takes a byte write: Linux's mac_esp ends an
+		// odd-length PDMA read with one moveb.  Inferred from the write side.
+		m_scsi_dma_result = m_ncr->dma_r()<<24;
 	}
 	return m_scsi_dma_result;
 }
@@ -628,10 +634,10 @@ void iosb_base::turboscsi_dma_w(offs_t offset, u32 data, u32 mem_mask)
 
 	if (!m_drq)
 	{
-		RESTART_INSTRUCTION(m_maincpu);
-		m_maincpu->spin_until_time(attotime::from_usec(50));
+		turboscsi_stall(true);
 		return;
 	}
+	m_scsi_stalled = false;
 
 	if (mem_mask == 0xffffffff)
 	{
@@ -642,10 +648,10 @@ void iosb_base::turboscsi_dma_w(offs_t offset, u32 data, u32 mem_mask)
 		m_scsi_second_half = true;
 		if (!m_drq)
 		{
-			RESTART_INSTRUCTION(m_maincpu);
-			m_maincpu->spin_until_time(attotime::from_usec(50));
+			turboscsi_stall(true);
 			return;
 		}
+		m_scsi_stalled = false;
 		m_scsi_second_half = false;
 		m_ncr->dma16_swap_w(data & 0xffff);
 	}
@@ -663,17 +669,21 @@ void iosb_base::turboscsi_dma_w(offs_t offset, u32 data, u32 mem_mask)
 	}
 }
 
-void iosb_base::turboscsi_stall()
+// A pseudo-DMA access without DRQ waits for it: the real chip holds off the
+// bus cycle, simulated by repeating the access.  If DRQ doesn't come (the
+// target changed phase short of the transfer count, so the 53C96 never asks
+// for the rest), the access ends in a bus error and the driver takes the
+// residual count from the chip (Linux mac_esp's PDMA loop has exception table
+// entries for exactly this).  The 68040 timeout is not documented; 250 us is
+// the same guess as for the standalone DAFB's Turbo SCSI (dafb.cpp), long
+// against the gaps inside a transfer.
+void iosb_base::turboscsi_stall(bool write)
 {
-	auto *const ppc = dynamic_cast<ppc_device *>(&*m_maincpu);
-	if (!ppc)
-	{
-		RESTART_INSTRUCTION(m_maincpu);
-		m_maincpu->spin_until_time(attotime::from_usec(50));
+	if (machine().side_effects_disabled())
 		return;
-	}
 
-	const attotime timeout = attotime::from_usec(40);
+	auto *const ppc = dynamic_cast<ppc_device *>(&*m_maincpu);
+	const attotime timeout = attotime::from_usec(ppc ? 40 : 250);
 
 	if (!m_scsi_stalled)
 	{
@@ -686,12 +696,29 @@ void iosb_base::turboscsi_stall()
 	{
 		m_scsi_stalled = false;
 		m_scsi_second_half = false;
-		ppc->bus_error();
+		if (ppc)
+		{
+			ppc->bus_error();
+		}
+		else if (auto *const musashi = dynamic_cast<m68000_musashi_device *>(&*m_maincpu))
+		{
+			logerror("%s: Turbo SCSI pseudo-DMA %s timed out waiting for DRQ\n",
+					machine().describe_context(), write ? "write" : "read");
+			musashi->set_buserror_details(0x50010100, write ? 0 : 1, musashi->get_fc(), true);
+		}
 		return;
 	}
 
-	ppc->retry_access();
-	ppc->spin_until_time(std::min(attotime::from_usec(50), timeout - stalled));
+	if (ppc)
+	{
+		ppc->retry_access();
+		ppc->spin_until_time(std::min(attotime::from_usec(50), timeout - stalled));
+	}
+	else
+	{
+		RESTART_INSTRUCTION(m_maincpu);
+		m_maincpu->spin_until_time(attotime::from_usec(50));
+	}
 }
 
 void iosb_base::scsi_drq_w(int state)
