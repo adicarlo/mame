@@ -1060,7 +1060,13 @@ void i82586_base_device::send_complete_cb(int result)
 {
 	// always turn on the heartbeat indicator status after a successful transmit; not
 	// strictly correct, but allows one InterPro 2000 diagnostic to pass
-	cu_complete(result ? (CB_OK | CB_S6) : CB_S9);
+	//
+	// A failed send (no network attached) is reported as lost carrier sense:
+	// with Transmit On No Carrier Sense disabled (Ethernet mode), status bit
+	// 10 "also indicates unsuccessful transmission" (82586 Reference Manual,
+	// p. 37; 82596 data sheet, p. 45). Bit 9, lost CTS, is for a CTS input
+	// that goes inactive during transmission.
+	cu_complete(result ? (CB_OK | CB_S6) : CB_S10);
 }
 
 bool i82586_device::cu_tdreflect()
