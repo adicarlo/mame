@@ -220,6 +220,9 @@ private:
 	void update_irqs();
 	void set_irq(unsigned level, bool state);
 	template <unsigned L> void irq_w(int state) { set_irq(L, state); }
+	template <unsigned L> void vme_irq_w(int state);
+	uint8_t iack_r(offs_t offset);
+	void cpu_space_map(address_map &map) ATTR_COLD;
 	void vmetype2space_vme_map(address_map &map) ATTR_COLD;
 	void vmetype3space_vme_map(address_map &map) ATTR_COLD;
 
@@ -253,7 +256,7 @@ private:
 	bool m_dvma_error;
 	bool m_vme_cycle;           // the CPU is master of a VME cycle
 	bool m_vme_berr, m_vme_bto;
-	uint8_t m_onboard_irq;
+	uint8_t m_onboard_irq, m_vme_irq;
 };
 
 uint16_t sun2_state::ram_r(offs_t offset)
@@ -710,12 +713,13 @@ bool sun2_state::page_fault(uint32_t pte, uint8_t fc, bool write)
 
 /*
     Interrupts (Engineering Manual 2.4; Architecture Manual 4.5).  On-board
-    sources are autovectored.  System enable bits 1-3 request levels 1-3
-    from software, and bit 6 (EN.INT) gates every level, 7 included.
+    sources are autovectored; a VME card at the same level shares the line
+    and gives a vector.  System enable bits 1-3 request levels 1-3 from
+    software, and bit 6 (EN.INT) gates every level, 7 included.
 */
 void sun2_state::update_irqs()
 {
-	uint8_t const pending = BIT(m_sysenable, 6) ? (m_onboard_irq | (m_sysenable & 0x0e)) : 0;
+	uint8_t const pending = BIT(m_sysenable, 6) ? (m_onboard_irq | m_vme_irq | (m_sysenable & 0x0e)) : 0;
 	for (unsigned level = 1; level <= 7; level++)
 		m_maincpu->set_input_line(INPUT_LINE_IRQ0 + level, BIT(pending, level) ? ASSERT_LINE : CLEAR_LINE);
 }
@@ -727,6 +731,41 @@ void sun2_state::set_irq(unsigned level, bool state)
 	else
 		m_onboard_irq &= ~(1U << level);
 	update_irqs();
+}
+
+template <unsigned L> void sun2_state::vme_irq_w(int state)
+{
+	if (!state)
+		m_vme_irq |= 1U << L;
+	else
+		m_vme_irq &= ~(1U << L);
+	update_irqs();
+}
+
+// Interrupt acknowledge (Engineering Manual 3.14.7): if a VME card is
+// requesting at the level, the board runs a VME IACK cycle and the card
+// gives the vector; otherwise the level is autovectored.  A VME request
+// takes precedence over an on-board one at the same level (PAL A105).
+// If no card answers, the cycle times out (spurious interrupt).
+uint8_t sun2_state::iack_r(offs_t offset)
+{
+	unsigned const level = offset & 7;
+	if (machine().side_effects_disabled() || !m_vme || !BIT(m_vme_irq, level))
+		return m68000_base_device::autovector(level);
+
+	uint32_t const vector = m_vme->space(vme::IACK).read_dword(level << 1);
+	if (!m_vme->iackin_r())
+	{
+		m_vme->iackout_w(1);
+		LOG("sun2: VME IACK level %u: no response\n", level);
+		return 0x18;
+	}
+	return uint8_t(vector);
+}
+
+void sun2_state::cpu_space_map(address_map &map)
+{
+	map(0xfffff0, 0xffffff).r(FUNC(sun2_state::iack_r)).umask16(0x00ff);
 }
 
 void sun2_state::sun2_mem(address_map &map)
@@ -868,7 +907,7 @@ void sun2_state::machine_start()
 	m_fault_write = false;
 	m_dvma_cycle = m_dvma_error = false;
 	m_vme_cycle = m_vme_berr = m_vme_bto = false;
-	m_onboard_irq = 0;
+	m_onboard_irq = m_vme_irq = 0;
 }
 
 void sun2_state::machine_reset()
@@ -949,10 +988,18 @@ void sun2_state::vme(machine_config &config, unsigned slots)
 	VME(config, m_vme);
 	m_vme->berr().set([this] (int state) { if (!state && m_vme_cycle) m_vme_berr = true; });
 	m_vme->bto().set([this] (int state) { if (!state && m_vme_cycle) m_vme_bto = true; });
+	m_vme->irq<1>().set(FUNC(sun2_state::vme_irq_w<1>));
+	m_vme->irq<2>().set(FUNC(sun2_state::vme_irq_w<2>));
+	m_vme->irq<3>().set(FUNC(sun2_state::vme_irq_w<3>));
+	m_vme->irq<4>().set(FUNC(sun2_state::vme_irq_w<4>));
+	m_vme->irq<5>().set(FUNC(sun2_state::vme_irq_w<5>));
+	m_vme->irq<6>().set(FUNC(sun2_state::vme_irq_w<6>));
+	m_vme->irq<7>().set(FUNC(sun2_state::vme_irq_w<7>));
 
 	for (unsigned i = 1; i <= slots; i++)
 		VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), vme_cards, nullptr, false);
 
+	m_maincpu->set_addrmap(m68000_base_device::AS_CPU_SPACE, &sun2_state::cpu_space_map);
 	subdevice<address_map_bank_device>("type2")->set_map(&sun2_state::vmetype2space_vme_map);
 	subdevice<address_map_bank_device>("type3")->set_map(&sun2_state::vmetype3space_vme_map);
 }
