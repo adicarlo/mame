@@ -1065,6 +1065,16 @@ void sun2_state::machine_start()
 	m_ram_size = m_ram->size();
 	m_ram_size_words = m_ram_size >> 1;
 
+	// Both channels of the keyboard and mouse SCC have CTS- and DCD-
+	// grounded, so they read as asserted (2/50 schematic sheet 6, U600 pins
+	// 18, 19, 22 and 21; the 2/120 video board's U1902 is wired the same).
+	// SYNC- is not connected.
+	z80scc_device &scc1(*subdevice<z80scc_device>(SCC1_TAG));
+	scc1.ctsa_w(0);
+	scc1.dcda_w(0);
+	scc1.ctsb_w(0);
+	scc1.dcdb_w(0);
+
 	m_bw2_ctrl = 0;
 	m_video_irq = false;
 
