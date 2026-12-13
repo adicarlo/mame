@@ -1093,8 +1093,9 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 	// current buffer position and bytes remaining (excluding fcs)
 	int position = 0, remaining = length - 4;
 
-	// set busy status
-	m_space->write_dword(m_rfd, rfd_cs | RFD_B);
+	// set busy status: the whole status word is written, so completion and
+	// error bits left from an earlier use of this rfd are cleared
+	m_space->write_dword(m_rfd, (rfd_cs & ~0xffffU) | RFD_B);
 
 	LOG("ru_execute receiving %d bytes into rfd 0x%08x\n", length, m_rfd);
 
@@ -1225,6 +1226,15 @@ void i82586_device::ru_complete(const u16 status)
 		{
 			// advance to next rfd
 			m_rfd = m_scb_base + m_space->read_word(m_rfd + 4);
+
+			// and set it up for reception: busy set, completion and error
+			// bits cleared in one write ("The C and B bits are set in one
+			// operation", "SET UP RFD means: Prepare the next RFD for frame
+			// reception", 82586 reference manual pp. 17, 19).  A driver
+			// that polls C without clearing it (Sun boot.sun3) stops here
+			// instead of taking stale frames again.
+			if (!(rfd_cs & RFD_S))
+				m_space->write_word(m_rfd, RFD_B);
 		}
 		else
 		{
