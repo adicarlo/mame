@@ -226,6 +226,7 @@ private:
 	bool vme_slave(offs_t va, bool write, uint16_t &data, uint16_t mem_mask);
 	void bus_error(uint8_t cause);
 	bool page_fault(uint32_t pte, uint8_t fc, bool write);
+	void cpu_reset_w(int state);
 	void update_irqs();
 	void set_irq(unsigned level, bool state);
 	template <unsigned L> void irq_w(int state) { set_irq(L, state); }
@@ -1001,6 +1002,35 @@ void sun2_state::machine_start()
 	}
 }
 
+/*
+    Resets (Architecture Manual 4.6.1).  Power-on clears the system enable
+    register, which forces boot state, and the diagnostic register;
+    machine_reset() is that reset.
+
+    The 68010's RESET instruction resets I/O devices that have a reset
+    input and leaves the system enable and diagnostic registers alone.
+    Here that is the Ethernet interface and, with the board as the VMEbus
+    reset master, the cards on the bus (2/50 Engineering Manual 2.5.5; the
+    master setting is taken to be the usual one for the board in slot 1).
+*/
+void sun2_state::cpu_reset_w(int state)
+{
+	if (!state)
+		return;
+	logerror("sun2: RESET instruction at %06x\n", m_maincpu->pc());
+	if (m_edlc.found())
+		ethernet_w(0);
+	if (m_vme.found())
+	{
+		for (device_t &slot : m_vme->subdevices())
+		{
+			device_slot_interface *const intf = dynamic_cast<device_slot_interface *>(&slot);
+			if (intf && intf->get_card_device())
+				intf->get_card_device()->reset();
+		}
+	}
+}
+
 void sun2_state::machine_reset()
 {
 	m_diagreg = 0;
@@ -1019,6 +1049,7 @@ void sun2_state::sun2vme(machine_config &config)
 {
 	/* basic machine hardware */
 	M68010(config, m_maincpu, 19.6608_MHz_XTAL / 2); // or 24_MHz_XTAL / 2 by jumper setting
+	m_maincpu->reset_cb().set(FUNC(sun2_state::cpu_reset_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun2_state::sun2_mem);
 
 	RAM(config, RAM_TAG).set_default_size("2M").set_extra_options("4M,6M,8M").set_default_value(0x00);
@@ -1153,6 +1184,7 @@ void sun2_state::sun2mbus(machine_config &config)
 {
 	/* basic machine hardware */
 	M68010(config, m_maincpu, 39.3216_MHz_XTAL / 4);
+	m_maincpu->reset_cb().set(FUNC(sun2_state::cpu_reset_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun2_state::sun2_mem);
 
 	RAM(config, RAM_TAG).set_default_size("2M").set_extra_options("4M").set_default_value(0x00);
