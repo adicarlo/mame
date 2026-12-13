@@ -362,6 +362,7 @@ private:
 	void ie(machine_config &config) ATTR_COLD;
 	void cpu_reset_w(int state);
 	void cpu_halt_w(int state);
+	void eeprom_3200_init(nvram_device &nvram, void *data, size_t size);
 	void onboard_scsi(machine_config &config) ATTR_COLD;
 	void sun3_base(machine_config &config) ATTR_COLD;
 	void sun3_3004(machine_config &config, unsigned slots, char const *memslots, char const *scsi = "sun_si") ATTR_COLD;
@@ -2034,6 +2035,7 @@ void sun3_state::machine_reset()
 
 	if (m_sbc)
 		scsictrl_w(0);
+
 }
 
 // 5380, UDC and their DMA path (see scsictrl_r)
@@ -2428,6 +2430,23 @@ void sun3_state::sun3_260(machine_config &config)
 	ie(config);
 
 	SUN_BWTWO(config.replace(), m_bwtwo, 1600, 1280);
+	subdevice<nvram_device>("nvram")->set_custom_handler(FUNC(sun3_state::eeprom_3200_init));
+}
+
+// A blank 3/260 EEPROM selects a 1152 x 900 screen, which the 1600 x 1280
+// frame buffer on the 3200 board then shows sheared.  Start it with the
+// factory screen settings for the 3/260 and 3/280 from the PROM User's
+// Manual (800-1736-10, table 10-1): screen size 0x13 (1600 x 1280, "Hi
+// Res - Sun-3/200 Series") and the high resolution console's 80 columns
+// and 34 rows.  The EEPROM is a 32-bit big-endian share, so its bytes are
+// addressed through BYTE4_XOR_BE.
+void sun3_state::eeprom_3200_init(nvram_device &nvram, void *data, size_t size)
+{
+	u8 *const eeprom = reinterpret_cast<u8 *>(data);
+	std::fill_n(eeprom, size, 0);
+	eeprom[BYTE4_XOR_BE(0x016)] = 0x13;     // monitor screen size
+	eeprom[BYTE4_XOR_BE(0x050)] = 0x50;     // high res columns
+	eeprom[BYTE4_XOR_BE(0x051)] = 0x22;     // high res rows
 }
 
 void sun3_state::sun3_50(machine_config &config)
