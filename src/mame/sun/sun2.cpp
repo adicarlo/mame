@@ -198,6 +198,10 @@ private:
 	uint16_t edlc_mmu_r(offs_t offset, uint16_t mem_mask);
 	void edlc_mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask);
 
+	void update_irqs();
+	void set_irq(unsigned level, bool state);
+	template <unsigned L> void irq_w(int state) { set_irq(L, state); }
+
 	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 
 	void mbustype0space_map(address_map &map) ATTR_COLD;
@@ -220,6 +224,8 @@ private:
 	uint32_t m_ram_size, m_ram_size_words;
 	uint16_t m_bw2_ctrl;
 	uint8_t m_ethernet_status;
+
+	uint8_t m_onboard_irq;
 };
 
 uint16_t sun2_state::ram_r(offs_t offset)
@@ -527,23 +533,16 @@ void sun2_state::ethernet_w(uint8_t data)
 	m_edlc->ca(BIT(data, 5));
 
 	m_ethernet_status = (data & 0xf0) | (m_ethernet_status & 0x0f);
-	m_maincpu->set_input_line(M68K_IRQ_3, BIT(m_ethernet_status, 0) && BIT(m_ethernet_status, 4) ? ASSERT_LINE : CLEAR_LINE);
+	set_irq(3, BIT(m_ethernet_status, 0) && BIT(m_ethernet_status, 4));
 }
 
 void sun2_state::ethernet_int_w(int state)
 {
 	if (state)
-	{
 		m_ethernet_status |= 0x01;
-		if (BIT(m_ethernet_status, 4))
-			m_maincpu->set_input_line(M68K_IRQ_3, ASSERT_LINE);
-	}
 	else
-	{
 		m_ethernet_status &= 0xfe;
-		if (BIT(m_ethernet_status, 4))
-			m_maincpu->set_input_line(M68K_IRQ_3, CLEAR_LINE);
-	}
+	set_irq(3, BIT(m_ethernet_status, 0) && BIT(m_ethernet_status, 4));
 }
 
 uint16_t sun2_state::edlc_mmu_r(offs_t offset, uint16_t mem_mask)
@@ -554,6 +553,23 @@ uint16_t sun2_state::edlc_mmu_r(offs_t offset, uint16_t mem_mask)
 void sun2_state::edlc_mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 {
 	tl_mmu_w(M68K_FC_SUPERVISOR_DATA, offset, swapendian_int16(data), swapendian_int16(mem_mask));
+}
+
+// Interrupts (Engineering Manual 2.4).  On-board sources are autovectored.
+void sun2_state::update_irqs()
+{
+	uint8_t const pending = m_onboard_irq;
+	for (unsigned level = 1; level <= 7; level++)
+		m_maincpu->set_input_line(INPUT_LINE_IRQ0 + level, BIT(pending, level) ? ASSERT_LINE : CLEAR_LINE);
+}
+
+void sun2_state::set_irq(unsigned level, bool state)
+{
+	if (state)
+		m_onboard_irq |= 1U << level;
+	else
+		m_onboard_irq &= ~(1U << level);
+	update_irqs();
 }
 
 void sun2_state::sun2_mem(address_map &map)
@@ -678,6 +694,8 @@ void sun2_state::machine_start()
 	m_bw2_ctrl = 0;
 
 	m_ethernet_status = 0;
+
+	m_onboard_irq = 0;
 }
 
 void sun2_state::machine_reset()
@@ -723,19 +741,19 @@ void sun2_state::sun2vme(machine_config &config)
 
 	am9513a_device &timer(AM9513A(config, "timer", 19.6608_MHz_XTAL / 4));
 	timer.fout_cb().set("timer", FUNC(am9513_device::gate1_w));
-	timer.out1_cb().set_inputline(m_maincpu, M68K_IRQ_7);
+	timer.out1_cb().set(FUNC(sun2_state::irq_w<7>));
 	timer.out2_cb().set("irq5", FUNC(input_merger_device::in_w<0>));
 	timer.out3_cb().set("irq5", FUNC(input_merger_device::in_w<1>));
 	timer.out4_cb().set("irq5", FUNC(input_merger_device::in_w<2>));
 	timer.out5_cb().set("irq5", FUNC(input_merger_device::in_w<3>));
 
-	INPUT_MERGER_ANY_HIGH(config, "irq5").output_handler().set_inputline(m_maincpu, M68K_IRQ_5); // 74LS05 open collectors
+	INPUT_MERGER_ANY_HIGH(config, "irq5").output_handler().set(FUNC(sun2_state::irq_w<5>)); // 74LS05 open collectors
 
 	SCC8530(config, SCC1_TAG, 19.6608_MHz_XTAL / 4);
 	scc8530_device& scc2(SCC8530(config, SCC2_TAG, 19.6608_MHz_XTAL / 4));
 	scc2.out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
 	scc2.out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
-	scc2.out_int_callback().set_inputline(m_maincpu, M68K_IRQ_6);
+	scc2.out_int_callback().set(FUNC(sun2_state::irq_w<6>));
 
 	rs232_port_device &rs232a(RS232_PORT(config, RS232A_TAG, default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxa_w));
@@ -775,19 +793,19 @@ void sun2_state::sun2mbus(machine_config &config)
 
 	am9513a_device &timer(AM9513A(config, "timer", 39.3216_MHz_XTAL / 8));
 	timer.fout_cb().set("timer", FUNC(am9513_device::gate1_w));
-	timer.out1_cb().set_inputline(m_maincpu, M68K_IRQ_7);
+	timer.out1_cb().set(FUNC(sun2_state::irq_w<7>));
 	timer.out2_cb().set("irq5", FUNC(input_merger_device::in_w<0>));
 	timer.out3_cb().set("irq5", FUNC(input_merger_device::in_w<1>));
 	timer.out4_cb().set("irq5", FUNC(input_merger_device::in_w<2>));
 	timer.out5_cb().set("irq5", FUNC(input_merger_device::in_w<3>));
 
-	INPUT_MERGER_ANY_HIGH(config, "irq5").output_handler().set_inputline(m_maincpu, M68K_IRQ_5); // 74LS05 open collectors
+	INPUT_MERGER_ANY_HIGH(config, "irq5").output_handler().set(FUNC(sun2_state::irq_w<5>)); // 74LS05 open collectors
 
 	SCC8530(config, SCC1_TAG, 39.3216_MHz_XTAL / 8);
 	scc8530_device& scc2(SCC8530(config, SCC2_TAG, 39.3216_MHz_XTAL / 8));
 	scc2.out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
 	scc2.out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
-	scc2.out_int_callback().set_inputline(m_maincpu, M68K_IRQ_6);
+	scc2.out_int_callback().set(FUNC(sun2_state::irq_w<6>));
 
 	rs232_port_device &rs232a(RS232_PORT(config, RS232A_TAG, default_rs232_devices, nullptr));
 	rs232a.rxd_handler().set(SCC2_TAG, FUNC(z80scc_device::rxa_w));
