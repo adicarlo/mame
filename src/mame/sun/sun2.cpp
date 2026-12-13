@@ -160,6 +160,8 @@ namespace {
 #define PM_MODIFIED (0x00100000)    // modified flag
 
 // bus error register (a set bit names the cause, except PAGEVALID)
+#define BE_PARERRL   (0x01)         // parity error in the low byte of an earlier memory read
+#define BE_PARERRU   (0x02)         // and in the high byte
 #define BE_PROTERR   (0x08)         // the page's protection bits refuse the access
 #define BE_TIMEOUT   (0x04)         // nothing answered the cycle
 #define BE_VMEBERR   (0x40)         // a VME slave ended the cycle with BERR* (2/50 schematic sheet 5; the manuals call the bit reserved)
@@ -206,7 +208,7 @@ private:
 	uint16_t video_ctrl_r();
 	void video_vblank_w(int state);
 	void video_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
-	uint16_t ram_r(offs_t offset);
+	uint16_t ram_r(offs_t offset, uint16_t mem_mask = ~0);
 	void ram_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
 	uint8_t ethernet_r();
 	void ethernet_w(uint8_t data);
@@ -226,6 +228,7 @@ private:
 	void vme_slave_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	bool vme_slave(offs_t va, bool write, uint16_t &data, uint16_t mem_mask);
 	void bus_error(uint8_t cause);
+	bool parity_abort(uint32_t pte, uint8_t fc);
 	bool page_fault(uint32_t pte, uint8_t fc, bool write);
 	void cpu_reset_w(int state);
 	void cpu_halt_w(int state);
@@ -258,6 +261,8 @@ private:
 	uint8_t m_segmap[8][512];
 	uint32_t m_pagemap[4097];
 	uint32_t m_ram_size, m_ram_size_words;
+	std::unique_ptr<uint8_t []> m_parity_bad; // per RAM word: bit 0 the low byte holds wrong parity, bit 1 the high byte
+	uint8_t m_parerr;           // the parity error flip-flops, as bus error register bits
 	uint16_t m_bw2_ctrl;
 	bool m_video_irq;           // the video interrupt flip-flop
 	uint8_t m_ethernet_status;
@@ -274,15 +279,52 @@ private:
 	bool m_watchdog;            // a watchdog reset is on its way
 };
 
-uint16_t sun2_state::ram_r(offs_t offset)
+/*
+    Main memory parity (2/50 Engineering Manual 3.12.4, Architecture Manual
+    4.4 and 4.5).  Each byte has a parity bit.  A write stores odd parity
+    while EN.PAR (system enable bit 0) is set and even parity, which is
+    wrong, while it is clear; that is how software tests the checker.  So
+    all that has to be kept for a byte is whether it was last written with
+    EN.PAR clear.
+
+    A read of a byte with wrong parity sets that byte's error flip-flop,
+    provided EN.PARERR (bit 4) is set; clear, it holds both flip-flops
+    reset.  The error is found too late to stop the read.  Instead the
+    CPU's next cycle that can take a bus error is aborted (see
+    parity_abort), wherever it points.  Only page type 0 memory has parity;
+    the 2/50 frame buffer has none.
+
+    The parity RAM's power-on contents are undefined, and software writes
+    all of memory before it enables checking.  Here it starts out good.
+
+    Inferred: a byte read checks only that byte; a parity error on a DVMA
+    read aborts the bus master's cycle (Architecture Manual 7) and is not
+    reported to the CPU as well.
+*/
+uint16_t sun2_state::ram_r(offs_t offset, uint16_t mem_mask)
 {
-	if (offset < m_ram_size_words) return m_ram_ptr[offset];
-	return 0xffff;
+	if (offset >= m_ram_size_words)
+		return 0xffff;
+
+	if (BIT(m_sysenable, 4) && !machine().side_effects_disabled())
+	{
+		uint8_t const bad = m_parity_bad[offset] & ((ACCESSING_BITS_0_7 ? BE_PARERRL : 0) | (ACCESSING_BITS_8_15 ? BE_PARERRU : 0));
+		if (bad && m_dvma_cycle)
+			m_dvma_error = true;
+		else
+			m_parerr |= bad;
+	}
+	return m_ram_ptr[offset];
 }
 
 void sun2_state::ram_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 {
-	if (offset < m_ram_size_words) COMBINE_DATA(&m_ram_ptr[offset]);
+	if (offset < m_ram_size_words)
+	{
+		COMBINE_DATA(&m_ram_ptr[offset]);
+		uint8_t const written = (ACCESSING_BITS_0_7 ? BE_PARERRL : 0) | (ACCESSING_BITS_8_15 ? BE_PARERRU : 0);
+		m_parity_bad[offset] = (m_parity_bad[offset] & ~written) | (BIT(m_sysenable, 0) ? 0 : written);
+	}
 
 	// Copy mode (Architecture Manual 6.2; 2/50 schematic sheet 16, U1623):
 	// with COPYEN set, a write whose A17-A22 match the register's base
@@ -373,7 +415,7 @@ uint16_t sun2_state::tl_mmu_r(uint8_t fc, offs_t offset, uint16_t mem_mask)
 
 	LOG("sun2: Context = %d, pmeg = %d, offset >> 14 = %x, entry = %d, page = %d\n", context, pmeg, offset >> 14, entry, (offset >> 10) & 0xf);
 
-	if (page_fault(m_pagemap[entry], fc, false))
+	if (parity_abort(m_pagemap[entry], fc) || page_fault(m_pagemap[entry], fc, false))
 		return 0xffff;
 
 	if (m_pagemap[entry] & PM_VALID)
@@ -481,6 +523,8 @@ void sun2_state::tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem
 				case 7:
 					LOG("sun2: Write %04x to system enable\n", data);
 					COMBINE_DATA(&m_sysenable);
+					if (!BIT(m_sysenable, 4))
+						m_parerr = 0;
 					update_irqs();
 					return;
 			}
@@ -531,7 +575,7 @@ void sun2_state::tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem
 	uint8_t pmeg = m_segmap[context][offset >> 14];
 	uint32_t entry = (pmeg << 4) + ((offset >> 10) & 0xf);
 
-	if (page_fault(m_pagemap[entry], fc, true))
+	if (parity_abort(m_pagemap[entry], fc) || page_fault(m_pagemap[entry], fc, true))
 		return;
 
 	if (m_pagemap[entry] & PM_VALID)
@@ -837,6 +881,24 @@ void sun2_state::bus_error(uint8_t cause)
 	m_maincpu->set_buserror_details(m_fault_va, m_fault_write ? 0 : 1, m_fc, true);
 }
 
+// A parity error left by an earlier memory read aborts this cycle instead:
+// the bus error register takes the flip-flops, which are then cleared.  The
+// faulting address is this cycle's and says nothing about where the bad
+// byte was.  Cycles that cannot take a bus error (MMU space, boot-state
+// program fetches) never get here, and the error waits for one that can.
+// Returns true if the cycle is aborted.
+bool sun2_state::parity_abort(uint32_t pte, uint8_t fc)
+{
+	if (!m_parerr || m_dvma_cycle || BIT(fc, 0, 2) == 3 || machine().side_effects_disabled())
+		return false;
+
+	uint8_t const cause = m_parerr | ((pte & PM_VALID) ? BE_PAGEVALID : 0);
+	logerror("sun2: parity error (bus error register %02x) aborts the %s at %06x FC %d PC=%x\n", cause, m_fault_write ? "write" : "read", m_fault_va, fc, m_maincpu->pc());
+	m_parerr = 0;
+	bus_error(cause);
+	return true;
+}
+
 /*
     Invalid page and protection errors (Architecture Manual 4.4, 5.6; 2/50
     schematic sheet 3, U315).  The page map entry's protection field is,
@@ -1064,6 +1126,8 @@ void sun2_state::machine_start()
 	m_ram_ptr = (uint16_t *)m_ram->pointer();
 	m_ram_size = m_ram->size();
 	m_ram_size_words = m_ram_size >> 1;
+	m_parity_bad = make_unique_clear<uint8_t []>(m_ram_size_words);
+	m_parerr = 0;
 
 	// Both channels of the keyboard and mouse SCC have CTS- and DCD-
 	// grounded, so they read as asserted (2/50 schematic sheet 6, U600 pins
@@ -1156,6 +1220,7 @@ void sun2_state::machine_reset()
 	m_onboard_irq &= ~(1U << 4);
 	m_diagreg = 0;
 	m_sysenable = 0;
+	m_parerr = 0;
 	m_maincpu->set_emmu_enable(true);
 
 	if (m_edlc.found())
