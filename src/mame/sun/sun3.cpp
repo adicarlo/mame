@@ -363,6 +363,7 @@ private:
 	void cpu_reset_w(int state);
 	void cpu_halt_w(int state);
 	void eeprom_3200_init(nvram_device &nvram, void *data, size_t size);
+	void idprom_mac();
 	void onboard_scsi(machine_config &config) ATTR_COLD;
 	void sun3_base(machine_config &config) ATTR_COLD;
 	void sun3_3004(machine_config &config, unsigned slots, char const *memslots, char const *scsi = "sun_si") ATTR_COLD;
@@ -2036,6 +2037,36 @@ void sun3_state::machine_reset()
 	if (m_sbc)
 		scsictrl_w(0);
 
+	idprom_mac();
+}
+
+// The PROM and the OS take the Ethernet address from the IDPROM (bytes 2-7,
+// with byte 15 the XOR checksum of bytes 0-14) and load it into the
+// Ethernet chip.  A "mac" in the machine's network configuration replaces
+// the IDPROM's, so several emulated machines can share a network with the
+// stock IDPROM dump.  The configuration is loaded before the first reset;
+// with none, the interface's address is still all zeros and the IDPROM is
+// left alone.  Once the chip has been set up, its address is the IDPROM's,
+// and that is what is saved back to the configuration.
+void sun3_state::idprom_mac()
+{
+	device_network_interface *nic = nullptr;
+	if (m_edlc.found())
+		nic = m_edlc.target();
+	else if (m_lance.found())
+		nic = m_lance.target();
+	if (!nic)
+		return;
+
+	auto const &mac = nic->get_mac();
+	if (std::all_of(mac.begin(), mac.end(), [] (u8 b) { return b == 0; }))
+		return;
+
+	std::copy(mac.begin(), mac.end(), &m_idprom_ptr[2]);
+	u8 sum = 0;
+	for (int i = 0; i < 15; i++)
+		sum ^= m_idprom_ptr[i];
+	m_idprom_ptr[15] = sum;
 }
 
 // 5380, UDC and their DMA path (see scsictrl_r)
