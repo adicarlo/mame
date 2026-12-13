@@ -248,17 +248,13 @@ int i82586_base_device::recv_start_cb(u8 *buf, int length)
 
 	switch (m_ru_state)
 	{
-	case RU_IDLE:
-	case RU_SUSPENDED:
-		// discard all frames
-		break;
-
 	case RU_READY:
 		return recv_start(buf, length);
 
 	default:
-		// no resources
-		// TODO: accumulate statistics
+		// idle, suspended or no resources: the frame is discarded, but
+		// still counted in the SCB error counters
+		ru_discard(buf, length);
 		break;
 	}
 
@@ -1137,8 +1133,7 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 		LOGMASKED(LOG_FRAMES, "ru_execute crc error computed 0x%08x stored 0x%08x\n",
 			compute_crc(buf, length - 4, cfg_crc16()), get_u32le(&buf[length - 4]));
 
-		// increment crc error count
-		m_space->write_word(m_scb_address + 8, m_space->read_word(m_scb_address + 8) + 1);
+		count_error(8);
 
 		status |= RFD_S_CRC;
 	}
@@ -1222,8 +1217,7 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 		// set buffer exhausted status
 		status |= RFD_S_BUFFER;
 
-		// increment resource error count
-		m_space->write_word(m_scb_address + 12, m_space->read_word(m_scb_address + 12) + 1);
+		count_error(12);
 	}
 	else
 		// set frame received status
@@ -1234,6 +1228,35 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 		status |= RFD_OK;
 
 	return status;
+}
+
+// The SCB error counters (reference manual 210891, pp. 5-6, 2.3.1):
+// CRCERRS (+8) and ALNERRS (+10) count bad frames in every RU state,
+// RSCERRS (+12) good frames lost for want of resources, OVRNERRS (+14)
+// frames lost to a busy system bus.  Each counts only frames addressed to
+// this station, and sticks at ffff ("the counters do not wrap around to
+// zero").  Alignment errors and overruns can't happen here: frames arrive
+// whole and DMA never waits.
+void i82586_device::count_error(int offset)
+{
+	u16 const n = m_space->read_word(m_scb_address + offset);
+	if (n != 0xffff)
+		m_space->write_word(m_scb_address + offset, n + 1);
+}
+
+// A frame arrived while the receive unit was not ready.  A bad CRC counts
+// in any state; a good frame counts as a resource error only in No
+// Resources ("This counter is updated only if the RU is in the No
+// Resources state"); in Idle and Suspended it is dropped uncounted.
+void i82586_device::ru_discard(u8 *buf, int length)
+{
+	if (!address_filter(buf))
+		return;
+
+	if (~compute_crc(buf, length, cfg_crc16()) != FCS_RESIDUE)
+		count_error(8);
+	else if (m_ru_state == RU_NR)
+		count_error(12);
 }
 
 // Set up the current rfd for reception: busy set, completion and error

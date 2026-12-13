@@ -198,6 +198,8 @@ protected:
 	virtual void ru_complete(const u16 status) = 0;
 	// prepare the current rfd for reception (RU Start and Resume)
 	virtual void ru_setup() {}
+	// a frame arrived while the receive unit was not ready
+	virtual void ru_discard(u8 *buf, int length) {}
 
 	// helpers
 	void set_irq(bool irq);
@@ -289,6 +291,10 @@ protected:
 	virtual u16 ru_execute(u8 *buf, int length) override;
 	virtual void ru_complete(const u16 status) override;
 	virtual void ru_setup() override;
+	virtual void ru_discard(u8 *buf, int length) override;
+
+	// add one to an SCB error counter, which sticks at ffff
+	void count_error(int offset);
 
 	// helpers
 	virtual u32 address(u32 base, int offset, int address) override { return m_scb_base + m_space->read_word(base + offset); }
