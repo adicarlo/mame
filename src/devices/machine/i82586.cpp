@@ -379,6 +379,10 @@ void i82586_base_device::process_scb()
 
 		m_ru_state = RU_READY;
 		m_ru_start = true;
+
+		// "If a Start is requested, the unit enters its READY state and
+		// CB or RFD setup follows" (reference manual 210891, p. 8)
+		ru_setup();
 		break;
 
 	// RNR means "the receive unit left the Ready state" (82586 data sheet,
@@ -387,9 +391,14 @@ void i82586_base_device::process_scb()
 	// answers RNR with Abort then Start (Linux sun3_82586, ni52) loop on
 	// the interrupt forever.
 	case RUC_RESUME:
-		// Resume continues a suspended unit; it has no effect in other states
+		// Resume continues a suspended unit; it has no effect in other
+		// states.  The rfd it resumes into is set up ("NEXT CB or NEXT
+		// RFD are set up", p. 8).
 		if (m_ru_state == RU_SUSPENDED)
+		{
 			m_ru_state = RU_READY;
+			ru_setup();
+		}
 		break;
 
 	case RUC_SUSPEND:
@@ -1227,6 +1236,16 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 	return status;
 }
 
+// Set up the current rfd for reception: busy set, completion and error
+// bits cleared, in one write.  Done when the receive unit moves to an rfd
+// (after a frame, if still ready), at RU Start and at RU Resume.  Writing
+// the whole status word, not just B and C, is inferred from "The C and B
+// bits are set in one operation" (reference manual p. 17).
+void i82586_device::ru_setup()
+{
+	m_space->write_word(m_rfd, RFD_B);
+}
+
 void i82586_device::ru_complete(const u16 status)
 {
 	// if we received without error, or we're saving bad frames, advance to the next rfd
@@ -1245,15 +1264,6 @@ void i82586_device::ru_complete(const u16 status)
 		{
 			// advance to next rfd
 			m_rfd = m_scb_base + m_space->read_word(m_rfd + 4);
-
-			// and set it up for reception: busy set, completion and error
-			// bits cleared in one write ("The C and B bits are set in one
-			// operation", "SET UP RFD means: Prepare the next RFD for frame
-			// reception", 82586 reference manual pp. 17, 19).  A driver
-			// that polls C without clearing it (Sun boot.sun3) stops here
-			// instead of taking stale frames again.
-			if (!(rfd_cs & RFD_S))
-				m_space->write_word(m_rfd, RFD_B);
 		}
 		else
 		{
@@ -1271,6 +1281,18 @@ void i82586_device::ru_complete(const u16 status)
 			m_ru_state = RU_SUSPENDED;
 			m_rnr = true;
 		}
+
+		// if still ready, set up the next rfd for reception: busy set,
+		// completion and error bits cleared in one write ("The C and B
+		// bits are set in one operation", "SET UP RFD means: Prepare the
+		// next RFD for frame reception", 82586 reference manual pp. 17,
+		// 19).  Not after the last rfd, an S bit or a Suspend command that
+		// took effect at the end of this frame: Table 2.2 sets up only with
+		// no request or a Start pending.  A driver that polls C without
+		// clearing it (Sun boot.sun3) stops here instead of taking stale
+		// frames again.
+		if (m_ru_state == RU_READY)
+			ru_setup();
 
 		static const char *const RU_STATE_NAME[] = { "IDLE", "SUSPENDED", "NO RESOURCES", nullptr, "READY" };
 		LOG("ru_complete complete state %s\n", RU_STATE_NAME[m_ru_state]);

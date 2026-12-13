@@ -196,6 +196,8 @@ protected:
 	virtual bool address_filter(u8 *mac);
 	virtual u16 ru_execute(u8 *buf, int length) = 0;
 	virtual void ru_complete(const u16 status) = 0;
+	// prepare the current rfd for reception (RU Start and Resume)
+	virtual void ru_setup() {}
 
 	// helpers
 	void set_irq(bool irq);
@@ -286,6 +288,7 @@ protected:
 	virtual bool address_filter(u8 *mac) override;
 	virtual u16 ru_execute(u8 *buf, int length) override;
 	virtual void ru_complete(const u16 status) override;
+	virtual void ru_setup() override;
 
 	// helpers
 	virtual u32 address(u32 base, int offset, int address) override { return m_scb_base + m_space->read_word(base + offset); }
