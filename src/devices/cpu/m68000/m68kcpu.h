@@ -1704,9 +1704,148 @@ inline void m68ki_exception_1010()
 	m_icount -= m_cyc_exception[EXCEPTION_1010] - m_cyc_instruction[m_ir];
 }
 
+/* Effective address of a floating-point instruction the 68LC040/68EC040
+ * can't execute, as its format $4 frame reports it: register and
+ * immediate modes give 0, and nothing is written back to An, as the
+ * emulating handler does that.  size is the operand size in bytes, for
+ * -(An) and to step over immediate data.
+ */
+inline u32 m68ki_fpu_unimp_ea(int mode, int reg, u32 size)
+{
+	switch (mode)
+	{
+	case 2: // (An)
+	case 3: // (An)+
+		return REG_A()[reg];
+	case 4: // -(An); the stack pointer stays even.  Inferred, not documented.
+		return REG_A()[reg] - ((reg == 7 && size == 1) ? 2 : size);
+	case 5:
+		return EA_AY_DI_32();
+	case 6:
+		return EA_AY_IX_32();
+	case 7:
+		switch (reg)
+		{
+		case 0: return EA_AW_32();
+		case 1: return EA_AL_32();
+		case 2: return EA_PCDI_32();
+		case 3: return EA_PCIX_32();
+		case 4: // #<data>: step over it, a byte takes a word
+			for (u32 i = 0; i < size; i += 2)
+				m68ki_read_imm_16();
+			return 0;
+		}
+		return 0;
+	default: // Dn, An
+		return 0;
+	}
+}
+
+/* Decode the floating-point instruction in m_ir far enough to step m_pc
+ * past it and find its effective address.
+ */
+inline u32 m68ki_fpu_unimp_decode()
+{
+	// bytes for the source/destination formats L, S, X, P, W, D, B, P{Dn}
+	static constexpr u8 format_size[8] = { 4, 4, 12, 12, 2, 8, 1, 12 };
+	int const mode = (m_ir >> 3) & 7;
+	int const reg = m_ir & 7;
+	u32 size = 0;
+
+	m_pc = m_ppc + 2;
+	switch ((m_ir >> 6) & 7)
+	{
+	case 0: // general: command word, then the <ea> extension
+	{
+		u16 const w2 = m68ki_read_imm_16();
+		switch (w2 >> 13)
+		{
+		case 2: // <ea>,FPn and FMOVECR
+			if ((w2 & 0xfc00) == 0x5c00)
+				return 0;
+			[[fallthrough]];
+		case 3: // FMOVE FPn,<ea>
+			size = format_size[(w2 >> 10) & 7];
+			break;
+		case 4: // FMOVEM <ea>,FPCR/FPSR/FPIAR
+		case 5:
+			size = 4 * std::popcount(u32((w2 >> 10) & 7));
+			break;
+		case 6: // FMOVEM <ea>,list
+		case 7:
+			size = 12 * std::popcount((BIT(w2, 11) ? REG_D()[(w2 >> 4) & 7] : u32(w2)) & 0xff);
+			break;
+		default: // FPn,FPn: no <ea>
+			return 0;
+		}
+		break;
+	}
+	case 1: // FScc, FDBcc, FTRAPcc: condition word first
+		m68ki_read_imm_16();
+		if (mode == 1) // FDBcc
+		{
+			m68ki_read_imm_16();
+			return 0;
+		}
+		if (mode == 7 && reg >= 2) // FTRAPcc
+		{
+			if (reg == 2)
+				m68ki_read_imm_16();
+			else if (reg == 3)
+				m68ki_read_imm_32();
+			return 0;
+		}
+		size = 1;
+		break;
+	case 2: // FBcc.W
+		m68ki_read_imm_16();
+		return 0;
+	case 3: // FBcc.L
+		m68ki_read_imm_32();
+		return 0;
+	case 4: // FSAVE, FRESTORE: the frame size isn't known to the CPU
+	case 5:
+		break;
+	default:
+		return 0;
+	}
+	return m68ki_fpu_unimp_ea(mode, reg, size);
+}
+
+/* The 68LC040 and 68EC040 have no FPU: every floating-point instruction
+ * takes the F-line vector with an eight-word format $4 frame -- SR, PC of
+ * the next instruction, vector offset, calculated effective address and
+ * PC of the floating-point instruction -- so a handler can emulate it.
+ * Linux's math emulation takes the instruction's PC from that frame.
+ * M68040 User's Manual (1993), A.5.1 and B.5.1.
+ */
+inline void m68ki_exception_fpu_unimplemented()
+{
+	u32 const ea = m68ki_fpu_unimp_decode();
+	if (m_can_instruction_restart && m_mmu_tmp_buserror_occurred)
+		return; // fetching the instruction faulted: that access error comes first
+
+	u32 sr = m68ki_init_exception(EXCEPTION_1111);
+	m68ki_push_32(m_ppc);
+	m68ki_push_32(ea);
+	m68ki_push_16(0x4000 | (EXCEPTION_1111 << 2));
+	m68ki_push_32(m_pc);
+	m68ki_push_16(sr);
+	m68ki_jump_vector(EXCEPTION_1111);
+
+	/* Use up some clock cycles and undo the instruction's cycles */
+	m_icount -= m_cyc_exception[EXCEPTION_1111] - m_cyc_instruction[m_ir];
+}
+
 /* Exception for F-Line instructions */
 inline void m68ki_exception_1111()
 {
+	if ((m_cpu_type & (CPU_TYPE_LC040 | CPU_TYPE_EC040)) && ((m_ir >> 9) & 7) == 1)
+	{
+		m68ki_exception_fpu_unimplemented();
+		return;
+	}
+
 	u32 sr = m68ki_init_exception(EXCEPTION_1111);
 	m68ki_stack_frame_0000(m_ppc, sr, EXCEPTION_1111);
 	m68ki_jump_vector(EXCEPTION_1111);

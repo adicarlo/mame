@@ -27333,6 +27333,25 @@ void m68000_musashi_device::x4e73_rte_l_234f()
 			m_run_mode = RUN_MODE_NORMAL;
 			break;
 
+		case 4: /* 68LC040/68EC040 unimplemented floating-point instruction */
+			// the 68040 itself can't return from a format $4 frame
+			if(!(m_cpu_type & (CPU_TYPE_LC040 | CPU_TYPE_EC040))) {
+				m_instr_mode = INSTRUCTION_YES;
+				m_run_mode = RUN_MODE_NORMAL;
+				m68ki_exception_format_error();
+				break;
+			}
+			new_sr = m68ki_pull_16();
+			new_pc = m68ki_pull_32();
+			m68ki_fake_pull_16();   /* $06: format word */
+			m68ki_fake_pull_32();   /* $08: effective address */
+			m68ki_fake_pull_32();   /* $0c: PC of the faulted instruction */
+			m68ki_jump(new_pc);
+			m68ki_set_sr(new_sr);
+			m_instr_mode = INSTRUCTION_YES;
+			m_run_mode = RUN_MODE_NORMAL;
+			break;
+
 		case 9: /* Coprocessor mid-instruction */
 			new_sr = m68ki_pull_16();
 			new_pc = m68ki_pull_32();
