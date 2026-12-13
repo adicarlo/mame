@@ -215,6 +215,9 @@ private:
 	uint16_t vme_hi_r(offs_t offset, uint16_t mem_mask = ~0) { return vme_master(0x800000 | (offset << 1), 0, mem_mask, false); }
 	void vme_hi_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0) { vme_master(0x800000 | (offset << 1), data, mem_mask, true); }
 	uint16_t vme_master(offs_t addr, uint16_t data, uint16_t mem_mask, bool write);
+	uint32_t vme_slave_r(offs_t offset, uint32_t mem_mask = ~0);
+	void vme_slave_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
+	bool vme_slave(offs_t va, bool write, uint16_t &data, uint16_t mem_mask);
 	void bus_error(uint8_t cause);
 	bool page_fault(uint32_t pte, uint8_t fc, bool write);
 	void update_irqs();
@@ -661,6 +664,76 @@ uint16_t sun2_state::vme_master(offs_t addr, uint16_t data, uint16_t mem_mask, b
 	return data;
 }
 
+/*
+    VMEbus slave, DVMA (Engineering Manual 3.14.6; schematic sheet 9): a
+    megabyte of VME A24, any A24 address modifier, is the top megabyte of
+    the system context's virtual space, as supervisor data, when EN.DVMA
+    (system enable bit 5) is set.  A fault gives the master BERR*; the CPU
+    sees nothing.  Which megabyte is set by jumper J900 (A23-A20); its
+    factory setting isn't documented.  0 here is inferred: Sun's drivers
+    give a board the address less the DVMA base, as they do on Multibus.
+*/
+bool sun2_state::vme_slave(offs_t va, bool write, uint16_t &data, uint16_t mem_mask)
+{
+	if (machine().side_effects_disabled())
+		return false;
+
+	if (m_vme_cycle || !BIT(m_sysenable, 5))
+	{
+		m_vme->berr_w(0);
+		data = 0xffff;
+		return false;
+	}
+
+	m_dvma_cycle = true;
+	m_dvma_error = false;
+	if (write)
+		tl_mmu_w(M68K_FC_SUPERVISOR_DATA, va >> 1, data, mem_mask);
+	else
+		data = tl_mmu_r(M68K_FC_SUPERVISOR_DATA, va >> 1, mem_mask);
+	m_dvma_cycle = false;
+
+	if (m_dvma_error)
+	{
+		m_vme->berr_w(0);
+		data = 0xffff;
+		return false;
+	}
+	return true;
+}
+
+// the bus spaces are 32 bits wide; the board is a D16 slave
+uint32_t sun2_state::vme_slave_r(offs_t offset, uint32_t mem_mask)
+{
+	uint32_t result = 0;
+	for (unsigned half = 0; half < 2; half++)
+	{
+		unsigned const shift = half ? 0 : 16;
+		uint16_t const mask = uint16_t(mem_mask >> shift);
+		if (!mask)
+			continue;
+		uint16_t data = 0;
+		if (!vme_slave(0xf00000 | (offset << 2) | (half << 1), false, data, mask))
+			return 0xffffffff;
+		result |= uint32_t(data) << shift;
+	}
+	return result;
+}
+
+void sun2_state::vme_slave_w(offs_t offset, uint32_t data, uint32_t mem_mask)
+{
+	for (unsigned half = 0; half < 2; half++)
+	{
+		unsigned const shift = half ? 0 : 16;
+		uint16_t const mask = uint16_t(mem_mask >> shift);
+		if (!mask)
+			continue;
+		uint16_t word = uint16_t(data >> shift);
+		if (!vme_slave(0xf00000 | (offset << 2) | (half << 1), true, word, mask))
+			return;
+	}
+}
+
 // Raise a bus error for the CPU access in progress.  The MMU is outside the
 // 68010, so this takes the core's external-MMU path: the instruction is
 // abandoned and the frame carries the fault's address, direction and
@@ -908,6 +981,14 @@ void sun2_state::machine_start()
 	m_dvma_cycle = m_dvma_error = false;
 	m_vme_cycle = m_vme_berr = m_vme_bto = false;
 	m_onboard_irq = m_vme_irq = 0;
+
+	// the DVMA slave window (see vme_slave)
+	if (m_vme)
+	{
+		for (vme::address_modifier am : { vme::AM_39, vme::AM_3a, vme::AM_3b, vme::AM_3d, vme::AM_3e, vme::AM_3f })
+			m_vme->space(am).install_readwrite_handler(0x000000, 0x0fffff,
+					read32s_delegate(*this, FUNC(sun2_state::vme_slave_r)), write32s_delegate(*this, FUNC(sun2_state::vme_slave_w)));
+	}
 }
 
 void sun2_state::machine_reset()
