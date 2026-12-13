@@ -989,13 +989,15 @@ void sun2_state::mbustype0space_map(address_map &map)
 {
 	map(0x000000, 0x3fffff).rw(FUNC(sun2_state::ram_r), FUNC(sun2_state::ram_w));
 	// the video board (800-1187-01 section 2): frame buffer, the keyboard
-	// (channel A) and mouse (channel B) SCC on the high byte, control register
+	// (channel A) and mouse (channel B) SCC on the high byte, control
+	// register.  The SCC fills 0x780000-0x7807ff and the register
+	// 0x781800-0x781fff (figure 2-1)
 	map(0x700000, 0x71ffff).ram().share("bw2_vram");
-	map(0x780000, 0x780000).rw(SCC1_TAG, FUNC(z80scc_device::cb_r), FUNC(z80scc_device::cb_w));
-	map(0x780002, 0x780002).rw(SCC1_TAG, FUNC(z80scc_device::db_r), FUNC(z80scc_device::db_w));
-	map(0x780004, 0x780004).rw(SCC1_TAG, FUNC(z80scc_device::ca_r), FUNC(z80scc_device::ca_w));
-	map(0x780006, 0x780006).rw(SCC1_TAG, FUNC(z80scc_device::da_r), FUNC(z80scc_device::da_w));
-	map(0x781800, 0x781801).rw(FUNC(sun2_state::video_ctrl_r), FUNC(sun2_state::video_ctrl_w));
+	map(0x780000, 0x780000).mirror(0x0007f8).rw(SCC1_TAG, FUNC(z80scc_device::cb_r), FUNC(z80scc_device::cb_w));
+	map(0x780002, 0x780002).mirror(0x0007f8).rw(SCC1_TAG, FUNC(z80scc_device::db_r), FUNC(z80scc_device::db_w));
+	map(0x780004, 0x780004).mirror(0x0007f8).rw(SCC1_TAG, FUNC(z80scc_device::ca_r), FUNC(z80scc_device::ca_w));
+	map(0x780006, 0x780006).mirror(0x0007f8).rw(SCC1_TAG, FUNC(z80scc_device::da_r), FUNC(z80scc_device::da_w));
+	map(0x781800, 0x781801).mirror(0x0007fe).rw(FUNC(sun2_state::video_ctrl_r), FUNC(sun2_state::video_ctrl_w));
 }
 
 // type 1 device space
