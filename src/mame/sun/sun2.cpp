@@ -1029,6 +1029,15 @@ void sun2_state::machine_start()
 
 	m_ethernet_status = 0;
 
+	// No reset reaches the context register, the segment and page maps or
+	// the bus error register (Architecture Manual: "Initialization: none").
+	// The PROM relies on that: after a watchdog reset it leaves boot state
+	// with the maps it had set up before.
+	m_context = 0;
+	m_buserror = 0;
+	memset(m_segmap, 0, sizeof(m_segmap));
+	memset(m_pagemap, 0, sizeof(m_pagemap));
+
 	m_fc = 0;
 	m_fault_va = 0;
 	m_fault_write = false;
@@ -1095,11 +1104,7 @@ void sun2_state::machine_reset()
 	m_onboard_irq &= ~(1U << 4);
 	m_diagreg = 0;
 	m_sysenable = 0;
-	m_context = 0;
-	m_buserror = 0;
 	m_maincpu->set_emmu_enable(true);
-	memset(m_segmap, 0, sizeof(m_segmap));
-	memset(m_pagemap, 0, sizeof(m_pagemap));
 
 	if (m_edlc.found())
 		ethernet_w(0);
