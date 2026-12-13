@@ -978,7 +978,11 @@ uint32_t sun2_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, con
 	static const uint32_t palette[2] = { 0, 0xffffff };
 	auto const vram = util::big_endian_cast<uint8_t const>(m_bw2_vram.target());
 
-	if (!(m_bw2_ctrl & 0x8000)) return 0;
+	if (!BIT(m_bw2_ctrl, 15))
+	{
+		bitmap.fill(palette[0], cliprect);
+		return 0;
+	}
 
 	for (int y = 0; y < 900; y++)
 	{
