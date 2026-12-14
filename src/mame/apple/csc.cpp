@@ -131,12 +131,18 @@ void csc_device::csc_w(offs_t offset, u8 data)
 	switch (offset)
 	{
 	case CSC_DISPLAY_STATUS:
+		// Writing 1 to the pending bit acknowledges the interrupt; writing 0
+		// leaves it as it was.  The other bits, the enable among them, take
+		// the written value: the Duo 280's video driver writes 0x0e to
+		// acknowledge and disable in one go before removing its slot handler.
 		if (BIT(data, CSC_DISPSTAT_IRQ))
-		{
-			m_irq(CLEAR_LINE);
-			data = m_csc_regs[offset] & ~(1 << CSC_DISPSTAT_IRQ);
-		}
-		break;
+			data &= ~(1 << CSC_DISPSTAT_IRQ);
+		else
+			data |= m_csc_regs[offset] & (1 << CSC_DISPSTAT_IRQ);
+		m_csc_regs[offset] = data;
+		// the line is the pending bit gated by the enable
+		m_irq((BIT(data, CSC_DISPSTAT_IRQ) && BIT(data, CSC_DISPSTAT_IRQ_ENABLE)) ? ASSERT_LINE : CLEAR_LINE);
+		return;
 
 	case CSC_DISPLAY_FORMAT:
 		// if this is a monochrome panel, setup the palette correctly for the mode
