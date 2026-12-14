@@ -1209,6 +1209,31 @@ void sun2_state::machine_start()
 	m_vme_cycle = m_vme_berr = m_vme_bto = false;
 	m_onboard_irq = m_vme_irq = 0;
 
+	save_pointer(NAME(m_main_ram), m_ram_size_words);
+	save_pointer(NAME(m_parity_bad), m_ram_size_words);
+	save_item(NAME(m_diagreg));
+	save_item(NAME(m_sysenable));
+	save_item(NAME(m_buserror));
+	save_item(NAME(m_context));
+	save_item(NAME(m_segmap));
+	save_item(NAME(m_pagemap));
+	save_item(NAME(m_parerr));
+	save_item(NAME(m_bw2_ctrl));
+	save_item(NAME(m_video_irq));
+	save_item(NAME(m_ethernet_status));
+	save_item(NAME(m_ethernet_err));
+	save_item(NAME(m_fc));
+	save_item(NAME(m_fault_va));
+	save_item(NAME(m_fault_write));
+	save_item(NAME(m_dvma_cycle));
+	save_item(NAME(m_dvma_error));
+	save_item(NAME(m_vme_cycle));
+	save_item(NAME(m_vme_berr));
+	save_item(NAME(m_vme_bto));
+	save_item(NAME(m_onboard_irq));
+	save_item(NAME(m_vme_irq));
+	save_item(NAME(m_watchdog));
+
 	// the DVMA slave window (see vme_slave)
 	if (m_vme)
 	{
