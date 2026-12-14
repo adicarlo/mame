@@ -191,6 +191,7 @@ private:
 	u16 scsi_r(offs_t offset, u16 mem_mask);
 	void scsi_w(offs_t offset, u16 data, u16 mem_mask);
 	void scsi_berr_w(u8 data);
+	u32 dock_berr_r(offs_t offset);
 	u16 scc_r(offs_t offset);
 	void scc_w(offs_t offset, u16 data);
 	void vbl_w(int state);
@@ -329,6 +330,14 @@ void macpbmsc_state::scsi_w(offs_t offset, u16 data, u16 mem_mask)
 void macpbmsc_state::scsi_berr_w(u8 data)
 {
 	m_maincpu->pulse_input_line(M68K_LINE_BUSERROR, attotime::zero);
+}
+
+// nothing on the dock bus answered (no dock, or an empty address in one)
+u32 macpbmsc_state::dock_berr_r(offs_t offset)
+{
+	if (!machine().side_effects_disabled())
+		m_maincpu->set_buserror_details(offset << 2, 1, m_maincpu->get_fc(), true);
+	return 0xffffffff;
 }
 
 u8 macpbmsc_state::pmu_porta_r()
@@ -876,6 +885,7 @@ void macpbmsc_state::macpd210(machine_config &config)
 	m_dockslot->set_maincpu_tag("maincpu");
 	m_dockslot->set_screen_tag(":gsc:screen");
 	m_dockslot->irq_callback().set(m_msc, FUNC(msc_device::slot2_irq_w));
+	m_dockslot->read_bus_error_callback().set(FUNC(macpbmsc_state::dock_berr_r));
 	PWRBKDUO_SLOT(config, "dock", "duobus", pwrbkduo_cards, nullptr);
 
 	SPEAKER(config, "speaker", 2).front();
