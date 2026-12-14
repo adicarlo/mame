@@ -1444,15 +1444,16 @@ inline void m68ki_stack_frame_1000(u32 pc, u32 sr, u32 vector, u32 fault_address
 
 	/* SPECIAL STATUS WORD
 	 * 68010: RR=15, IF=13, DF=12, RM=11, HB=10, BY=9, RW=8, FC=2..0.
-	 * RR stays 0 so RTE reruns the cycle. Program FC 2/6 => IF, else DF.
+	 * RR stays 0 so RTE reruns the cycle.  IF and DF mark a faulted fetch
+	 * into the instruction or data input buffer, so a read: program FC 2/6
+	 * => IF, else DF.  A faulted write sets neither (NetBSD/sun2 tells a
+	 * write fault by IF = DF = RW = 0).
 	 */
 	{
 		u16 ssw = u16(orig_fc & 7) | u16(orig_rw << 8);
 		u16 const fcl = u16(orig_fc & 7);
-		if (fcl == 2 || fcl == 6)
-			ssw |= 0x2000;
-		else
-			ssw |= 0x1000;
+		if (orig_rw)
+			ssw |= (fcl == 2 || fcl == 6) ? 0x2000 : 0x1000;
 		if (m_mmu_tmp_buserror_sz == M68K_SZ_BYTE)
 		{
 			ssw |= 0x0200; // BY
