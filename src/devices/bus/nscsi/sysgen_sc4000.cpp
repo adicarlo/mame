@@ -43,6 +43,7 @@
  *    drive goes online on the first command, which should be REQUEST SENSE, or on REWIND (PS-5); that is not
  *    modelled, so every command works from the start.
  *  - After a file mark ends a READ, the tape is left after the mark (QIC-02 behaviour; the driver relies on it).
+ *  - REQUEST SENSE sends no more bytes than CDB byte 4 asks for (the Sun-3 boot PROM asks for 12).
  *
  * Not modelled: LUN mode (the controller answering at the disk's ID to a LUN of 4 to 7 and passing every other
  * command to a disk controller, PS-3), the disk to tape copy function (PS-15), the on-board diagnostics and
@@ -288,7 +289,8 @@ void nscsi_sysgen_sc4000_device::report_media_error(const char *what, const std:
 void nscsi_sysgen_sc4000_device::scsi_command()
 {
 	const u8 cmd = m_scsi_cmdbuf[0];
-	LOG("command %s (%02x) lun=%d\n", command_names[cmd], cmd, m_scsi_cmdbuf[1] >> 5);
+	LOG("command %s (%02x) lun=%d cdb %02x %02x %02x %02x %02x %02x\n", command_names[cmd], cmd, m_scsi_cmdbuf[1] >> 5,
+			m_scsi_cmdbuf[0], m_scsi_cmdbuf[1], m_scsi_cmdbuf[2], m_scsi_cmdbuf[3], m_scsi_cmdbuf[4], m_scsi_cmdbuf[5]);
 
 	check_tape_change();
 
@@ -360,7 +362,11 @@ void nscsi_sysgen_sc4000_device::handle_request_sense()
 	m_blocks = 0;
 	m_por = false;
 
-	scsi_data_in(SBUF_MAIN, 16);
+	// Inferred: the allocation length in CDB byte 4 limits the transfer.  The manual shows only the value 16
+	// (PS-7), but the Sun-3 boot PROM asks for 12 bytes from its tape controllers and goes wrong when more come
+	// back.  A length of 0 is taken as 16.
+	const unsigned length = m_scsi_cmdbuf[4] ? std::min<unsigned>(m_scsi_cmdbuf[4], 16) : 16;
+	scsi_data_in(SBUF_MAIN, length);
 	scsi_status_complete(SS_GOOD);
 }
 
