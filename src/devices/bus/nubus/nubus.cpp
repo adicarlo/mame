@@ -121,6 +121,12 @@ void nubus_device::device_start()
 			// ROM
 			this->space(AS_DATA).install_read_handler(0xf0800000, 0xf0ffffff, emu::rw_delegate(*this, FUNC(nubus_device::host_memory_r<0x40000000>)));
 			this->space(AS_DATA).install_write_handler(0xf0800000, 0xf0ffffff, emu::rw_delegate(*this, FUNC(nubus_device::host_memory_w<0x40000000>)));
+			// a read nothing answers times out; cards installed later override this
+			if (!m_bus_error_cb.isunset())
+			{
+				this->space(AS_DATA).install_read_handler(0x90000000, 0xefffffff, emu::rw_delegate(*this, FUNC(nubus_device::bus_error_r<0x90000000>)));
+				this->space(AS_DATA).install_read_handler(0xf9000000, 0xfeffffff, emu::rw_delegate(*this, FUNC(nubus_device::bus_error_r<0xf9000000>)));
+			}
 
 			break;
 
