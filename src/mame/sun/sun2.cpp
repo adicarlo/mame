@@ -42,7 +42,8 @@
         Bus:            VME (2 slots)
         Oscillator(s):  19.6608MHz, 16MHz (Ethernet/VMEbus), 100MHz
                         (video), 24MHz ("for special applications")
-        Memory:         7M physical
+        Memory:         8M physical (1, 2 or 4M on the CPU board,
+                        up to 4M on a memory expansion board)
         Notes:          The (type 2) keyboard and mouse attach via an
                         adapter that accepts two modular plugs and
                         attaches to a DB15 port; later on, units were
@@ -125,7 +126,7 @@ How the architecture works:
 #include "bus/sunkbd/sunkbd.h"
 #include "bus/sunmouse/sunmouse.h"
 #include "bus/vme/vme.h"
-#include "bus/vme/vme_cards.h"
+#include "bus/vme/sun2_mem.h"
 #include "cpu/m68000/m68010.h"
 #include "machine/am9513.h"
 #include "machine/bankdev.h"
@@ -217,7 +218,7 @@ private:
 	uint16_t edlc_mmu_r(offs_t offset, uint16_t mem_mask);
 	void edlc_mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask);
 
-	void vme(machine_config &config, unsigned slots);
+	void vme(machine_config &config) ATTR_COLD;
 	void keyboard_mouse(machine_config &config);
 	void serial_ports(machine_config &config);
 	uint16_t vme_lo_r(offs_t offset, uint16_t mem_mask = ~0) { return vme_master(offset << 1, 0, mem_mask, false); }
@@ -265,6 +266,7 @@ private:
 	uint8_t m_segmap[8][512];
 	uint32_t m_pagemap[4097];
 	uint32_t m_ram_size, m_ram_size_words;
+	std::unique_ptr<uint16_t []> m_main_ram; // the CPU board's memory, then the expansion board's
 	std::unique_ptr<uint8_t []> m_parity_bad; // per RAM word: bit 0 the low byte holds wrong parity, bit 1 the high byte
 	uint8_t m_parerr;           // the parity error flip-flops, as bus error register bits
 	uint16_t m_bw2_ctrl;
@@ -1160,9 +1162,18 @@ void sun2_state::machine_start()
 	m_rom_ptr = (uint16_t *)m_rom->base();
 	m_rom_mask = (m_rom->bytes() >> 1) - 1;
 	m_idprom_ptr = (uint8_t *)m_idprom->base();
-	m_ram_ptr = (uint16_t *)m_ram->pointer();
+	// Main memory is the CPU board's plus, on the VME machines, that of a
+	// memory expansion board in the next slot.  The expansion board's is on
+	// the same private bus, placed straight after the CPU board's.
 	m_ram_size = m_ram->size();
+	if (vme_slot_device *const slot = subdevice<vme_slot_device>("vme:slot2"))
+	{
+		if (vme_sun2_mem_device_base *const exp = dynamic_cast<vme_sun2_mem_device_base *>(slot->get_card_device()))
+			m_ram_size += exp->megabytes() << 20;
+	}
 	m_ram_size_words = m_ram_size >> 1;
+	m_main_ram = make_unique_clear<uint16_t []>(m_ram_size_words);
+	m_ram_ptr = m_main_ram.get();
 	m_parity_bad = make_unique_clear<uint8_t []>(m_ram_size_words);
 	m_parerr = 0;
 
@@ -1231,7 +1242,7 @@ void sun2_state::cpu_reset_w(int state)
 		{
 			device_slot_interface *const intf = dynamic_cast<device_slot_interface *>(&slot);
 			if (intf && intf->get_card_device())
-				intf->get_card_device()->reset();
+				intf->get_card_device()->reset(); // and any board piggy-backed on it
 		}
 	}
 }
@@ -1272,7 +1283,7 @@ void sun2_state::sun2vme(machine_config &config)
 	m_maincpu->halt_cb().set(FUNC(sun2_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun2_state::sun2_mem);
 
-	RAM(config, RAM_TAG).set_default_size("2M").set_extra_options("4M,6M,8M").set_default_value(0x00);
+	RAM(config, RAM_TAG).set_default_size("1M").set_extra_options("2M,4M").set_default_value(0x00); // the CPU board's own
 
 	// MMU Type 0 device space
 	ADDRESS_MAP_BANK(config, "type0").set_map(&sun2_state::vmetype0space_map).set_options(ENDIANNESS_BIG, 16, 32, 0x1000000);
@@ -1367,11 +1378,8 @@ void sun2_state::keyboard_mouse(machine_config &config)
 	SUNMOUSE_PORT(config, MOUSE_TAG, default_sun_mouse_devices, "hle1200").rxd_handler().set(SCC1_TAG, FUNC(z80scc_device::rxb_w));
 }
 
-/*
-    VMEbus.  The slot count is the backplane's less the CPU board's slot.
-    Cards are the user's choice; none is fitted by default.
-*/
-void sun2_state::vme(machine_config &config, unsigned slots)
+// the VMEbus itself; the slots are the machine's
+void sun2_state::vme(machine_config &config)
 {
 	VME(config, m_vme);
 	m_vme->berr().set([this] (int state) { if (!state && m_vme_cycle) m_vme_berr = true; });
@@ -1384,21 +1392,33 @@ void sun2_state::vme(machine_config &config, unsigned slots)
 	m_vme->irq<6>().set(FUNC(sun2_state::vme_irq_w<6>));
 	m_vme->irq<7>().set(FUNC(sun2_state::vme_irq_w<7>));
 
-	for (unsigned i = 1; i <= slots; i++)
-		VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), vme_cards, nullptr, false);
-
 	m_maincpu->set_addrmap(m68000_base_device::AS_CPU_SPACE, &sun2_state::cpu_space_map);
 	subdevice<address_map_bank_device>("type2")->set_map(&sun2_state::vmetype2space_vme_map);
 	subdevice<address_map_bank_device>("type3")->set_map(&sun2_state::vmetype3space_vme_map);
 }
 
-// 2/50: two-slot backplane, the CPU board and one more.  Sun fitted the
-// 2051 memory board there; its SCSI option (501-1147) is the VME SCSI
-// board (sun_sc) piggybacked on it.
+/*
+    2/50: a two-slot backplane.  The CPU board is in slot 1 with 1, 2 or
+    4 MB (501-1141, -1142, -1143); slot 2 takes only a memory expansion
+    board of 0 to 4 MB, which can carry the VME SCSI controller piggy-backed
+    ("-vme:slot2 mem4 -vme:slot2:mem4:piggy sun_sc"); see bus/vme/sun2_mem.cpp.
+    The standard machine is the 1 MB CPU board alone (Field Service Manual
+    800-1222-01, 1.1).
+*/
+static void sun2_50_slot2_cards(device_slot_interface &device)
+{
+	device.option_add("mem0", VME_SUN2_MEM0);
+	device.option_add("mem1", VME_SUN2_MEM1);
+	device.option_add("mem2", VME_SUN2_MEM2);
+	device.option_add("mem3", VME_SUN2_MEM3);
+	device.option_add("mem4", VME_SUN2_MEM4);
+}
+
 void sun2_state::sun2_50(machine_config &config)
 {
 	sun2vme(config);
-	vme(config, 1);
+	vme(config);
+	VME_SLOT(config, "vme:slot2", sun2_50_slot2_cards, nullptr, false);
 }
 
 void sun2_state::sun2mbus(machine_config &config)
