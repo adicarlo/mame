@@ -31,10 +31,12 @@ void msc_device::map(address_map &map)
 {
 	map(0x00000000, 0x000fffff).r(FUNC(msc_device::rom_switch_r)).mirror(0x0ff00000);
 
-	map(0x10f00000, 0x10f01fff).rw(FUNC(msc_device::via_r), FUNC(msc_device::via_w));
-	map(0x10f14000, 0x10f15fff).rw(m_asc, FUNC(asc_msc_device::read), FUNC(asc_msc_device::write));
-	map(0x10f26000, 0x10f27fff).rw(FUNC(msc_device::via2_r), FUNC(msc_device::via2_w));
-	map(0x10fa0000, 0x10fa0003).w(FUNC(msc_device::power_cycle_w));
+	// I/O space is $5000 0000-$500F FFFF, repeated up to $51FF FFFF (PowerBook
+	// Duo System Developer Note, figure 2-4); the ROM uses the $50Fx image
+	map(0x10000000, 0x10001fff).rw(FUNC(msc_device::via_r), FUNC(msc_device::via_w)).mirror(0x01f00000);
+	map(0x10014000, 0x10015fff).rw(m_asc, FUNC(asc_msc_device::read), FUNC(asc_msc_device::write)).mirror(0x01f00000);
+	map(0x10026000, 0x10027fff).rw(FUNC(msc_device::via2_r), FUNC(msc_device::via2_w)).mirror(0x01f00000);
+	map(0x100a0000, 0x100a0003).w(FUNC(msc_device::power_cycle_w)).mirror(0x01f00000);
 }
 
 //-------------------------------------------------

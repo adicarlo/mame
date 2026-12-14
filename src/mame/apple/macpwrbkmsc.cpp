@@ -593,10 +593,11 @@ void macpbmsc_state::macpd2xx_base_map(address_map &map)
 {
 	map(0x40000000, 0x600fffff).m(m_msc, FUNC(msc_device::map));
 
-	map(0x50f04000, 0x50f05fff).rw(FUNC(macpbmsc_state::scc_r), FUNC(macpbmsc_state::scc_w));
-	map(0x50f06000, 0x50f07fff).rw(m_scsihelp, FUNC(mac_scsi_helper_device::pseudo_dma_r), FUNC(mac_scsi_helper_device::pseudo_dma_w));
-	map(0x50f10000, 0x50f11fff).rw(FUNC(macpbmsc_state::scsi_r), FUNC(macpbmsc_state::scsi_w));
-	map(0x50f12000, 0x50f13fff).rw(m_scsihelp, FUNC(mac_scsi_helper_device::pseudo_dma_r), FUNC(mac_scsi_helper_device::pseudo_dma_w));
+	// repeated every 1 MB up to $51FF FFFF (see msc.cpp); Linux uses the $5000 image
+	map(0x50004000, 0x50005fff).rw(FUNC(macpbmsc_state::scc_r), FUNC(macpbmsc_state::scc_w)).mirror(0x01f00000);
+	map(0x50006000, 0x50007fff).rw(m_scsihelp, FUNC(mac_scsi_helper_device::pseudo_dma_r), FUNC(mac_scsi_helper_device::pseudo_dma_w)).mirror(0x01f00000);
+	map(0x50010000, 0x50011fff).rw(FUNC(macpbmsc_state::scsi_r), FUNC(macpbmsc_state::scsi_w)).mirror(0x01f00000);
+	map(0x50012000, 0x50013fff).rw(m_scsihelp, FUNC(mac_scsi_helper_device::pseudo_dma_r), FUNC(mac_scsi_helper_device::pseudo_dma_w)).mirror(0x01f00000);
 }
 
 void macpbmsc_state::macpd210_map(address_map &map)
@@ -642,9 +643,9 @@ void macpbmsc_state::macpb150_map(address_map &map)
 {
 	macpd210_map(map);
 
-	map(0x50f1a000, 0x50f1a01f).rw(m_ata, FUNC(ata_interface_device::cs0_swap_r), FUNC(ata_interface_device::cs0_swap_w)).umask32(0xffff0000);
-	map(0x50f1a000, 0x50f1a003).rw(FUNC(macpbmsc_state::ata_data_r), FUNC(macpbmsc_state::ata_data_w));
-	map(0x50f1a020, 0x50f1a03f).rw(m_ata, FUNC(ata_interface_device::cs1_swap_r), FUNC(ata_interface_device::cs1_swap_w)).umask32(0xffff0000);
+	map(0x5001a000, 0x5001a01f).rw(m_ata, FUNC(ata_interface_device::cs0_swap_r), FUNC(ata_interface_device::cs0_swap_w)).umask32(0xffff0000).mirror(0x01f00000);
+	map(0x5001a000, 0x5001a003).rw(FUNC(macpbmsc_state::ata_data_r), FUNC(macpbmsc_state::ata_data_w)).mirror(0x01f00000);
+	map(0x5001a020, 0x5001a03f).rw(m_ata, FUNC(ata_interface_device::cs1_swap_r), FUNC(ata_interface_device::cs1_swap_w)).umask32(0xffff0000).mirror(0x01f00000);
 
 	map(0x5ffffffc, 0x5fffffff).lr32(NAME([](offs_t offset) { return 0xa55a1001; }));
 }
