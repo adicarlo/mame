@@ -47,10 +47,18 @@
     (byte mode) or 1 (word mode).  RST drives SCSI RST and, while set,
     holds the bus error, DMA request and count overflow cleared.
 
+    The board also carries the time-of-day clock of the VME Sun-2s, a
+    58167 with a 32.768 kHz crystal and a battery (schematic sheet
+    scsi18).  Its data lines are on D15-D8 and its five address lines on
+    A5-A1, so the 32 registers are the even bytes of a 64-byte block.  Its
+    interrupt output is not connected.
+
     Inferred, not documented:
     - the 16 bytes repeat through the first 2 KB (only A3-A1 are decoded);
-      the second 2 KB, the Multibus board's UARTs, reads open here
-      (NetBSD tells the board from the 2 KB "si" by +0x801 answering);
+    - the second 2 KB, the Multibus board's UARTs, is the clock here
+      (NetBSD has it at +0x800, and tells the board from the 2 KB "si"
+      by +0x801 answering): PAL U709 makes the two selects and its
+      equations aren't in the schematic set;
     - only an access that matches the phase acknowledges, and only while
       REQ is up;
     - the data register's high byte is on the bus whenever it is selected
@@ -114,6 +122,7 @@ vme_sun_sc_device::vme_sun_sc_device(machine_config const &mconfig, char const *
 	, device_vme_card_interface(mconfig, *this)
 	, nscsi_device_interface(mconfig, *this)
 	, m_scsibus(*this, "scsibus")
+	, m_rtc(*this, "rtc")
 	, m_config(*this, "CONFIG")
 {
 }
@@ -134,6 +143,11 @@ void vme_sun_sc_device::device_add_mconfig(machine_config &config)
 	NSCSI_CONNECTOR(config, "scsibus:5", sun_scsi_devices, nullptr);
 	NSCSI_CONNECTOR(config, "scsibus:6", sun_scsi_devices, "cdrom");
 	m_scsibus->set_external_device(7, *this);
+
+	// SunOS keeps a count in the clock, not the calendar date, and takes the
+	// year from the disk, so the chip has to keep what was written to it
+	MM58167(config, m_rtc, 32.768_kHz_XTAL);
+	m_rtc->set_keep_time(true);
 
 	vme_iack().set(FUNC(vme_sun_sc_device::iack_r));
 	vme_berr().set([this] (int state) { if (!state) m_berr = true; });
@@ -226,7 +240,19 @@ void vme_sun_sc_device::vme_map(address_map &map)
 	map(0x00e, 0x00f).mirror(0x7f0).lrw16(
 		NAME([this] () -> u16 { return m_vector; }),
 		NAME([this] (offs_t offset, u16 data, u16 mem_mask) { if (ACCESSING_BITS_0_7) m_vector = u8(data); }));
-	map(0x800, 0xfff).noprw();
+	map(0x800, 0x83f).mirror(0x7c0).rw(FUNC(vme_sun_sc_device::rtc_r), FUNC(vme_sun_sc_device::rtc_w));
+}
+
+// the clock is on the high data byte only; the low byte reads open
+u16 vme_sun_sc_device::rtc_r(offs_t offset, u16 mem_mask)
+{
+	return ACCESSING_BITS_8_15 ? ((m_rtc->read(offset) << 8) | 0x00ff) : 0xffff;
+}
+
+void vme_sun_sc_device::rtc_w(offs_t offset, u16 data, u16 mem_mask)
+{
+	if (ACCESSING_BITS_8_15)
+		m_rtc->write(offset, data >> 8);
 }
 
 u16 vme_sun_sc_device::data_r(offs_t offset, u16 mem_mask)

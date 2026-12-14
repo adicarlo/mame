@@ -7,6 +7,7 @@
 
 #include "bus/vme/vme.h"
 #include "bus/nscsi/devices.h"
+#include "machine/mm58167.h"
 #include "machine/nscsi_bus.h"
 
 class vme_sun_sc_device
@@ -34,6 +35,8 @@ private:
 	void cmdstat_w(offs_t offset, u16 data, u16 mem_mask);
 	u16 icr_r();
 	void icr_w(offs_t offset, u16 data, u16 mem_mask);
+	u16 rtc_r(offs_t offset, u16 mem_mask);
+	void rtc_w(offs_t offset, u16 data, u16 mem_mask);
 
 	void reg_access(bool cmdstat);
 	void update();
@@ -44,6 +47,7 @@ private:
 	u8 iack_r();
 
 	required_device<nscsi_bus_device> m_scsibus;
+	required_device<mm58167_device> m_rtc;
 	required_ioport m_config;
 
 	emu_timer *m_dma_timer;
