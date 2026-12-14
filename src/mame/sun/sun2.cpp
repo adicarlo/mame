@@ -1120,12 +1120,13 @@ void sun2_state::mbustype3space_map(address_map &map)
 
 uint32_t sun2_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 {
-	static const uint32_t palette[2] = { 0, 0xffffff };
+	// a set bit is a black pixel, as on every Sun monochrome frame buffer
+	static const uint32_t palette[2] = { 0xffffff, 0 };
 	auto const vram = util::big_endian_cast<uint8_t const>(m_bw2_vram.target());
 
 	if (!BIT(m_bw2_ctrl, 15))
 	{
-		bitmap.fill(palette[0], cliprect);
+		bitmap.fill(0, cliprect); // the beam is off
 		return 0;
 	}
 
