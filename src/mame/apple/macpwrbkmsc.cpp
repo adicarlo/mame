@@ -84,6 +84,7 @@
 #include "bus/nubus/nubus.h"
 #include "bus/nubus/pwrbkduo/pwrbkduo.h"
 #include "bus/nubus/pwrbkduo/cards.h"
+#include "bus/rs232/rs232.h"
 #include "cpu/m6805/m68hc05pge.h"
 #include "cpu/m68000/m68030.h"
 #include "cpu/m68000/m68040.h"
@@ -855,7 +856,18 @@ void macpbmsc_state::macpd210(machine_config &config)
 	m_scsihelp->timeout_error_callback().set(FUNC(macpbmsc_state::scsi_berr_w));
 
 	SCC85C30(config, m_scc, 31.3344_MHz_XTAL / 4);
+	// RTxC/TRxC at 3.6864 MHz as on the other Macs; the Mac OS and Linux
+	// serial drivers both take their baud rate generator from it
+	m_scc->configure_channels(3'686'400, 3'686'400, 3'686'400, 3'686'400);
 	m_scc->out_int_callback().set(m_msc, FUNC(msc_device::scc_irq_w));
+	// undocked, only port A reaches a connector (Duo System Developer Note, ch. 2)
+	m_scc->out_txda_callback().set("modem", FUNC(rs232_port_device::write_txd));
+	m_scc->out_dtra_callback().set("modem", FUNC(rs232_port_device::write_dtr));
+
+	rs232_port_device &rs232a(RS232_PORT(config, "modem", default_rs232_devices, nullptr));
+	rs232a.rxd_handler().set(m_scc, FUNC(z80scc_device::rxa_w));
+	rs232a.dcd_handler().set(m_scc, FUNC(z80scc_device::dcda_w));
+	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w)).invert();
 
 	DS2401(config, m_battserial, 0); // actually DS2400, but 2400/2401 are compatible
 
