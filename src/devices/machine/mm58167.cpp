@@ -85,7 +85,7 @@ void mm58167_device::device_start()
 
 void mm58167_device::device_reset()
 {
-	m_regs[R_CTL_STATUS] = 0;   // not busy
+	m_regs[R_CTL_STATUS] = 0;   // no rollover seen
 	m_regs[R_CTL_IRQSTATUS] = 0;
 	m_regs[R_CTL_IRQCONTROL] = 0;
 	m_milliseconds = 0;
@@ -244,6 +244,22 @@ void mm58167_device::update_rtc()
 uint8_t mm58167_device::read(offs_t offset)
 {
 //  printf("read reg %x = %02x\n", offset, m_regs[offset]);
+
+	if (offset <= R_CNT_MONTH && !machine().side_effects_disabled())
+	{
+		// The counters ripple for up to 150 us after each 1 kHz tick; a
+		// counter read in that window sets the rollover status bit, telling
+		// the software to read the counters again (AN-353).
+		if (m_clock_timer->elapsed() < attotime::from_usec(150))
+			m_regs[R_CTL_STATUS] = 1;
+	}
+	else if (offset == R_CTL_STATUS && !machine().side_effects_disabled())
+	{
+		// the status bit reads on D0 and the read clears it
+		uint8_t data = m_regs[R_CTL_STATUS];
+		m_regs[R_CTL_STATUS] = 0;
+		return data;
+	}
 
 	if (offset == R_CTL_IRQSTATUS && !machine().side_effects_disabled())
 	{
