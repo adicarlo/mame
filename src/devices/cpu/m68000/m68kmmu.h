@@ -108,6 +108,7 @@ void pmmu_set_buserror(u32 addr_in)
 		m_mmu_tmp_buserror_rw = m_mmu_tmp_rw;
 		m_mmu_tmp_buserror_fc = m_mmu_tmp_fc;
 		m_mmu_tmp_buserror_sz = m_mmu_tmp_sz;
+		m_mmu_tmp_buserror_atc = true;
 	}
 }
 

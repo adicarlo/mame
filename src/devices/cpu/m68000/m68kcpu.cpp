@@ -1025,7 +1025,9 @@ void m68000_musashi_device::execute_run()
 						}
 						else
 						{
-							m68ki_stack_frame_0111(sr, EXCEPTION_BUS_ERROR, m_ppc, m_mmu_tmp_buserror_address, true);
+							// SSW ATC is set for an MMU fault and clear for a bus-errored
+							// access (M68040 UM 8.4.6.2)
+							m68ki_stack_frame_0111(sr, EXCEPTION_BUS_ERROR, m_ppc, m_mmu_tmp_buserror_address, m_mmu_tmp_buserror_atc);
 						}
 
 						m68ki_jump_vector(EXCEPTION_BUS_ERROR);
@@ -2007,6 +2009,7 @@ void m68000_musashi_device::set_buserror_details(u32 fault_addr, u8 rw, u8 fc, b
 	m_mmu_tmp_buserror_rw = m_mmu_tmp_rw;
 	m_mmu_tmp_buserror_fc = m_mmu_tmp_fc;
 	m_mmu_tmp_buserror_sz = m_mmu_tmp_sz;
+	m_mmu_tmp_buserror_atc = false;
 }
 
 void m68000_musashi_device::restart_this_instruction()
@@ -2731,6 +2734,7 @@ void m68000_musashi_device::clear_all()
 	m_mmu_tmp_rw = 0;
 	m_mmu_tmp_buserror_address = 0;
 	m_mmu_tmp_buserror_occurred = false;
+	m_mmu_tmp_buserror_atc = false;
 	m_restart_instruction = false;
 	m_rerun_pc = 0;
 	m_rerun_count = 0;

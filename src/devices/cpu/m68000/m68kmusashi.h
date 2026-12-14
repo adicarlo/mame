@@ -288,6 +288,7 @@ protected:
 	u16 m_mmu_tmp_buserror_fc;   /* temporary hack: (first) bus error fc */
 	u16 m_mmu_tmp_buserror_rw;   /* temporary hack: (first) bus error rw */
 	u16 m_mmu_tmp_buserror_sz;   /* temporary hack: (first) bus error size` */
+	bool m_mmu_tmp_buserror_atc; /* the bus error is an MMU fault, not a bus-errored access */
 
 	bool m_mmu_tablewalk;             /* set when MMU walks page tables */
 	u32 m_mmu_last_logical_addr;
