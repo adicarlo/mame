@@ -137,7 +137,6 @@ private:
 	void vsc_w(offs_t offset, u8 data);
 	u16 vidregs_r(offs_t offset, u16 mem_mask);
 	void vidregs_w(offs_t offset, u16 data, u16 mem_mask);
-	void vdac_w(offs_t offset, u8 data);
 	u32 vram_r(offs_t offset, u32 mem_mask = ~0);
 	void vram_w(offs_t offset, u32 data, u32 mem_mask = ~0);
 	void dock_irq_w(int state);
@@ -176,7 +175,7 @@ void duodock_device::duodock_map(address_map &map)
 	map(0x0000'4000, 0x0000'5fff).mirror(0x00e0'0000).rw(FUNC(duodock_device::handshake_r), FUNC(duodock_device::handshake_w));
 	map(0x0000'6000, 0x0000'7fff).mirror(0x00e0'0000).rw(FUNC(duodock_device::handshake_r), FUNC(duodock_device::handshake_w));
 	map(0x0000'8000, 0x0000'9fff).mirror(0x00e0'0000).rw(FUNC(duodock_device::scc_r), FUNC(duodock_device::scc_w));
-	map(0x0000'e000, 0x0000'e00f).mirror(0x00e0'0000).w(FUNC(duodock_device::vdac_w));
+	map(0x0000'e000, 0x0000'e00f).mirror(0x00e0'0000).rw(m_ramdac, FUNC(ariel_device::read), FUNC(ariel_device::write));
 	map(0x000f'e000, 0x000f'e1ff).mirror(0x00e0'0000).umask32(0xffff'0000).rw(FUNC(duodock_device::vidregs_r), FUNC(duodock_device::vidregs_w));
 }
 
@@ -495,19 +494,6 @@ void duodock_device::pclock_w(u32 new_clock)
 {
 	m_pclock = new_clock;
 	recalc_crtc();
-}
-
-void duodock_device::vdac_w(offs_t offset, u8 data)
-{
-	switch (offset)
-	{
-		case 0:
-			m_ramdac->address_w(data);
-			break;
-		case 1:
-			m_ramdac->palette_w(data);
-			break;
-	}
 }
 
 void duodock_device::vidhandler_w(u8 data)
