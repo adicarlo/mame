@@ -258,6 +258,7 @@ private:
 	void vmetype3space_map(address_map &map) ATTR_COLD;
 
 	uint16_t *m_rom_ptr, *m_ram_ptr;
+	offs_t m_rom_mask;          // the PROM pair's size in words, less one
 	uint8_t *m_idprom_ptr;
 	uint16_t m_diagreg, m_sysenable, m_buserror;
 	uint16_t m_context;
@@ -399,13 +400,13 @@ uint16_t sun2_state::tl_mmu_r(uint8_t fc, offs_t offset, uint16_t mem_mask)
 	// boot mode?
 	if ((fc == M68K_FC_SUPERVISOR_PROGRAM) && !(m_sysenable & 0x80))
 	{
-		return m_rom_ptr[offset & 0x3fff];
+		return m_rom_ptr[offset & m_rom_mask];
 	}
 
 	// debugger hack
-	if (machine().side_effects_disabled() && (offset >= (0xef0000>>1)) && (offset <= (0xef8000>>1)))
+	if (machine().side_effects_disabled() && (offset >= (0xef0000>>1)) && (offset <= (0xefffff>>1)))
 	{
-		return m_rom_ptr[offset & 0x3fff];
+		return m_rom_ptr[offset & m_rom_mask];
 	}
 
 	// it's translation time
@@ -440,8 +441,8 @@ uint16_t sun2_state::tl_mmu_r(uint8_t fc, offs_t offset, uint16_t mem_mask)
 			case 1: // type 1 space
 				// EPROM space is special: the MMU has a trap door
 				// where the original bits of the virtual address are
-				// restored so that the entire 32K EPROM can be
-				// accessed via a 2K single page view.  This isn't
+				// restored so that the entire EPROM (32K, or 64K with
+				// 27256s) can be accessed via a 2K single page view.  This isn't
 				// obvious in the sun2 manual, but the sun3 manual
 				// (sun3 has the same mechanism) explains it well.
 				// the 2/50 ROM tests this specifically at $EF0DF0.
@@ -449,14 +450,14 @@ uint16_t sun2_state::tl_mmu_r(uint8_t fc, offs_t offset, uint16_t mem_mask)
 				{
 					if ((tmp >= (0x7f0000>>1)) && (tmp <= (0x7f07ff>>1)))
 					{
-						return m_rom_ptr[offset & 0x3fff]; // the mask here is probably &0x7fff, change it if any 8KW (1.x?) romset shows up for a VME machine
+						return m_rom_ptr[offset & m_rom_mask];
 					}
 				}
 				else    // Multibus has EPROM at 0x000000
 				{
 					if (tmp <= (0x7ff>>1))
 					{
-						return m_rom_ptr[offset & 0x7fff];
+						return m_rom_ptr[offset & m_rom_mask];
 					}
 				}
 
@@ -1156,6 +1157,7 @@ INPUT_PORTS_END
 void sun2_state::machine_start()
 {
 	m_rom_ptr = (uint16_t *)m_rom->base();
+	m_rom_mask = (m_rom->bytes() >> 1) - 1;
 	m_idprom_ptr = (uint8_t *)m_idprom->base();
 	m_ram_ptr = (uint16_t *)m_ram->pointer();
 	m_ram_size = m_ram->size();
@@ -1447,6 +1449,10 @@ void sun2_state::sun2mbus(machine_config &config)
 
 /* ROM definition */
 ROM_START( sun2_120 ) // ROMs are located on the '501-1007' CPU PCB at locations B11 and B10; J400 is set to 1-2 for 27128 EPROMs and 3-4 for 27256 EPROMs
+	// The PROMs are addressed straight from the CPU's low address bits, in
+	// boot state as well: 0x4000 words with 27128s, 0x8000 with 27256s
+	// (800-1185-01 section 5.5).  A 27128 has no A14 pin (pin 27 is PGM-,
+	// which J400 selects), so a 27128 pair repeats in the upper 32K.
 	ROM_REGION16_BE(0x10000, "bootprom", ROMREGION_ERASEFF)
 	// There is an undumped revision 1.1.2, which uses 27256 EPROMs
 	ROM_SYSTEM_BIOS(0, "rev10f", "Bootrom Rev 1.0F")
@@ -1454,17 +1460,23 @@ ROM_START( sun2_120 ) // ROMs are located on the '501-1007' CPU PCB at locations
 	ROMX_LOAD("1.0f.b10", 0x0001, 0x8000, CRC(70de816d) SHA1(67e980497f463dbc529f64ec5f3e0046b3901b7e), ROM_SKIP(1) | ROM_BIOS(0)) // "
 	ROM_SYSTEM_BIOS(1, "revr", "Bootrom Rev R")
 	ROMX_LOAD("520-1102-03.b11", 0x0000, 0x4000, CRC(020bb0a8) SHA1(a7b60e89a40757975a5d345d57ea02781dea4f89), ROM_SKIP(1) | ROM_BIOS(1))
+	ROM_RELOAD(0x8000, 0x4000)
 	ROMX_LOAD("520-1101-03.b10", 0x0001, 0x4000, CRC(b97c61f7) SHA1(9f08fe232cfc3da48539fa66673fc1f89a362b1e), ROM_SKIP(1) | ROM_BIOS(1))
+	ROM_RELOAD(0x8001, 0x4000)
 	// There is an undumped revision Q, with roms:
 	//ROM_SYSTEM_BIOS( 8, "revq", "Bootrom Rev Q")
 	// ROMX_LOAD( "520-1104-02.b11", 0x0000, 0x4000, NO_DUMP, ROM_SKIP(1) | ROM_BIOS(8))
 	// ROMX_LOAD( "520-1103-02.b10", 0x0001, 0x4000, NO_DUMP, ROM_SKIP(1) | ROM_BIOS(8))
 	ROM_SYSTEM_BIOS( 2, "revn", "Bootrom Rev N") // SunOS 2.0 requires this bootrom version at a minimum; this version supports the sun-2 keyboard
 	ROMX_LOAD("revn.b11", 0x0000, 0x4000, CRC(b1e70965) SHA1(726b3ed9323750a1ae238cf6dccaed6ff5981ad1), ROM_SKIP(1) | ROM_BIOS(2)) // actual rom stickers had fallen off
+	ROM_RELOAD(0x8000, 0x4000)
 	ROMX_LOAD("revn.b10", 0x0001, 0x4000, CRC(95fd9242) SHA1(1eee2d291f4b18f6aafdde1a9521d88e454843b9), ROM_SKIP(1) | ROM_BIOS(2)) // "
+	ROM_RELOAD(0x8001, 0x4000)
 	ROM_SYSTEM_BIOS( 3, "revm", "Bootrom Rev M") // SunOS 1.0 apparently requires this bootrom revision; this version might only support the sun-1 keyboard?
 	ROMX_LOAD("sun2-revm-8.b11", 0x0000, 0x4000, CRC(98b8ae55) SHA1(55485f4d8fd1ebc218aa8527c8bb62752c34abf7), ROM_SKIP(1) | ROM_BIOS(3)) // handwritten label: "SUN2-RevM-8"
+	ROM_RELOAD(0x8000, 0x4000)
 	ROMX_LOAD("sun2-revm-0.b10", 0x0001, 0x4000, CRC(5117f431) SHA1(fce85c11ada1614152dde35bb329350f6fb2ecd9), ROM_SKIP(1) | ROM_BIOS(3)) // handwritten label: "SUN2-RevM-0"
+	ROM_RELOAD(0x8001, 0x4000)
 
 	ROM_REGION(0x20, "idprom", ROMREGION_ERASEFF)
 	ROM_LOAD("sun2120-idprom.bin", 0x000000, 0x000020, CRC(eec8cd1d) SHA1(6a78dc0ea6f9cc7687cffea754d65864fb751ebf))
