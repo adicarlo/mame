@@ -337,6 +337,11 @@ void nscsi_sysgen_sc4000_device::scsi_command()
 // All of it is cleared after being reported (PS-7).
 void nscsi_sysgen_sc4000_device::handle_request_sense()
 {
+	// Inferred: the allocation length in CDB byte 4 limits the transfer.  The manual shows only the value 16
+	// (PS-7), but the Sun-3 boot PROM asks for 12 bytes from its tape controllers and goes wrong when more come
+	// back.  A length of 0 is taken as 16.  Read it before the sense data overwrites the command buffer.
+	const unsigned length = m_scsi_cmdbuf[4] ? std::min<unsigned>(m_scsi_cmdbuf[4], 16) : 16;
+
 	u16 w = m_status;
 	if (!tape()) {
 		w |= SS_NO_CART;
@@ -362,10 +367,6 @@ void nscsi_sysgen_sc4000_device::handle_request_sense()
 	m_blocks = 0;
 	m_por = false;
 
-	// Inferred: the allocation length in CDB byte 4 limits the transfer.  The manual shows only the value 16
-	// (PS-7), but the Sun-3 boot PROM asks for 12 bytes from its tape controllers and goes wrong when more come
-	// back.  A length of 0 is taken as 16.
-	const unsigned length = m_scsi_cmdbuf[4] ? std::min<unsigned>(m_scsi_cmdbuf[4], 16) : 16;
 	scsi_data_in(SBUF_MAIN, length);
 	scsi_status_complete(SS_GOOD);
 }
