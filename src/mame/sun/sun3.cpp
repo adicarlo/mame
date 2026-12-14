@@ -1348,13 +1348,20 @@ void sun3_state::cpu_reset_w(int state)
 	// (Sun-3 Architecture Manual 2.0 p.40, "P"; 2060 CPU Hardware Reference
 	// Table 2-1).  The board in slot 1 is the bus arbiter, which is the
 	// configuration that drives it (inferred: no 3/2xx board manual).
+	// The memory boards are not VMEbus devices: they sit on the private P2
+	// memory bus, and the same chart leaves the ECC Memory Enable register
+	// alone on a CPU reset.  Resetting them disabled main memory under the
+	// PROM's boot command, which executes RESET with its stack in that
+	// memory (PROM 3.0 at 0x0fef05b4): its rts popped garbage and the
+	// machine fell into a watchdog reset loop.
 	if (m_vme.found())
 	{
 		for (device_t &slot : m_vme->subdevices())
 		{
 			device_slot_interface *const intf = dynamic_cast<device_slot_interface *>(&slot);
-			if (intf && intf->get_card_device())
-				intf->get_card_device()->reset();
+			device_t *const card = intf ? intf->get_card_device() : nullptr;
+			if (card && !dynamic_cast<vme_sun3_mem_device_base *>(card))
+				card->reset();
 		}
 	}
 }
