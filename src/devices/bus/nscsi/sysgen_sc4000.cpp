@@ -43,7 +43,8 @@
  *    drive goes online on the first command, which should be REQUEST SENSE, or on REWIND (PS-5); that is not
  *    modelled, so every command works from the start.
  *  - After a file mark ends a READ, the tape is left after the mark (QIC-02 behaviour; the driver relies on it).
- *  - REQUEST SENSE sends no more bytes than CDB byte 4 asks for (the Sun-3 boot PROM asks for 12).
+ *  - REQUEST SENSE sends no more bytes than CDB byte 4 asks for (the Sun-3 boot PROM asks for 12), and rejects a
+ *    length below 12 with no data (the Sun-2 rev 1.0F PROM asks for 11 and must not get them).
  *
  * Not modelled: LUN mode (the controller answering at the disk's ID to a LUN of 4 to 7 and passing every other
  * command to a disk controller, PS-3), the disk to tape copy function (PS-15), the on-board diagnostics and
@@ -341,6 +342,13 @@ void nscsi_sysgen_sc4000_device::handle_request_sense()
 	// (PS-7), but the Sun-3 boot PROM asks for 12 bytes from its tape controllers and goes wrong when more come
 	// back.  A length of 0 is taken as 16.  Read it before the sense data overwrites the command buffer.
 	const unsigned length = m_scsi_cmdbuf[4] ? std::min<unsigned>(m_scsi_cmdbuf[4], 16) : 16;
+
+	// Inferred: a length below 12 is rejected with no data.  The Sun-2 rev 1.0F boot PROM probes with 11 bytes and
+	// takes a full 11-byte reply as another kind of tape controller; every other host seen asks for 12 or more.
+	if (length < 12) {
+		LOG("    request sense length %u rejected\n", length);
+		return finish(SS_INV_CMD);
+	}
 
 	u16 w = m_status;
 	if (!tape()) {
