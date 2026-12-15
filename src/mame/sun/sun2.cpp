@@ -1092,7 +1092,7 @@ void sun2_state::vmetype3space_vme_map(address_map &map)
 // type 0 device space
 void sun2_state::mbustype0space_map(address_map &map)
 {
-	map(0x000000, 0x3fffff).rw(FUNC(sun2_state::ram_r), FUNC(sun2_state::ram_w));
+	map(0x000000, 0x6fffff).rw(FUNC(sun2_state::ram_r), FUNC(sun2_state::ram_w));
 	// the video board (800-1187-01 section 2): frame buffer, the keyboard
 	// (channel A) and mouse (channel B) SCC on the high byte, control
 	// register.  The SCC fills 0x780000-0x7807ff and the register
@@ -1597,7 +1597,10 @@ void sun2_state::sun2mbus(machine_config &config)
 	m_maincpu->halt_cb().set(FUNC(sun2_state::cpu_halt_w));
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun2_state::sun2_mem);
 
-	RAM(config, RAM_TAG).set_default_size("2M").set_extra_options("4M").set_default_value(0x00);
+	// 1 MB (501-1013, 501-1048) and 4 MB (501-1232) boards.  Sun supported up to
+	// 6 MB (Cardcage Slot Assignments, Sep 88, table 4-2); the frame buffer at
+	// 0x700000 leaves room for 7.
+	RAM(config, RAM_TAG).set_default_size("2M").set_extra_options("4M,6M,7M").set_default_value(0x00);
 
 	// MMU Type 0 device space
 	ADDRESS_MAP_BANK(config, "type0").set_map(&sun2_state::mbustype0space_map).set_options(ENDIANNESS_BIG, 16, 32, 0x1000000);
