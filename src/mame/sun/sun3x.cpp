@@ -4,7 +4,7 @@
 
   sun3.c: preliminary driver for Sun 3x models.
 
-  status: 3/80 POSTs, 3/460 needs its unique RTC chip (also used by non-3x Sun 3s).
+  status: 3/80 POSTs; the 3/460's PROM selftest runs, on ttya only.
 
   TODO:
     - Improve interrupt controller emulation.
@@ -80,7 +80,7 @@
     BUSERRREG  0x61000400
     DIAGREG    0x61000800
     IDPROM1    0x61000c00 (3/470)
-    MEMREG     0x61001000
+    MEMREG     0x61001000 (3/470: same layout as the Sun-3's for ECC memory)
     INTERREG   0x61001400
     SCC1       0x62000000 (keyboard/mouse)
     SCC2       0x62002000 (serial console)
@@ -93,7 +93,7 @@
     EMULEXSCSI 0x66000000 (3/80 5394)
     EMULLEXDMA 0x66001000 (3/80)
     PCACHETAG  0x68000000
-    ECCPARREG  0x6a1e0000
+    ECCPARREG  0x6a1e0000 (the 3/2xx ECC memory boards' registers)
     IOCTAGS    0x6c000000
     IOCFLUSH   0x6d000000
     FDC        0x6e000000 (3/80 Intel 82077)
@@ -129,8 +129,11 @@
 #include "emu.h"
 
 #include "bus/nscsi/devices.h"
+#include "bus/vme/sun3_mem.h"
+#include "bus/vme/vme.h"
 #include "cpu/m68000/m68030.h"
 #include "imagedev/floppy.h"
+#include "machine/bankdev.h"
 #include "machine/icm7170.h"
 #include "machine/ncr53c90.h"
 #include "machine/timekpr.h"
@@ -186,9 +189,10 @@ private:
 	optional_device<ncr53c90_device> m_esp;
 	optional_device<n82077aa_device> m_fdc;
 	optional_device<floppy_connector> m_floppy_connector;
+	virtual void machine_start() override ATTR_COLD;
 	virtual void machine_reset() override ATTR_COLD;
 
-	required_shared_ptr<uint32_t> m_p_ram;
+	optional_shared_ptr<uint32_t> m_p_ram;
 	optional_device<sun_bwtwo_device> m_bwtwo;
 
 	uint32_t enable_r();
@@ -217,6 +221,16 @@ private:
 
 	TIMER_DEVICE_CALLBACK_MEMBER(sun380_timer);
 
+	// 3/460
+	uint32_t ecc_control_r();
+	void ecc_control_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
+	uint32_t ecc_address_r();
+	void ecc_address_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
+	void irqctrl_460_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
+	void rtc_irq_w(int state);
+	void update_ecc_error();
+	void update_irq5_7();
+	void sun3_460_ecc_regs(address_map &map) ATTR_COLD;
 
 	void sun3_460_mem(address_map &map) ATTR_COLD;
 	void sun3_80_mem(address_map &map) ATTR_COLD;
@@ -224,6 +238,14 @@ private:
 	uint32_t m_enable = 0, m_buserr = 0, m_diag = 0, m_printer = 0, m_irqctrl = 0, m_memreg = 0, m_memerraddr = 0;
 	uint32_t m_iommu[0x800]{};
 	bool m_bInBusErr = false;
+
+	// 3/460
+	uint8_t m_ecc_control = 0;      // memory error control register, less CE and the interrupt bit
+	uint8_t m_ecc_ce = 0;           // boards with a correctable error latched
+	bool m_ecc_irq = false;         // memory error interrupt
+	bool m_rtc_irq = false;         // 7170 interrupt output
+	bool m_clk5 = false;            // clock interrupt latches, levels 5 and 7
+	bool m_clk7 = false;
 };
 
 void sun3x_state::sun3_80_mem(address_map &map)
@@ -248,13 +270,13 @@ void sun3x_state::sun3_80_mem(address_map &map)
 	map(0x6e000000, 0x6e000007).m(m_fdc, FUNC(n82077aa_device::map));
 	map(0x6e000400, 0x6e000403).rw(FUNC(sun3x_state::fdc_control_r), FUNC(sun3x_state::fdc_control_w));
 	map(0x6f00003c, 0x6f00003f).rw(FUNC(sun3x_state::printer_r), FUNC(sun3x_state::printer_w));
-	map(0xfefe0000, 0xfefeffff).rom().region("user1", 0);
+	map(0xfefe0000, 0xfeffffff).rom().region("user1", 0);
 }
 
 void sun3x_state::sun3_460_mem(address_map &map)
 {
-	map(0x00000000, 0x03ffffff).ram().share("p_ram").w(FUNC(sun3x_state::ramwrite_w));
-	map(0x09000000, 0x09000003).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
+	// main memory is on the ECC boards, which put themselves here
+	map(0x00000000, 0x3fffffff).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
 	map(0x50300000, 0x50300003).r(FUNC(sun3x_state::p4id_r));
 	map(0x50400000, 0x504fffff).ram();
 	map(0x5c000f14, 0x5c000f17).r(FUNC(sun3x_state::fpa_r));
@@ -262,15 +284,23 @@ void sun3x_state::sun3_460_mem(address_map &map)
 	map(0x61000000, 0x61000003).rw(FUNC(sun3x_state::enable_r), FUNC(sun3x_state::enable_w));
 	map(0x61000400, 0x61000403).rw(FUNC(sun3x_state::buserr_r), FUNC(sun3x_state::buserr_w));
 	map(0x61000800, 0x61000803).rw(FUNC(sun3x_state::diag_r), FUNC(sun3x_state::diag_w));
-	map(0x61001000, 0x61001003).rw(FUNC(sun3x_state::memreg_r), FUNC(sun3x_state::memreg_w));
-	map(0x61001004, 0x61001007).rw(FUNC(sun3x_state::memrerraddr_r), FUNC(sun3x_state::memrerraddr_w));
-	map(0x61001400, 0x61001403).rw(FUNC(sun3x_state::irqctrl_r), FUNC(sun3x_state::irqctrl_w));
+	map(0x61001000, 0x61001003).rw(FUNC(sun3x_state::ecc_control_r), FUNC(sun3x_state::ecc_control_w));
+	map(0x61001004, 0x61001007).rw(FUNC(sun3x_state::ecc_address_r), FUNC(sun3x_state::ecc_address_w));
+	map(0x61001400, 0x61001403).rw(FUNC(sun3x_state::irqctrl_r), FUNC(sun3x_state::irqctrl_460_w));
 	map(0x62000000, 0x6200000f).rw(m_scc1, FUNC(z80scc_device::ab_dc_r), FUNC(z80scc_device::ab_dc_w)).umask32(0xff00ff00);
 	map(0x62002000, 0x6200200f).rw(m_scc2, FUNC(z80scc_device::ab_dc_r), FUNC(z80scc_device::ab_dc_w)).umask32(0xff00ff00);
 	map(0x63000000, 0x6301ffff).rom().region("user1", 0);
 	map(0x64002000, 0x64002011).rw("rtc", FUNC(icm7170_device::read), FUNC(icm7170_device::write));
+	map(0x6a000000, 0x6affffff).m("eccregs", FUNC(address_map_bank_device::amap32));
 	map(0x6f00003c, 0x6f00003f).rw(FUNC(sun3x_state::printer_r), FUNC(sun3x_state::printer_w));
-	map(0xfefe0000, 0xfefeffff).rom().region("user1", 0);
+	map(0xfefe0000, 0xfeffffff).rom().region("user1", 0);
+}
+
+// the ECC boards' registers, 0x40 bytes a board at the same offset as in the
+// Sun-3's device space; there's no answer from a board that isn't there
+void sun3x_state::sun3_460_ecc_regs(address_map &map)
+{
+	map(0x00000000, 0x00ffffff).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
 }
 
 uint32_t sun3x_state::p4id_r()
@@ -501,6 +531,9 @@ uint32_t sun3x_state::fpa_r()
 
 uint32_t sun3x_state::cause_buserr_r()
 {
+	if (machine().side_effects_disabled())
+		return 0xffffffff;
+
 	m_buserr |= 0x20000000;
 	m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
 	m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
@@ -512,6 +545,99 @@ void sun3x_state::cause_buserr_w(uint32_t data)
 	m_buserr |= 0x20000000;
 	m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
 	m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
+}
+
+/*
+    3/460 interrupt register, memory error registers and clock interrupt.
+    No 3400 CPU manual was found; the PROM's selftest uses these as the Sun-3
+    Architecture Manual (rev 2.0, May 85) describes them for a Sun-3 with ECC
+    memory: 5.5 "Memory Error Registers", 5.7 "Interrupt Register".
+*/
+
+void sun3x_state::irqctrl_460_w(offs_t offset, uint32_t data, uint32_t mem_mask)
+{
+	COMBINE_DATA(&m_irqctrl);
+
+	// software interrupts last as long as their bits are set
+	bool const all = BIT(m_irqctrl, 24);
+	m_maincpu->set_input_line(M68K_IRQ_1, (all && BIT(m_irqctrl, 25)) ? ASSERT_LINE : CLEAR_LINE);
+	m_maincpu->set_input_line(M68K_IRQ_2, (all && BIT(m_irqctrl, 26)) ? ASSERT_LINE : CLEAR_LINE);
+	m_maincpu->set_input_line(M68K_IRQ_3, (all && BIT(m_irqctrl, 27)) ? ASSERT_LINE : CLEAR_LINE);
+
+	// a clock enable bit held low clears its latch
+	if (!BIT(m_irqctrl, 29))
+		m_clk5 = false;
+	if (!BIT(m_irqctrl, 31))
+		m_clk7 = false;
+	update_irq5_7();
+}
+
+// the clock interrupts are set on the rising edge of the 7170's output
+void sun3x_state::rtc_irq_w(int state)
+{
+	if (state && !m_rtc_irq)
+	{
+		if (BIT(m_irqctrl, 29))
+			m_clk5 = true;
+		if (BIT(m_irqctrl, 31))
+			m_clk7 = true;
+	}
+	m_rtc_irq = state;
+	update_irq5_7();
+}
+
+void sun3x_state::update_irq5_7()
+{
+	bool const all = BIT(m_irqctrl, 24);
+	m_maincpu->set_input_line(M68K_IRQ_5, (all && m_clk5) ? ASSERT_LINE : CLEAR_LINE);
+	m_maincpu->set_input_line(M68K_IRQ_7, (all && (m_clk7 || m_ecc_irq)) ? ASSERT_LINE : CLEAR_LINE);
+}
+
+// memory error control register:
+//  0  CE, correctable error: a board has one latched, and bit 4 is set
+//  1  UE, uncorrectable error
+//  2  write back error, 3  write back timeout (the cache; not emulated)
+//  4  enable CE
+//  5  hold the memory bus
+//  6  enable the interrupt
+//  7  interrupt, held until the address register is written
+uint32_t sun3x_state::ecc_control_r()
+{
+	uint8_t const ce = (BIT(m_ecc_control, 4) && m_ecc_ce) ? 0x01 : 0x00;
+	return uint32_t(m_ecc_control | ce | (m_ecc_irq ? 0x80 : 0x00)) << 24;
+}
+
+void sun3x_state::ecc_control_w(offs_t offset, uint32_t data, uint32_t mem_mask)
+{
+	if (ACCESSING_BITS_24_31)
+	{
+		m_ecc_control = (m_ecc_control & 0x0e) | ((data >> 24) & 0x70);
+		update_ecc_error();
+	}
+}
+
+void sun3x_state::update_ecc_error()
+{
+	if (BIT(m_ecc_control, 6) && ((m_ecc_control & 0x0e) || (BIT(m_ecc_control, 4) && m_ecc_ce)))
+		m_ecc_irq = true;
+	update_irq5_7();
+}
+
+// the address of an uncorrectable error; correctable ones are in the boards'
+// own registers.  Not emulated: it should be the virtual address.
+uint32_t sun3x_state::ecc_address_r()
+{
+	return m_memerraddr;
+}
+
+void sun3x_state::ecc_address_w(offs_t offset, uint32_t data, uint32_t mem_mask)
+{
+	if (ACCESSING_BITS_24_31)
+	{
+		m_ecc_control &= 0x70;
+		m_ecc_irq = false;
+		update_ecc_error();
+	}
 }
 
 TIMER_DEVICE_CALLBACK_MEMBER(sun3x_state::sun380_timer)
@@ -528,11 +654,38 @@ static INPUT_PORTS_START( sun3x )
 INPUT_PORTS_END
 
 
+void sun3x_state::machine_start()
+{
+	save_item(NAME(m_enable));
+	save_item(NAME(m_buserr));
+	save_item(NAME(m_diag));
+	save_item(NAME(m_printer));
+	save_item(NAME(m_irqctrl));
+	save_item(NAME(m_memreg));
+	save_item(NAME(m_memerraddr));
+	save_item(NAME(m_iommu));
+	save_item(NAME(m_bInBusErr));
+	save_item(NAME(m_ecc_control));
+	save_item(NAME(m_ecc_ce));
+	save_item(NAME(m_ecc_irq));
+	save_item(NAME(m_rtc_irq));
+	save_item(NAME(m_clk5));
+	save_item(NAME(m_clk7));
+}
+
 void sun3x_state::machine_reset()
 {
 	uint8_t* user1 = memregion("user1")->base();
 
-	memcpy((uint8_t*)m_p_ram.target(),user1,0x10000);
+	if (m_p_ram)
+		memcpy((uint8_t*)m_p_ram.target(),user1,0x10000);
+	else
+	{
+		// The CPU gets its reset vector from the PROM, which then runs at
+		// its own address.  It's left here until the PROM enables the
+		// first memory board, which takes its place.
+		m_maincpu->space(AS_PROGRAM).install_rom(0x00000000, 0x0001ffff, user1);
+	}
 
 	memset(m_iommu, 0, sizeof(m_iommu));
 
@@ -544,6 +697,17 @@ void sun3x_state::machine_reset()
 	m_memreg = 0;
 	m_memerraddr = 0;
 	m_bInBusErr = false;
+
+	m_ecc_control = 0;
+	m_ecc_irq = m_clk5 = m_clk7 = false;
+}
+
+// the 32 MB 501-1254 doesn't work with the 3400 CPU (Field Engineer Handbook
+// Vol 1, 800-4006-04, CPU-44)
+static void sun3_460_mem_cards(device_slot_interface &device)
+{
+	device.option_add("mem8", VME_SUN3_ECC8);
+	device.option_add("mem16", VME_SUN3_ECC16);
 }
 
 static void sun_floppies(device_slot_interface &device)
@@ -607,7 +771,44 @@ void sun3x_state::sun3_460(machine_config &config)
 	M68030(config, m_maincpu, 33000000);
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3x_state::sun3_460_mem);
 
-	ICM7170(config, "rtc", 32768).irq().set_inputline(m_maincpu, M68K_IRQ_7);
+	// The first memory board goes in slot 6 and further ones in slots 5, 4 and
+	// 3; the CPU takes slots 1 and 2 (Field Engineer Handbook Vol 1, SLOT-50).
+	// The other slots are still to do.
+	VME(config, "vme");
+	ADDRESS_MAP_BANK(config, "eccregs").set_map(&sun3x_state::sun3_460_ecc_regs).set_options(ENDIANNESS_BIG, 32, 32, 0x01000000);
+	for (unsigned board = 0; board < 4; board++)
+	{
+		vme_slot_device &slot(VME_SLOT(config, util::string_format("vme:slot%u", 6 - board).c_str(), sun3_460_mem_cards, board ? nullptr : "mem8"));
+		vme_sun3_ecc_mem_device_base::set_board_number(slot, board);
+		for (char const *const option : { "mem8", "mem16" })
+		{
+			slot.set_option_machine_config(option,
+					[this, board] (device_t *device)
+					{
+						vme_sun3_ecc_mem_device_base &mem(downcast<vme_sun3_ecc_mem_device_base &>(*device));
+						mem.set_memory_space(":maincpu", AS_PROGRAM);
+						mem.set_device_space(":eccregs", AS_PROGRAM);
+						mem.buserr().set([this] (int state) { if (state) cause_buserr_r(); });
+						mem.ce().set(
+								[this, board] (int state)
+								{
+									m_ecc_ce = (m_ecc_ce & ~(1U << board)) | (state ? (1U << board) : 0);
+									update_ecc_error();
+								});
+						mem.ue().set(
+								[this] (int state)
+								{
+									if (state)
+									{
+										m_ecc_control |= 0x02;
+										update_ecc_error();
+									}
+								});
+					});
+		}
+	}
+
+	ICM7170(config, "rtc", 32768).irq().set(FUNC(sun3x_state::rtc_irq_w));
 	subdevice<icm7170_device>("rtc")->set_epoch(1968);   // Sun counts the year register from 1968
 
 	SCC8530(config, m_scc1, 4.9152_MHz_XTAL);
