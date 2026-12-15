@@ -4034,6 +4034,8 @@ if BUSES["MULTIBUS"] then
 	files {
 		MAME_DIR .. "src/devices/bus/multibus/multibus.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/multibus.h",
+		MAME_DIR .. "src/devices/bus/multibus/3c400.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/3c400.h",
 		MAME_DIR .. "src/devices/bus/multibus/exos201.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/exos201.h",
 		MAME_DIR .. "src/devices/bus/multibus/dsd5217.cpp",
