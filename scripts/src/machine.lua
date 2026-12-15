@@ -4739,6 +4739,18 @@ end
 
 ---------------------------------------------------
 --
+--@src/devices/machine/sun_sc.h,MACHINES["SUN_SC"] = true
+---------------------------------------------------
+
+if MACHINES["SUN_SC"] then
+	files {
+		MAME_DIR .. "src/devices/machine/sun_sc.cpp",
+		MAME_DIR .. "src/devices/machine/sun_sc.h",
+	}
+end
+
+---------------------------------------------------
+--
 --@src/devices/machine/mm58174.h,MACHINES["MM58174"] = true
 ---------------------------------------------------
 
