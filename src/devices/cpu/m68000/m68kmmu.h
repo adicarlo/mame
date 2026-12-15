@@ -568,7 +568,12 @@ void pmmu_walk_tables(u32 addr_in, int type, u32 table, u32 limit_desc, const in
 		pageshift += indexbits;
 	} while(level < limit && !resolved);
 
-	if (!resolved && !ptest)
+	if (!resolved && type == M68K_MMU_DF_DT_INVALID)
+	{
+		// the last descriptor PTEST's level allows was fetched, and is invalid
+		m_mmu_tmp_sr = M68K_MMU_SR_INVALID;
+	}
+	else if (!resolved && !ptest)
 	{
 		// stopping at the level limit is a valid completion for PTEST, but a
 		// normal translation that exhausts it means the translation tables
