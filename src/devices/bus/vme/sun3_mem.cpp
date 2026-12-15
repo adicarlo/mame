@@ -27,25 +27,28 @@
  * board (Training 3.10, 3-21 to 3-23, figure 3-16).  Up to three boards,
  * 16 MB in all (Sun-3 Configuration Guide, Oct 86, table 2-1).
  *
- * 3/260, 3/280 (the Sun 3200 CPU, which has no main memory of its own):
+ * 3/260, 3/280 (the Sun 3200 CPU) and 3/460, 3/470, 3/480 (the Sun 3400),
+ * which have no main memory of their own:
  *
  *   501-1102   8 MB  ECC
  *   501-1576  16 MB  ECC
- *   501-1254  32 MB  ECC
+ *   501-1254  32 MB  ECC, not for the Sun 3400 (Field Engineer Handbook,
+ *                    800-4006-04, CPU-44)
  *
  * Each board has three registers in the CPU's device (type 1) space at
- * 0x001e0000, address bits 7:6 being the board number set by a jumper on
- * the board and bits 3:0 the register (Sun-3 Architecture Manual, rev 2.0,
- * May 85, 10.4):
+ * 0x001e0000 (0x6a1e0000 on the Sun 3400), address bits 7:6 being the
+ * board number set by a jumper on the board and bits 3:0 the register
+ * (Sun-3 Architecture Manual, rev 2.0, May 85, 10.4):
  *
  *   0  ECC Memory Enable, 16 bits
- *        5:0    base address, compared with address bits 27:22
+ *        5:0    base address, compared with address bits 27:22 (type 0)
+ *               or 27:24 (type 1)
  *        6      board enable; zero after reset
  *        7      ECC generation and checking on bus cycles
  *        8      scrub during refresh
  *        10:9   board size, read only: 4, 8, 16, 32 MB
  *        11,12  the Am2960's DM0 and DM1 pins
- *        15:13  board type, read only: 0
+ *        15:13  board type, read only: 0, or 1 on the 16 and 32 MB boards
  *   4  Correctable Error, 32 bits, read only; a write to its high byte
  *      clears it
  *        0      a correctable error is latched
@@ -57,28 +60,41 @@
  * its base and below the base plus its size (10.4.1).  That is how the boot
  * PROM finds memory: it reads each board number's size and gives the
  * boards bases one after the other, in board number order.  10.4.2 asks
- * for a base that is a multiple of the board's size and lets the board's
- * logic rely on it, but the rev 3.0 PROM does not keep to that when the
- * boards differ (an 8 MB board 0 puts a 16 MB board 1 at 8 MB), so the
- * comparison is done as 10.4.1 words it.
+ * for a base that is a multiple of the board's size, so larger boards have
+ * to come first.
  *
- * The first board goes in slot 6 and further ones in slots 2, 3 and 4
- * (813-2018-05, 501-1102 Memory Board Configuration Procedures).
+ * The manual only has board type 0.  That the 16 and 32 MB boards are type
+ * 1, with the base in units of 16 MB, is inferred from two boot PROMs: the
+ * 3/2xx's (rev 2.7) shifts the base that far when bit 13 is set, the
+ * 3/4xx's (rev 3.0) when the size is 16 or 32 MB.
  *
- * Not modelled: parity on the 2 and 4 MB boards; error correction, the
- * scrub and the Am2960 on the ECC boards.  What the 3/2xx boot PROM's ECC
- * test looks for is answered by rote in diag_ram_r, carried over from the
- * driver and not derived from the Am2960 data sheet.
+ * The first board goes in slot 6 and further ones in slots 2, 3 and 4 of
+ * the 3/260 (813-2018-05, 501-1102 Memory Board Configuration Procedures).
+ *
+ * Four Am2960s check each 64-bit word against 8 check bits.  Emulated
+ * memory has no errors, so the code only matters in the Am2960's
+ * diagnostic detect mode (DM1 set, DM0 clear), where reads are checked
+ * against check bits taken from the diagnostic register instead of from
+ * memory; the boot PROMs test error reporting that way.  The code itself
+ * comes from the 3/4xx boot PROM (rev 3.0), which has a table of the
+ * check bits to force for an error in each of the 64 data bits and the
+ * syndrome to expect.
+ *
+ * Not modelled: parity on the 2 and 4 MB boards; on the ECC boards the
+ * scrub and the other diagnostic modes.
  *
  * Inferred, not from a document: a 2 or 4 MB board whose switches span
  * more than it holds answers only for what it holds; an ECC board's
  * register address bits 5:4 are not decoded and its diagnostic register
- * reads as zero.
+ * reads as zero.  The syndrome of an uncorrectable error appears in the
+ * Correctable Error register without its status bit: the 3/4xx PROM's test
+ * looks for the syndrome there, and the manual doesn't mention the case.
  */
 
 #include "emu.h"
 #include "sun3_mem.h"
 
+#include <algorithm>
 #include <bit>
 
 namespace {
@@ -255,6 +271,18 @@ INPUT_PORTS_START(ecc)
 	PORT_CONFSETTING(0x03, "3")
 INPUT_PORTS_END
 
+DEVICE_INPUT_DEFAULTS_START(ecc_board1)
+	DEVICE_INPUT_DEFAULTS("BOARD", 0x03, 0x01)
+DEVICE_INPUT_DEFAULTS_END
+
+DEVICE_INPUT_DEFAULTS_START(ecc_board2)
+	DEVICE_INPUT_DEFAULTS("BOARD", 0x03, 0x02)
+DEVICE_INPUT_DEFAULTS_END
+
+DEVICE_INPUT_DEFAULTS_START(ecc_board3)
+	DEVICE_INPUT_DEFAULTS("BOARD", 0x03, 0x03)
+DEVICE_INPUT_DEFAULTS_END
+
 ioport_constructor vme_sun3_mem2_device::device_input_ports() const { return INPUT_PORTS_NAME(mem2); }
 ioport_constructor vme_sun3_mem4_device::device_input_ports() const { return INPUT_PORTS_NAME(mem4); }
 
@@ -293,6 +321,8 @@ vme_sun3_ecc_mem_device_base::vme_sun3_ecc_mem_device_base(machine_config const 
 	: vme_sun3_mem_device_base(mconfig, type, tag, owner, clock, megabytes)
 	, m_device(*this, finder_base::DUMMY_TAG, -1)
 	, m_board(*this, "BOARD")
+	, m_ce_cb(*this)
+	, m_ue_cb(*this)
 	, m_enable(0)
 	, m_ce(0)
 	, m_diag{ 0, 0 }
@@ -305,6 +335,16 @@ vme_sun3_ecc_mem_device_base::vme_sun3_ecc_mem_device_base(machine_config const 
 ioport_constructor vme_sun3_ecc_mem_device_base::device_input_ports() const
 {
 	return INPUT_PORTS_NAME(ecc);
+}
+
+void vme_sun3_ecc_mem_device_base::set_board_number(vme_slot_device &slot, unsigned board)
+{
+	static input_device_default const *const numbers[] = { nullptr, DEVICE_INPUT_DEFAULTS_NAME(ecc_board1), DEVICE_INPUT_DEFAULTS_NAME(ecc_board2), DEVICE_INPUT_DEFAULTS_NAME(ecc_board3) };
+	for (char const *const option : { "mem8", "mem16", "mem32" })
+	{
+		if (slot.option(option))
+			slot.set_option_device_input_defaults(option, numbers[board]);
+	}
 }
 
 void vme_sun3_ecc_mem_device_base::device_start()
@@ -320,6 +360,7 @@ void vme_sun3_ecc_mem_device_base::device_reset()
 	unmap_memory();
 	m_enable = 0;
 	m_ce = 0;
+	m_ce_cb(0);
 	m_diag[0] = m_diag[1] = 0;
 	map_registers();
 }
@@ -362,7 +403,7 @@ u32 vme_sun3_ecc_mem_device_base::reg_r(offs_t offset, u32 mem_mask)
 	switch (offset & 3)
 	{
 	case 0:
-		return u32(m_enable | ((std::bit_width(megabytes() >> 2) - 1) << 9)) << 16;
+		return u32(m_enable | ((std::bit_width(megabytes() >> 2) - 1) << 9) | (type() << 13)) << 16;
 	case 1:
 		return m_ce;
 	default:
@@ -385,7 +426,10 @@ void vme_sun3_ecc_mem_device_base::reg_w(offs_t offset, u32 data, u32 mem_mask)
 		break;
 	case 1:
 		if (ACCESSING_BITS_24_31)
+		{
 			m_ce = 0;
+			m_ce_cb(0);
+		}
 		break;
 	default:
 		COMBINE_DATA(&m_diag[offset & 1]);
@@ -393,9 +437,14 @@ void vme_sun3_ecc_mem_device_base::reg_w(offs_t offset, u32 data, u32 mem_mask)
 	}
 }
 
+unsigned vme_sun3_ecc_mem_device_base::type() const
+{
+	return (megabytes() >= 16) ? 1 : 0;
+}
+
 offs_t vme_sun3_ecc_mem_device_base::base() const
 {
-	return offs_t(m_enable & 0x3f) << 22;
+	return type() ? (offs_t(m_enable & 0x0f) << 24) : (offs_t(m_enable & 0x3f) << 22);
 }
 
 void vme_sun3_ecc_mem_device_base::map_memory()
@@ -404,6 +453,12 @@ void vme_sun3_ecc_mem_device_base::map_memory()
 		return;
 
 	m_mapped_at = base();
+	m_mapped = true;
+	install_memory();
+}
+
+void vme_sun3_ecc_mem_device_base::install_memory()
+{
 	offs_t const end = m_mapped_at + (offs_t(megabytes()) << 20) - 1;
 	if (m_enable & 0x1800)
 	{
@@ -414,34 +469,88 @@ void vme_sun3_ecc_mem_device_base::map_memory()
 	}
 	else
 		memory().install_ram(m_mapped_at, end, ram());
-	m_mapped = true;
 }
 
 void vme_sun3_ecc_mem_device_base::unmap_memory()
 {
-	if (m_mapped)
-		unmap(m_mapped_at, m_mapped_at + (offs_t(megabytes()) << 20) - 1);
+	if (!m_mapped)
+		return;
+
+	unmap(m_mapped_at, m_mapped_at + (offs_t(megabytes()) << 20) - 1);
 	m_mapped = false;
+
+	// The 3/4xx PROM enables every board at 0 before it gives them their
+	// bases, so another board may still answer at these addresses.
+	for (device_vme_card_interface &card : device_interface_enumerator<device_vme_card_interface>(*owner()->owner()))
+	{
+		auto *const board = dynamic_cast<vme_sun3_ecc_mem_device_base *>(&card);
+		if (board && board->m_mapped)
+			board->install_memory();
+	}
 }
 
-// What the 3/2xx boot PROM's ECC test expects, by rote (see above): with
-// DM1 set and these diagnostic words written, a read latches the syndrome
-// the test looks for, and the single-bit test reads its first word back
-// with one bit wrong.
+// The syndrome of an error in each data bit, from bit 63 (bit 31 of the
+// first longword) down.  It is also what each data bit contributes to the
+// check bits.
+static u8 const s_syndrome[64] =
+{
+	0x8f, 0x8a, 0x92, 0x94, 0x97, 0x98, 0x9b, 0x9d,
+	0x62, 0x64, 0x67, 0x68, 0x6b, 0x6d, 0x70, 0x75,
+	0x4f, 0x4a, 0x52, 0x54, 0x57, 0x58, 0x5b, 0x5d,
+	0xa2, 0xa4, 0xa7, 0xa8, 0xab, 0xad, 0xb0, 0xb5,
+	0x0e, 0x0b, 0x13, 0x15, 0x16, 0x19, 0x1a, 0x1c,
+	0xe3, 0xe5, 0xe6, 0xe9, 0xea, 0xec, 0xf1, 0xf4,
+	0xce, 0xcb, 0xd3, 0xd5, 0xd6, 0xd9, 0xda, 0xdc,
+	0x23, 0x25, 0x26, 0x29, 0x2a, 0x2c, 0x31, 0x34,
+};
+
+// check bits for a 64-bit word; two of the eight are inverted, so that an
+// all-zero word doesn't have all-zero check bits
+static u8 check_bits(u64 data)
+{
+	u8 check = 0x0c;
+	for (unsigned i = 0; i < 64; i++)
+	{
+		if (BIT(data, 63 - i))
+			check ^= s_syndrome[i];
+	}
+	return check;
+}
+
+// a read in the Am2960's diagnostic detect mode
 u32 vme_sun3_ecc_mem_device_base::diag_ram_r(offs_t offset)
 {
-	if (!machine().side_effects_disabled() && (m_enable & 0x18c0) == 0x10c0)
+	// DM1 set, DM0 clear, checking enabled
+	if (machine().side_effects_disabled() || (m_enable & 0x1880) != 0x1080)
+		return ram()[offset];
+
+	u64 data = (u64(ram()[offset & ~1]) << 32) | ram()[offset | 1];
+
+	// the check bits are spread over the four chips' diagnostic registers
+	u8 const forced = (BIT(m_diag[0], 24) << 7) | (BIT(m_diag[0], 9) << 6) | bitswap<6>(m_diag[1] >> 10, 0, 1, 2, 3, 4, 5);
+	u8 const syndrome = check_bits(data) ^ forced;
+	if (syndrome)
 	{
-		if (m_diag[0] == 0x01000000)
+		// one wrong data bit or one wrong check bit can be put right
+		u8 const *const bad_bit = std::find(std::begin(s_syndrome), std::end(s_syndrome), syndrome);
+		bool const bad_data = bad_bit != std::end(s_syndrome);
+		bool const correctable = bad_data || std::has_single_bit(syndrome);
+		if (bad_data)
+			data ^= u64(1) << (63 - (bad_bit - std::begin(s_syndrome)));
+
+		// the first correctable error is kept until the register is cleared
+		if (!BIT(m_ce, 0))
 		{
-			m_ce = (m_ce & 0x00ffffff) | 0x8f000000;
-			if (offset == 0)
-				return 0x80000000;
+			offs_t const address = m_mapped_at + (offset << 2);
+			m_ce = (u32(syndrome) << 24) | (BIT(address, 3, 23) << 1) | (correctable ? 1 : 0);
+			if (correctable)
+				m_ce_cb(1);
 		}
-		else if (m_diag[0] == 0x01000200)
-			m_ce = (m_ce & 0x00ffffff) | 0xfc000000;
+		if (!correctable)
+			m_ue_cb(1);
 	}
-	return ram()[offset];
+
+	return BIT(offset, 0) ? u32(data) : u32(data >> 32);
 }
 
 void vme_sun3_ecc_mem_device_base::diag_ram_w(offs_t offset, u32 data, u32 mem_mask)

@@ -49,6 +49,15 @@ class vme_sun3_ecc_mem_device_base : public vme_sun3_mem_device_base
 public:
 	template <typename T> void set_device_space(T &&tag, int spacenum) { m_device.set_tag(std::forward<T>(tag), spacenum); }
 
+	// follows the correctable error status bit
+	auto ce() { return m_ce_cb.bind(); }
+
+	// asserted when a read meets an uncorrectable error
+	auto ue() { return m_ue_cb.bind(); }
+
+	// jumper the boards in a slot as the first, second ... (from 0) in the machine
+	static void set_board_number(vme_slot_device &slot, unsigned board) ATTR_COLD;
+
 	DECLARE_INPUT_CHANGED_MEMBER(board_changed);
 
 protected:
@@ -65,13 +74,17 @@ private:
 	u32 diag_ram_r(offs_t offset);
 	void diag_ram_w(offs_t offset, u32 data, u32 mem_mask);
 
+	unsigned type() const;
 	offs_t base() const;
 	void map_registers();
 	void map_memory();
+	void install_memory();
 	void unmap_memory();
 
 	required_address_space m_device;
 	required_ioport m_board;
+	devcb_write_line m_ce_cb;
+	devcb_write_line m_ue_cb;
 
 	u16 m_enable;       // ECC Memory Enable register
 	u32 m_ce;           // Correctable Error register

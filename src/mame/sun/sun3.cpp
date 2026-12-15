@@ -2233,18 +2233,6 @@ static DEVICE_INPUT_DEFAULTS_START(mem4_third)
 	DEVICE_INPUT_DEFAULTS("U3119", 0xff, 0x80)
 DEVICE_INPUT_DEFAULTS_END
 
-static DEVICE_INPUT_DEFAULTS_START(ecc_board1)
-	DEVICE_INPUT_DEFAULTS("BOARD", 0x03, 0x01)
-DEVICE_INPUT_DEFAULTS_END
-
-static DEVICE_INPUT_DEFAULTS_START(ecc_board2)
-	DEVICE_INPUT_DEFAULTS("BOARD", 0x03, 0x02)
-DEVICE_INPUT_DEFAULTS_END
-
-static DEVICE_INPUT_DEFAULTS_START(ecc_board3)
-	DEVICE_INPUT_DEFAULTS("BOARD", 0x03, 0x03)
-DEVICE_INPUT_DEFAULTS_END
-
 // The VMEbus, its slots and the CPU board as system controller.  Slot
 // counts are the backplanes' less the CPU's slot (6 on the 3/150, 2 on the
 // 3/110).  J300 sets which
@@ -2291,14 +2279,12 @@ void sun3_state::vme(machine_config &config, unsigned slots, char const *slot1, 
 
 		static input_device_default const *const mem2_place[] = { nullptr, DEVICE_INPUT_DEFAULTS_NAME(mem2_second), DEVICE_INPUT_DEFAULTS_NAME(mem2_third) };
 		static input_device_default const *const mem4_place[] = { nullptr, DEVICE_INPUT_DEFAULTS_NAME(mem4_second), DEVICE_INPUT_DEFAULTS_NAME(mem4_third) };
-		static input_device_default const *const ecc_place[] = { nullptr, DEVICE_INPUT_DEFAULTS_NAME(ecc_board1), DEVICE_INPUT_DEFAULTS_NAME(ecc_board2), DEVICE_INPUT_DEFAULTS_NAME(ecc_board3) };
 		unsigned const place = found - memslots;
 		if (!place)
 			continue;
 		if (ecc)
 		{
-			for (char const *const board : { "mem8", "mem16", "mem32" })
-				slot.set_option_device_input_defaults(board, ecc_place[place]);
+			vme_sun3_ecc_mem_device_base::set_board_number(slot, place);
 		}
 		else
 		{
