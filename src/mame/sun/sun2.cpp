@@ -122,6 +122,8 @@ How the architecture works:
 
 #include "emu.h"
 
+#include "bus/multibus/multibus.h"
+#include "bus/multibus/sun_sc.h"
 #include "bus/rs232/rs232.h"
 #include "bus/sunkbd/sunkbd.h"
 #include "bus/sunmouse/sunmouse.h"
@@ -184,6 +186,7 @@ public:
 		, m_type3space(*this, "type3")
 		, m_edlc(*this, "edlc")
 		, m_vme(*this, "vme")
+		, m_multibus(*this, "multibus")
 		, m_bw2_vram(*this, "bw2_vram")
 	{ }
 
@@ -198,6 +201,7 @@ private:
 	required_device<address_map_bank_device> m_type0space, m_type1space, m_type2space, m_type3space;
 	optional_device<i82586_device> m_edlc;
 	optional_device<vme_bus_device> m_vme;
+	optional_device<multibus_device> m_multibus;
 	required_shared_ptr<uint16_t> m_bw2_vram;
 
 	virtual void machine_start() override ATTR_COLD;
@@ -229,9 +233,16 @@ private:
 	uint32_t vme_slave_r(offs_t offset, uint32_t mem_mask = ~0);
 	void vme_slave_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	bool vme_slave(offs_t va, bool write, uint16_t &data, uint16_t mem_mask);
+	bool dvma(offs_t va, bool write, uint16_t &data, uint16_t mem_mask);
 	void bus_error(uint8_t cause);
-	uint16_t multibus_r();
-	void multibus_w(uint16_t data);
+	uint16_t mbus_mem_r(offs_t offset, uint16_t mem_mask = ~0) { return mbus_master(AS_PROGRAM, (offset << 1) & 0xfffff, 0, mem_mask, false); }
+	void mbus_mem_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0) { mbus_master(AS_PROGRAM, (offset << 1) & 0xfffff, data, mem_mask, true); }
+	uint16_t mbus_io_r(offs_t offset, uint16_t mem_mask = ~0) { return mbus_master(AS_IO, (offset << 1) & 0xffff, 0, mem_mask, false); }
+	void mbus_io_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0) { mbus_master(AS_IO, (offset << 1) & 0xffff, data, mem_mask, true); }
+	uint16_t mbus_master(int spacenum, offs_t addr, uint16_t data, uint16_t mem_mask, bool write);
+	uint16_t mbus_slave_r(offs_t offset, uint16_t mem_mask = ~0);
+	void mbus_slave_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
+	void multibus(machine_config &config) ATTR_COLD;
 	bool parity_abort(uint32_t pte, uint8_t fc);
 	bool page_fault(uint32_t pte, uint8_t fc, bool write);
 	void cpu_reset_w(int state);
@@ -240,6 +251,7 @@ private:
 	void set_irq(unsigned level, bool state);
 	template <unsigned L> void irq_w(int state) { set_irq(L, state); }
 	template <unsigned L> void vme_irq_w(int state);
+	template <unsigned L> void mbus_irq_w(int state);
 	uint8_t iack_r(offs_t offset);
 	void cpu_space_map(address_map &map) ATTR_COLD;
 	void vmetype2space_vme_map(address_map &map) ATTR_COLD;
@@ -281,7 +293,11 @@ private:
 	bool m_dvma_error;
 	bool m_vme_cycle;           // the CPU is master of a VME cycle
 	bool m_vme_berr, m_vme_bto;
-	uint8_t m_onboard_irq, m_vme_irq;
+	bool m_mbus_cycle;          // the CPU is master of a Multibus cycle
+	bool m_mbus_selfref;        // and the cycle came back to the board's own DVMA slave
+	uint8_t m_onboard_irq, m_vme_irq, m_mbus_irq;
+	memory_access<24, 1, 0, ENDIANNESS_LITTLE>::specific m_mbus_mem;
+	memory_access<16, 1, 0, ENDIANNESS_LITTLE>::specific m_mbus_io;
 	bool m_watchdog;            // a watchdog reset is on its way
 };
 
@@ -812,9 +828,21 @@ bool sun2_state::vme_slave(offs_t va, bool write, uint16_t &data, uint16_t mem_m
 	if (machine().side_effects_disabled())
 		return false;
 
-	if (m_vme_cycle || !BIT(m_sysenable, 5))
+	if (m_vme_cycle || !dvma(va, write, data, mem_mask))
 	{
 		m_vme->berr_w(0);
+		data = 0xffff;
+		return false;
+	}
+	return true;
+}
+
+// A bus master's cycle into the DVMA window, as the system context's
+// supervisor data at VA (both buses: EN.DVMA, system enable bit 5, gates it)
+bool sun2_state::dvma(offs_t va, bool write, uint16_t &data, uint16_t mem_mask)
+{
+	if (!BIT(m_sysenable, 5))
+	{
 		data = 0xffff;
 		return false;
 	}
@@ -829,7 +857,6 @@ bool sun2_state::vme_slave(offs_t va, bool write, uint16_t &data, uint16_t mem_m
 
 	if (m_dvma_error)
 	{
-		m_vme->berr_w(0);
 		data = 0xffff;
 		return false;
 	}
@@ -944,7 +971,7 @@ bool sun2_state::page_fault(uint32_t pte, uint8_t fc, bool write)
 */
 void sun2_state::update_irqs()
 {
-	uint8_t const pending = BIT(m_sysenable, 6) ? (m_onboard_irq | m_vme_irq | (m_sysenable & 0x0e)) : 0;
+	uint8_t const pending = BIT(m_sysenable, 6) ? (m_onboard_irq | m_vme_irq | m_mbus_irq | (m_sysenable & 0x0e)) : 0;
 	for (unsigned level = 1; level <= 7; level++)
 		m_maincpu->set_input_line(INPUT_LINE_IRQ0 + level, BIT(pending, level) ? ASSERT_LINE : CLEAR_LINE);
 }
@@ -964,6 +991,15 @@ template <unsigned L> void sun2_state::vme_irq_w(int state)
 		m_vme_irq |= 1U << L;
 	else
 		m_vme_irq &= ~(1U << L);
+	update_irqs();
+}
+
+template <unsigned L> void sun2_state::mbus_irq_w(int state)
+{
+	if (!state)
+		m_mbus_irq |= 1U << L;
+	else
+		m_mbus_irq &= ~(1U << L);
 	update_irqs();
 }
 
@@ -1083,41 +1119,137 @@ void sun2_state::mbustype1space_map(address_map &map)
 	map(0x003800, 0x00383f).mirror(0x7c0).rw("rtc", FUNC(mm58167_device::read), FUNC(mm58167_device::write)).umask16(0xff00); // 12 wait states generated by PAL16R6 (U415)
 }
 
-// type 2 device space (Multibus memory space)
 /*
-    The Multibus (P1): page type 2 is its memory space and type 3 its I/O
-    space.  No cards are modelled yet, so nothing answers and every cycle
-    ends in the board's timeout.
+    The Multibus (P1) on the 2/120: page type 2 is its memory space and type
+    3 its I/O space (Architecture Manual 8.2).  Words go out in the 68010's
+    byte order (CPU Engineering Manual 800-1185-01 7.4), and the cards here
+    are Sun's own, built for it, so a word passes through as it is.  Inferred:
+    P1 carries A19-A0 in memory space and A15-A0 in I/O space, so the rest of
+    a page type's 16 MB repeats them.
 
-    2/120 bus error register (800-1185-01 section 5.3; schematic sheet 4,
-    U412, an inverting 74LS534): bit 4 comes from AEN-, which is low while
-    the CPU board drives the Multibus, so it reads 1 after an error on a
-    Multibus cycle (the memory diagnostic prints it as BUSMASTER).  Bits 5
-    and 6 have their inputs tied high and read 0.
+    A cycle no card acknowledges times out (5 us on the 2/120; the length is
+    not modelled).  2/120 bus error register (800-1185-01 5.3; schematic
+    sheet 4, U412, an inverting 74LS534): bit 4 comes from AEN-, which is low
+    while the CPU board drives the Multibus, so it reads 1 after an error on
+    a Multibus cycle (the memory diagnostic prints it as BUSMASTER).  Bits 5
+    and 6 have their inputs tied high and read 0.  Inferred: PAGEVALID is set
+    along with TIMEOUT, as on the 2/50.
 
-    Inferred: PAGEVALID is set along with TIMEOUT, as on the 2/50; the
-    timeout's length is not modelled.
+    A cycle into the board's own DVMA window is aborted (800-1185-01 8.4) and
+    times out the same way.
 */
-uint16_t sun2_state::multibus_r()
+uint16_t sun2_state::mbus_master(int spacenum, offs_t addr, uint16_t data, uint16_t mem_mask, bool write)
 {
-	bus_error(BE_PAGEVALID | BE_BUSMASTER | BE_TIMEOUT);
-	return 0xffff;
+	// a bus master's DVMA page maps back onto the bus: the board can't
+	// master the bus while a card holds it (inferred, as on the 2/50)
+	if (m_dvma_cycle)
+	{
+		m_dvma_error = true;
+		return 0xffff;
+	}
+
+	m_mbus_cycle = true;
+	m_mbus_selfref = false;
+	u16 flags;
+	if (spacenum == AS_PROGRAM)
+	{
+		if (write)
+			flags = m_mbus_mem.write_word_flags(addr, data, mem_mask);
+		else
+			std::tie(data, flags) = m_mbus_mem.read_word_flags(addr, mem_mask);
+	}
+	else
+	{
+		if (write)
+			flags = m_mbus_io.write_word_flags(addr, data, mem_mask);
+		else
+			std::tie(data, flags) = m_mbus_io.read_word_flags(addr, mem_mask);
+	}
+	m_mbus_cycle = false;
+
+	if ((flags & multibus_device::FLAG_UNMAPPED) || m_mbus_selfref)
+	{
+		if (!machine().side_effects_disabled())
+			LOG("sun2: Multibus %s timeout at %05x, PC=%x\n", spacenum == AS_PROGRAM ? "memory" : "I/O", addr, m_maincpu->pc());
+		bus_error(BE_PAGEVALID | BE_BUSMASTER | BE_TIMEOUT);
+		return 0xffff;
+	}
+	return data;
 }
 
-void sun2_state::multibus_w(uint16_t data)
+/*
+    Multibus DVMA (800-1185-01 8.4, Architecture Manual 8.4): the board
+    answers memory cycles at P1 0x00000-0x3ffff while EN.DVMA is set, and
+    maps them to the low 256 KB of the top megabyte of the system context
+    (VA 0xf00000-0xf3ffff), supervisor data.  A fault withholds XACK and
+    the master times out; the card is not told here (see
+    bus/multibus/sun_sc.cpp).
+*/
+uint16_t sun2_state::mbus_slave_r(offs_t offset, uint16_t mem_mask)
 {
-	bus_error(BE_PAGEVALID | BE_BUSMASTER | BE_TIMEOUT);
+	uint16_t data = 0xffff;
+	if (machine().side_effects_disabled())
+		return data;
+	if (m_mbus_cycle)
+	{
+		m_mbus_selfref = true;
+		return data;
+	}
+	if (!dvma(0xf00000 | (offset << 1), false, data, mem_mask))
+		LOG("sun2: Multibus DVMA read fault at %05x\n", offset << 1);
+	return data;
+}
+
+void sun2_state::mbus_slave_w(offs_t offset, uint16_t data, uint16_t mem_mask)
+{
+	if (machine().side_effects_disabled())
+		return;
+	if (m_mbus_cycle)
+	{
+		m_mbus_selfref = true;
+		return;
+	}
+	if (!dvma(0xf00000 | (offset << 1), true, data, mem_mask))
+		LOG("sun2: Multibus DVMA write fault at %05x\n", offset << 1);
 }
 
 void sun2_state::mbustype2space_map(address_map &map)
 {
-	map(0x000000, 0xffffff).rw(FUNC(sun2_state::multibus_r), FUNC(sun2_state::multibus_w));
+	map(0x000000, 0xffffff).rw(FUNC(sun2_state::mbus_mem_r), FUNC(sun2_state::mbus_mem_w));
 }
 
-// type 3 device space (Multibus I/O space)
 void sun2_state::mbustype3space_map(address_map &map)
 {
-	map(0x000000, 0xffffff).rw(FUNC(sun2_state::multibus_r), FUNC(sun2_state::multibus_w));
+	map(0x000000, 0xffffff).rw(FUNC(sun2_state::mbus_io_r), FUNC(sun2_state::mbus_io_w));
+}
+
+static void sun2_multibus_cards(device_slot_interface &device)
+{
+	device.option_add("sun_sc", MULTIBUS_SUN_SC);
+}
+
+/*
+    The 2/120's card cage: nine Multibus slots, the CPU, memory and video
+    boards in three of them (2/120 Backplane Engineering Manual 800-1184-01).
+    Those are part of the machine here; the slots below are for the rest.
+    INTn reaches the 68010 as level n, autovectored (800-1184-01 1.2,
+    Architecture Manual 4.6.3); INT0 is not used.
+*/
+void sun2_state::multibus(machine_config &config)
+{
+	MULTIBUS(config, m_multibus, 10_MHz_XTAL);
+	m_multibus->int_callback<1>().set(FUNC(sun2_state::mbus_irq_w<1>));
+	m_multibus->int_callback<2>().set(FUNC(sun2_state::mbus_irq_w<2>));
+	m_multibus->int_callback<3>().set(FUNC(sun2_state::mbus_irq_w<3>));
+	m_multibus->int_callback<4>().set(FUNC(sun2_state::mbus_irq_w<4>));
+	m_multibus->int_callback<5>().set(FUNC(sun2_state::mbus_irq_w<5>));
+	m_multibus->int_callback<6>().set(FUNC(sun2_state::mbus_irq_w<6>));
+	m_multibus->int_callback<7>().set(FUNC(sun2_state::mbus_irq_w<7>));
+
+	MULTIBUS_SLOT(config, "slot1", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot2", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot3", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot4", m_multibus, sun2_multibus_cards, nullptr, false);
 }
 
 uint32_t sun2_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
@@ -1207,7 +1339,8 @@ void sun2_state::machine_start()
 	m_fault_write = false;
 	m_dvma_cycle = m_dvma_error = false;
 	m_vme_cycle = m_vme_berr = m_vme_bto = false;
-	m_onboard_irq = m_vme_irq = 0;
+	m_onboard_irq = m_vme_irq = m_mbus_irq = 0;
+	m_mbus_cycle = m_mbus_selfref = false;
 
 	save_pointer(NAME(m_main_ram), m_ram_size_words);
 	save_pointer(NAME(m_parity_bad), m_ram_size_words);
@@ -1232,9 +1365,17 @@ void sun2_state::machine_start()
 	save_item(NAME(m_vme_bto));
 	save_item(NAME(m_onboard_irq));
 	save_item(NAME(m_vme_irq));
+	save_item(NAME(m_mbus_irq));
 	save_item(NAME(m_watchdog));
 
-	// the DVMA slave window (see vme_slave)
+	// the DVMA slave window (see vme_slave and mbus_slave_r)
+	if (m_multibus)
+	{
+		m_multibus->space(AS_PROGRAM).specific(m_mbus_mem);
+		m_multibus->space(AS_IO).specific(m_mbus_io);
+		m_multibus->space(AS_PROGRAM).install_readwrite_handler(0x00000, 0x3ffff,
+				read16s_delegate(*this, FUNC(sun2_state::mbus_slave_r)), write16s_delegate(*this, FUNC(sun2_state::mbus_slave_w)));
+	}
 	if (m_vme)
 	{
 		for (vme::address_modifier am : { vme::AM_39, vme::AM_3a, vme::AM_3b, vme::AM_3d, vme::AM_3e, vme::AM_3f })
@@ -1491,6 +1632,8 @@ void sun2_state::sun2mbus(machine_config &config)
 	keyboard_mouse(config);
 
 	MM58167(config, "rtc", 32.768_kHz_XTAL);
+
+	multibus(config);
 }
 
 /* ROM definition */
