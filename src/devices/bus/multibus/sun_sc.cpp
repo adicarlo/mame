@@ -97,6 +97,11 @@ void multibus_sun_sc_device::device_reset()
 void multibus_sun_sc_device::mbus_map(address_map &map)
 {
 	map(0x000, 0x7ff).m(FUNC(multibus_sun_sc_device::regs_map));
+
+	// no register here, but the board acknowledges: SunOS 2.0 always writes
+	// the VME board's vector register at 0x00f
+	map(0x006, 0x007).mirror(0x7f0).noprw();
+	map(0x00e, 0x00f).mirror(0x7f0).noprw();
 }
 
 bool multibus_sun_sc_device::dma_read(offs_t addr, u16 mem_mask, u16 &data)
