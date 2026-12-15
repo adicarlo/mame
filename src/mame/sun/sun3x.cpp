@@ -8,9 +8,8 @@
 
   TODO:
     - Improve interrupt controller emulation.
-    - Figure out how the IOMMU works.
     - Sun custom MMU for original Sun 3 models.
-    - AM7990 LANCE chip support for everyone.
+    - The 3/460's 82586 Ethernet and its use of the I/O mapper.
     - Figure out how the parallel printer port maps to Centronics and make it so.
     - Much more...
 
@@ -91,12 +90,12 @@
     INTELETH   0x65000000
     LANCEETH   0x65002000
     EMULEXSCSI 0x66000000 (3/80 5394)
-    EMULLEXDMA 0x66001000 (3/80)
+    EMULLEXDMA 0x66001000 (3/80, see sun_dma.cpp)
     PCACHETAG  0x68000000
     ECCPARREG  0x6a1e0000 (the 3/2xx ECC memory boards' registers)
     IOCTAGS    0x6c000000
     IOCFLUSH   0x6d000000
-    FDC        0x6e000000 (3/80 Intel 82077)
+    FDC        0x6e000000 (3/80 Intel 82072)
     FDC_CNTRL  0x6e000400
     FDC_VEC    0x6e000800
     PRINTER    0x6f00003c (3/80)
@@ -128,11 +127,14 @@
 
 #include "emu.h"
 
+#include "sun_dma.h"
+
 #include "bus/nscsi/devices.h"
 #include "bus/vme/sun3_mem.h"
 #include "bus/vme/vme.h"
 #include "cpu/m68000/m68030.h"
 #include "imagedev/floppy.h"
+#include "machine/am79c90.h"
 #include "machine/bankdev.h"
 #include "machine/icm7170.h"
 #include "machine/ncr53c90.h"
@@ -173,6 +175,8 @@ public:
 		m_scc1(*this, SCC1_TAG),
 		m_scc2(*this, SCC2_TAG),
 		m_esp(*this, "esp"),
+		m_dma(*this, "dma"),
+		m_lance(*this, "lance"),
 		m_fdc(*this, FDC_TAG),
 		m_floppy_connector(*this, FLOPPY_CONN_TAG),
 		m_p_ram(*this, "p_ram"),
@@ -187,7 +191,9 @@ private:
 	required_device<z80scc_device> m_scc1;
 	required_device<z80scc_device> m_scc2;
 	optional_device<ncr53c90_device> m_esp;
-	optional_device<n82077aa_device> m_fdc;
+	optional_device<sun_dma_device> m_dma;
+	optional_device<am7990_device> m_lance;
+	optional_device<i82072_device> m_fdc;
 	optional_device<floppy_connector> m_floppy_connector;
 	virtual void machine_start() override ATTR_COLD;
 	virtual void machine_reset() override ATTR_COLD;
@@ -221,12 +227,24 @@ private:
 
 	TIMER_DEVICE_CALLBACK_MEMBER(sun380_timer);
 
+	// 3/80
+	void update_irq1_3();
+	bool iommu_translate(offs_t &addr, bool write);
+	uint32_t scsi_dma_r(offs_t offset, uint32_t mem_mask);
+	void scsi_dma_w(offs_t offset, uint32_t data, uint32_t mem_mask);
+	uint16_t lance_dma_r(offs_t offset, uint16_t mem_mask);
+	void lance_dma_w(offs_t offset, uint16_t data, uint16_t mem_mask);
+	void esp_reset_w(int state);
+	void fdc_vector_w(uint8_t data);
+	void update_irq6();
+	uint8_t iack_r(offs_t offset);
+	void sun3_80_cpu_space_map(address_map &map) ATTR_COLD;
+
 	// 3/460
 	uint32_t ecc_control_r();
 	void ecc_control_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t ecc_address_r();
 	void ecc_address_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
-	void irqctrl_460_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	void rtc_irq_w(int state);
 	void update_ecc_error();
 	void update_irq5_7();
@@ -239,6 +257,13 @@ private:
 	uint32_t m_iommu[0x800]{};
 	bool m_bInBusErr = false;
 
+	// 3/80
+	bool m_scsi_irq = false;
+	bool m_lance_irq = false;
+	bool m_fdc_irq = false;
+	uint8_t m_scc_irq = 0;
+	uint8_t m_fdc_vector = 0;
+
 	// 3/460
 	uint8_t m_ecc_control = 0;      // memory error control register, less CE and the interrupt bit
 	uint8_t m_ecc_ce = 0;           // boards with a correctable error latched
@@ -250,9 +275,11 @@ private:
 
 void sun3x_state::sun3_80_mem(address_map &map)
 {
+	// an address where nothing answers times out; SunOS's boot program tells
+	// the 3/80 from the 3/4xx by this at 61000c00
+	map(0x00000000, 0xffffffff).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
 	map(0x00000000, 0x03ffffff).ram().share("p_ram").w(FUNC(sun3x_state::ramwrite_w));
-	map(0x40000000, 0x40000003).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
-	map(0x50300000, 0x50300003).r(FUNC(sun3x_state::p4id_r));
+	map(0x50300000, 0x50300003).r(FUNC(sun3x_state::p4id_r)).nopw(); // video control bits not emulated
 	map(0x50400000, 0x5043ffff).m(m_bwtwo, FUNC(sun_bwtwo_device::vram_map));
 	map(0x50440000, 0x504fffff).ram();
 	map(0x60000000, 0x60001fff).rw(FUNC(sun3x_state::iommu_r), FUNC(sun3x_state::iommu_w));
@@ -266,9 +293,20 @@ void sun3x_state::sun3_80_mem(address_map &map)
 	map(0x62002000, 0x6200200f).rw(m_scc2, FUNC(z80scc_device::ab_dc_r), FUNC(z80scc_device::ab_dc_w)).umask32(0xff00ff00);
 	map(0x63000000, 0x6301ffff).rom().region("user1", 0);
 	map(0x64000000, 0x640007ff).rw(TIMEKEEPER_TAG, FUNC(timekeeper_device::read), FUNC(timekeeper_device::write));
+	// The 3/4xx has its clock chip here.  SunOS 4.1.1 writes to it on the 3/80
+	// as well, and panics on a bus error, so something answers (inferred).
+	map(0x64002000, 0x6400201f).noprw();
+	map(0x65002000, 0x65002003).rw(m_lance, FUNC(am7990_device::regs_r), FUNC(am7990_device::regs_w)).umask32(0xffffffff);
+	map(0x66000000, 0x6600003f).noprw(); // the chips answer at registers they don't have, too
+	map(0x66001000, 0x6600100f).noprw();
+	map(0x6e000000, 0x6e000007).noprw();
 	map(0x66000000, 0x6600003f).m(m_esp, FUNC(ncr53c90_device::map)).umask32(0xff000000);
-	map(0x6e000000, 0x6e000007).m(m_fdc, FUNC(n82077aa_device::map));
+	map(0x66001000, 0x6600100f).m(m_dma, FUNC(sun_dma_device::map));
+	map(0x6e000000, 0x6e000000).rw(m_fdc, FUNC(i82072_device::msr_r), FUNC(i82072_device::dsr_w));
+	map(0x6e000001, 0x6e000001).rw(m_fdc, FUNC(i82072_device::fifo_r), FUNC(i82072_device::fifo_w));
 	map(0x6e000400, 0x6e000403).rw(FUNC(sun3x_state::fdc_control_r), FUNC(sun3x_state::fdc_control_w));
+	map(0x6e000800, 0x6e000800).w(FUNC(sun3x_state::fdc_vector_w));
+	map(0x6f000030, 0x6f00003b).noprw(); // printer port too, the PROM clears 6f000030
 	map(0x6f00003c, 0x6f00003f).rw(FUNC(sun3x_state::printer_r), FUNC(sun3x_state::printer_w));
 	map(0xfefe0000, 0xfeffffff).rom().region("user1", 0);
 }
@@ -286,7 +324,7 @@ void sun3x_state::sun3_460_mem(address_map &map)
 	map(0x61000800, 0x61000803).rw(FUNC(sun3x_state::diag_r), FUNC(sun3x_state::diag_w));
 	map(0x61001000, 0x61001003).rw(FUNC(sun3x_state::ecc_control_r), FUNC(sun3x_state::ecc_control_w));
 	map(0x61001004, 0x61001007).rw(FUNC(sun3x_state::ecc_address_r), FUNC(sun3x_state::ecc_address_w));
-	map(0x61001400, 0x61001403).rw(FUNC(sun3x_state::irqctrl_r), FUNC(sun3x_state::irqctrl_460_w));
+	map(0x61001400, 0x61001403).rw(FUNC(sun3x_state::irqctrl_r), FUNC(sun3x_state::irqctrl_w));
 	map(0x62000000, 0x6200000f).rw(m_scc1, FUNC(z80scc_device::ab_dc_r), FUNC(z80scc_device::ab_dc_w)).umask32(0xff00ff00);
 	map(0x62002000, 0x6200200f).rw(m_scc2, FUNC(z80scc_device::ab_dc_r), FUNC(z80scc_device::ab_dc_w)).umask32(0xff00ff00);
 	map(0x63000000, 0x6301ffff).rom().region("user1", 0);
@@ -310,7 +348,16 @@ uint32_t sun3x_state::p4id_r()
 
 void  sun3x_state::fdc_control_w(uint32_t data)
 {
-	logerror("FDC write %02x (%08x)\n", data >> 24, m_maincpu->pc());
+	// bits as in NetBSD's sys/arch/sun3/dev/fdreg.h:
+	//  0  terminal count, 1  eject (not emulated), 2  motor on,
+	//  3  select drive 1, 4  select drive 0
+	if (m_fdc)
+	{
+		m_fdc->tc_w(BIT(data, 24));
+		floppy_image_device *const fdev = m_floppy_connector->get_device();
+		if (fdev)
+			fdev->mon_w(!(BIT(data, 26) && BIT(data, 28)));
+	}
 }
 
 uint32_t sun3x_state::fdc_control_r()
@@ -324,7 +371,7 @@ uint32_t sun3x_state::fdc_control_r()
 	if (m_fdc)
 	{
 		floppy_image_device *fdev = m_floppy_connector->get_device();
-		if(fdev->exists()) {
+		if(fdev && fdev->exists()) {
 			if(fdev->floppy_is_ed())
 				return 1 << 24;
 			else if(fdev->floppy_is_hd())
@@ -447,35 +494,50 @@ void sun3x_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 //  printf("sun3x: %08x to interrupt control (mask %08x)\n", data, mem_mask);
 	COMBINE_DATA(&m_irqctrl);
 
-	if (data & 0x01000000)
-	{
-		if (data & 0x02000000)
-		{
-			m_maincpu->set_input_line(M68K_IRQ_1, ASSERT_LINE);
-		}
-		if (data & 0x04000000)
-		{
-			m_maincpu->set_input_line(M68K_IRQ_2, ASSERT_LINE);
-		}
-		if (data & 0x08000000)
-		{
-			m_maincpu->set_input_line(M68K_IRQ_3, ASSERT_LINE);
-		}
-		if (!(data & 0x80000000))
-		{
-			m_maincpu->set_input_line(M68K_IRQ_7, CLEAR_LINE);
-		}
-	}
-	else    // master enable clear, clear all interrupts
-	{
-		m_maincpu->set_input_line(M68K_IRQ_1, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_2, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_3, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_4, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_5, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_6, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_7, CLEAR_LINE);
-	}
+	update_irq1_3();
+	update_irq6();
+
+	// a clock enable bit held low clears its latch
+	if (!BIT(m_irqctrl, 29))
+		m_clk5 = false;
+	if (!BIT(m_irqctrl, 31))
+		m_clk7 = false;
+	update_irq5_7();
+}
+
+// Software interrupts last as long as their bits are set.  On the 3/80 SCSI
+// shares level 2 and Ethernet level 3 (NetBSD, sys/arch/sun3/conf/GENERIC3X).
+void sun3x_state::update_irq1_3()
+{
+	bool const all = BIT(m_irqctrl, 24);
+	m_maincpu->set_input_line(M68K_IRQ_1, (all && BIT(m_irqctrl, 25)) ? ASSERT_LINE : CLEAR_LINE);
+	m_maincpu->set_input_line(M68K_IRQ_2, (all && (BIT(m_irqctrl, 26) || m_scsi_irq)) ? ASSERT_LINE : CLEAR_LINE);
+	m_maincpu->set_input_line(M68K_IRQ_3, (all && (BIT(m_irqctrl, 27) || m_lance_irq)) ? ASSERT_LINE : CLEAR_LINE);
+}
+
+// 3/80 only: the two 8530s and the floppy controller.  Nothing connects these
+// on the 3/460 yet.
+void sun3x_state::update_irq6()
+{
+	m_maincpu->set_input_line(M68K_IRQ_6, (BIT(m_irqctrl, 24) && (m_scc_irq || m_fdc_irq)) ? ASSERT_LINE : CLEAR_LINE);
+}
+
+// The floppy controller's interrupt is the only vectored one on the 3/80
+// (NetBSD, GENERIC3X).  That it comes before the 8530s is inferred.
+uint8_t sun3x_state::iack_r(offs_t offset)
+{
+	unsigned const level = offset >> 1;
+	return (level == 6 && m_fdc_irq) ? m_fdc_vector : m68000_base_device::autovector(level);
+}
+
+void sun3x_state::sun3_80_cpu_space_map(address_map &map)
+{
+	map(0xfffffff0, 0xffffffff).r(FUNC(sun3x_state::iack_r));
+}
+
+void sun3x_state::fdc_vector_w(uint8_t data)
+{
+	m_fdc_vector = data;
 }
 
 uint32_t sun3x_state::memreg_r()
@@ -492,7 +554,6 @@ void sun3x_state::memreg_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 uint32_t sun3x_state::memrerraddr_r()
 {
 	m_bInBusErr = false;
-	m_maincpu->set_input_line(M68K_IRQ_7, CLEAR_LINE);
 	return m_memerraddr;
 }
 
@@ -519,6 +580,57 @@ uint32_t sun3x_state::iommu_r(offs_t offset)
 void sun3x_state::iommu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 {
 	COMBINE_DATA(&m_iommu[offset]);
+}
+
+// Devices master a 16 MB space, in 2048 pages of 8 KB
+bool sun3x_state::iommu_translate(offs_t &addr, bool write)
+{
+	uint32_t &entry = m_iommu[BIT(addr, 13, 11)];
+	if ((entry & 0x00000003) != 0x00000001 || (write && BIT(entry, 2)))
+	{
+		logerror("I/O mapper: %s fault at %06x, entry %08x\n", write ? "write" : "read", addr & 0xffffff, entry);
+		return false;
+	}
+	entry |= write ? 0x00000018 : 0x00000008;
+	addr = (entry & 0x03ffe000) | (addr & 0x1fff);
+	return true;
+}
+
+uint32_t sun3x_state::scsi_dma_r(offs_t offset, uint32_t mem_mask)
+{
+	if (!iommu_translate(offset, false))
+	{
+		m_dma->bus_error();
+		return 0xffffffff;
+	}
+	return m_maincpu->space(AS_PROGRAM).read_dword(offset, mem_mask);
+}
+
+void sun3x_state::scsi_dma_w(offs_t offset, uint32_t data, uint32_t mem_mask)
+{
+	if (iommu_translate(offset, true))
+		m_maincpu->space(AS_PROGRAM).write_dword(offset, data, mem_mask);
+	else
+		m_dma->bus_error();
+}
+
+// A fault should give the LANCE a memory error (MERR); am79c90 has no input
+// for that yet
+uint16_t sun3x_state::lance_dma_r(offs_t offset, uint16_t mem_mask)
+{
+	return iommu_translate(offset, false) ? m_maincpu->space(AS_PROGRAM).read_word(offset, mem_mask) : 0xffff;
+}
+
+void sun3x_state::lance_dma_w(offs_t offset, uint16_t data, uint16_t mem_mask)
+{
+	if (iommu_translate(offset, true))
+		m_maincpu->space(AS_PROGRAM).write_word(offset, data, mem_mask);
+}
+
+void sun3x_state::esp_reset_w(int state)
+{
+	if (state)
+		m_esp->reset();
 }
 
 uint32_t sun3x_state::fpa_r()
@@ -553,24 +665,6 @@ void sun3x_state::cause_buserr_w(uint32_t data)
     Architecture Manual (rev 2.0, May 85) describes them for a Sun-3 with ECC
     memory: 5.5 "Memory Error Registers", 5.7 "Interrupt Register".
 */
-
-void sun3x_state::irqctrl_460_w(offs_t offset, uint32_t data, uint32_t mem_mask)
-{
-	COMBINE_DATA(&m_irqctrl);
-
-	// software interrupts last as long as their bits are set
-	bool const all = BIT(m_irqctrl, 24);
-	m_maincpu->set_input_line(M68K_IRQ_1, (all && BIT(m_irqctrl, 25)) ? ASSERT_LINE : CLEAR_LINE);
-	m_maincpu->set_input_line(M68K_IRQ_2, (all && BIT(m_irqctrl, 26)) ? ASSERT_LINE : CLEAR_LINE);
-	m_maincpu->set_input_line(M68K_IRQ_3, (all && BIT(m_irqctrl, 27)) ? ASSERT_LINE : CLEAR_LINE);
-
-	// a clock enable bit held low clears its latch
-	if (!BIT(m_irqctrl, 29))
-		m_clk5 = false;
-	if (!BIT(m_irqctrl, 31))
-		m_clk7 = false;
-	update_irq5_7();
-}
 
 // the clock interrupts are set on the rising edge of the 7170's output
 void sun3x_state::rtc_irq_w(int state)
@@ -642,11 +736,8 @@ void sun3x_state::ecc_address_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 
 TIMER_DEVICE_CALLBACK_MEMBER(sun3x_state::sun380_timer)
 {
-	if ((m_irqctrl & 0x81000000) == 0x81000000)
-	{
-		m_maincpu->set_input_line(M68K_IRQ_7, CLEAR_LINE);
-		m_maincpu->set_input_line(M68K_IRQ_7, ASSERT_LINE);
-	}
+	rtc_irq_w(1);
+	rtc_irq_w(0);
 }
 
 /* Input ports */
@@ -665,6 +756,11 @@ void sun3x_state::machine_start()
 	save_item(NAME(m_memerraddr));
 	save_item(NAME(m_iommu));
 	save_item(NAME(m_bInBusErr));
+	save_item(NAME(m_scsi_irq));
+	save_item(NAME(m_lance_irq));
+	save_item(NAME(m_fdc_irq));
+	save_item(NAME(m_scc_irq));
+	save_item(NAME(m_fdc_vector));
 	save_item(NAME(m_ecc_control));
 	save_item(NAME(m_ecc_ce));
 	save_item(NAME(m_ecc_irq));
@@ -697,6 +793,7 @@ void sun3x_state::machine_reset()
 	m_memreg = 0;
 	m_memerraddr = 0;
 	m_bInBusErr = false;
+	m_fdc_vector = 0;
 
 	m_ecc_control = 0;
 	m_ecc_irq = m_clk5 = m_clk7 = false;
@@ -720,10 +817,12 @@ void sun3x_state::sun3_80(machine_config &config)
 	/* basic machine hardware */
 	M68030(config, m_maincpu, 20000000);
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3x_state::sun3_80_mem);
+	m_maincpu->set_addrmap(m68000_base_device::AS_CPU_SPACE, &sun3x_state::sun3_80_cpu_space_map);
 
 	M48T02(config, TIMEKEEPER_TAG);
 
 	SCC8530(config, m_scc1, 4.9152_MHz_XTAL);
+	m_scc1->out_int_callback().set([this] (int state) { m_scc_irq = (m_scc_irq & ~0x01) | (state ? 0x01 : 0x00); update_irq6(); });
 	m_scc1->out_txda_callback().set(KEYBOARD_TAG, FUNC(sun_keyboard_port_device::write_txd));
 	m_scc1->out_txdb_callback().set(MOUSE_TAG, FUNC(sun_mouse_port_device::write_txd));
 
@@ -731,6 +830,7 @@ void sun3x_state::sun3_80(machine_config &config)
 	SUNMOUSE_PORT(config, MOUSE_TAG, default_sun_mouse_devices, "hle1200").rxd_handler().set(m_scc1, FUNC(z80scc_device::rxb_w));
 
 	SCC8530(config, m_scc2, 4.9152_MHz_XTAL);
+	m_scc2->out_int_callback().set([this] (int state) { m_scc_irq = (m_scc_irq & ~0x02) | (state ? 0x02 : 0x00); update_irq6(); });
 	m_scc2->out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
 	m_scc2->out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
 
@@ -745,18 +845,36 @@ void sun3x_state::sun3_80(machine_config &config)
 	rs232b.cts_handler().set(m_scc2, FUNC(z80scc_device::ctsb_w));
 
 	auto &scsi(NSCSI_BUS(config, "scsibus"));
-	NSCSI_CONNECTOR(config, "scsibus:0", sun_scsi_devices, nullptr);
-	NSCSI_CONNECTOR(config, "scsibus:1", sun_scsi_devices, "harddisk");
+	NSCSI_CONNECTOR(config, "scsibus:0", sun_scsi_devices, "harddisk"); // the PROM's and SunOS's sd0
+	NSCSI_CONNECTOR(config, "scsibus:1", sun_scsi_devices, nullptr);
 	NSCSI_CONNECTOR(config, "scsibus:2", sun_scsi_devices, nullptr);
 	NSCSI_CONNECTOR(config, "scsibus:3", sun_scsi_devices, nullptr);
 	NSCSI_CONNECTOR(config, "scsibus:4", sun_scsi_devices, "tape");
 	NSCSI_CONNECTOR(config, "scsibus:5", sun_scsi_devices, nullptr);
 	NSCSI_CONNECTOR(config, "scsibus:6", sun_scsi_devices, "cdrom");
 
-	NCR53C90(config, m_esp, 20000000/2);
+	// the PROM's clock conversion factor, 4, is for 15 to 20 MHz
+	NCR53C90(config, m_esp, 20'000'000);
+	m_esp->irq_handler_cb().set(m_dma, FUNC(sun_dma_device::scsi_irq_w));
+	m_esp->drq_handler_cb().set(m_dma, FUNC(sun_dma_device::scsi_drq_w));
 	scsi.set_external_device(7, m_esp);
 
-	N82077AA(config, m_fdc, 24000000, n82077aa_device::mode_t::PS2);
+	SUN_DMA(config, m_dma);
+	m_dma->irq_cb().set([this] (int state) { m_scsi_irq = state; update_irq1_3(); });
+	m_dma->scsi_reset_cb().set(FUNC(sun3x_state::esp_reset_w));
+	m_dma->scsi_dma_r_cb().set(m_esp, FUNC(ncr53c90_device::dma_r));
+	m_dma->scsi_dma_w_cb().set(m_esp, FUNC(ncr53c90_device::dma_w));
+	m_dma->mem_r_cb().set(FUNC(sun3x_state::scsi_dma_r));
+	m_dma->mem_w_cb().set(FUNC(sun3x_state::scsi_dma_w));
+
+	AM7990(config, m_lance, 10'000'000); // clock is a guess
+	m_lance->intr_out().set([this] (int state) { m_lance_irq = !state; update_irq1_3(); });
+	m_lance->dma_in().set(FUNC(sun3x_state::lance_dma_r));
+	m_lance->dma_out().set(FUNC(sun3x_state::lance_dma_w));
+
+	I82072(config, m_fdc, 24'000'000);
+	m_fdc->set_ready_line_connected(false);
+	m_fdc->intrq_wr_callback().set([this] (int state) { m_fdc_irq = state; update_irq6(); });
 	FLOPPY_CONNECTOR(config, "fdc:0", sun_floppies, "35hd", floppy_image_device::default_pc_floppy_formats);
 
 	// the timekeeper has no interrupt output, so 3/80 includes a dedicated timer circuit
