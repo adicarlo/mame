@@ -54,6 +54,9 @@ public:
 	auto out5_cb() { return m_out_cb[4].bind(); }
 	auto fout_cb() { return m_fout_cb.bind(); }
 
+	// FOUT wired to GATE N: use this rather than fout_cb, so that FOUT costs nothing when the gate is not used
+	void set_fout_gate(int n) { assert(n >= 1 && n <= 5); m_fout_gate = n - 1; }
+
 	// 8-bit data bus interface
 	u8 read8(offs_t offset);
 	void write8(offs_t offset, u8 data);
@@ -97,10 +100,15 @@ protected:
 private:
 	// internal helpers
 	TIMER_CALLBACK_MEMBER(clear_outputs);
-	TIMER_CALLBACK_MEMBER(timer_tick);
+	TIMER_CALLBACK_MEMBER(event_timer);
 	void master_reset();
-	void init_freq_timer(int f);
-	void select_freq_timer(int f, int c, bool selected, bool cycle);
+	u32 freq_scale(int f) const;
+	u64 scaler_position(const attotime &time) const;
+	u64 next_event() const;
+	void advance_scaler(u64 position);
+	void scaler_edge();
+	void sync();
+	void update_timer();
 	void set_master_mode(u16 data);
 	bool counter_is_mode_x(int c) const;
 	bool compare_count(int c) const;
@@ -112,6 +120,8 @@ private:
 	void set_toggle(int c, bool state);
 	void set_tc(int c, bool state);
 	void write_source(int s, bool level);
+	bool count_enabled(int c) const;
+	u32 edges_to_event(int c) const;
 	void count_edge(int c);
 	bool reload_from_hold(int c) const;
 	void step_counter(int c, bool force_load);
@@ -127,12 +137,16 @@ private:
 	u16 data_read();
 	void data_write(u16 data);
 	void fout_tick();
+	int fout_divider() const;
+	bool fout_used() const;
+	bool gate_used(int g) const;
 
 	// output callbacks
 	devcb_write_line::array<5> m_out_cb;
 	devcb_write_line m_fout_cb;
 
 	const bool m_is_am9513a;
+	int m_fout_gate;
 
 	u8 m_dpr;
 	u16 m_mmr;
@@ -159,11 +173,13 @@ private:
 	bool m_tc[5];
 	bool m_toggle[5];
 
-	// frequency timer
-	u8 m_f;
-	emu_timer *m_freq_timer[5];
-	u8 m_freq_timer_selected[5];
-	u8 m_freq_timer_cycle[5];
+	// frequency scaler (positions count both edges of F1)
+	emu_timer *m_event_timer;
+	u32 m_scaler_rate;
+	u64 m_scaler_position;
+	u64 m_base_position;
+	attotime m_base_time;
+	bool m_syncing;
 
 	bool m_fout;
 	int m_fout_counter;
