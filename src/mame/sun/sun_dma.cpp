@@ -26,8 +26,15 @@
     The SPARCstation 1 has a later revision, with a byte counter, which
     sun4.cpp emulates by itself.
 
+    There are no registers at 8 and 0xc: Sun's header for SunOS 4.1.1
+    (sundev/smreg.h) has only these two, and neither the PROM nor SunOS
+    touches the others.  The byte counter and test register in NetBSD's
+    header belong to later revisions.  smreg.h gives the 3/80's device ID as
+    2, but NetBSD accepts only 0 or 8 on this machine.
+
     TODO:
-    - the test register at 0xc
+    - smreg.h also has the next byte address (bits 12-11) and diagnostic bits
+      (29-15), which may belong to later revisions too
     - does reaching the end of a transfer drain the pack register?  Software
       always does it
 

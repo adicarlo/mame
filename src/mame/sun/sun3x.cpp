@@ -750,17 +750,22 @@ void sun3x_state::scsi_dma_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		m_dma->bus_error();
 }
 
-// A fault should give the LANCE a memory error (MERR); am79c90 has no input
-// for that yet
 uint16_t sun3x_state::lance_dma_r(offs_t offset, uint16_t mem_mask)
 {
-	return iommu_translate(offset, false) ? m_maincpu->space(AS_PROGRAM).read_word(offset, mem_mask) : 0xffff;
+	if (!iommu_translate(offset, false))
+	{
+		m_lance->bus_error();
+		return 0xffff;
+	}
+	return m_maincpu->space(AS_PROGRAM).read_word(offset, mem_mask);
 }
 
 void sun3x_state::lance_dma_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 {
 	if (iommu_translate(offset, true))
 		m_maincpu->space(AS_PROGRAM).write_word(offset, data, mem_mask);
+	else
+		m_lance->bus_error();
 }
 
 void sun3x_state::esp_reset_w(int state)

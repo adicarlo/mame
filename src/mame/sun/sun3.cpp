@@ -1811,14 +1811,14 @@ void sun3_state::dvma_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 }
 
 // The LANCE masters the same top-16 MB DVMA window with 24-bit byte
-// addresses.  A fault should give it MERR; am79c90 has no input for that yet,
-// so it is only logged.
+// addresses.  It sees a fault as a memory error.
 uint16_t sun3_state::lance_dma_r(offs_t offset, uint16_t mem_mask)
 {
 	uint16_t data;
 	if (!dvma_read(offset, mem_mask, data))
 	{
 		logerror("LANCE DVMA read fault at %06x\n", offset);
+		m_lance->bus_error();
 		return 0xffff;
 	}
 	return data;
@@ -1827,7 +1827,10 @@ uint16_t sun3_state::lance_dma_r(offs_t offset, uint16_t mem_mask)
 void sun3_state::lance_dma_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 {
 	if (!dvma_write(offset, data, mem_mask))
+	{
 		logerror("LANCE DVMA write fault at %06x\n", offset);
+		m_lance->bus_error();
+	}
 }
 
 // The UDC's address-space bits (system/normal, memory/I/O) are not decoded:
