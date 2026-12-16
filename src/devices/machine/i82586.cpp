@@ -1007,7 +1007,10 @@ bool i82586_device::cu_transmit(u32 command)
 		if (VERBOSE & LOG_FRAMES)
 			log_bytes(buf, length);
 
-		return send(buf, length, 4) == length;
+		// send() always schedules send_complete_cb(), which completes the
+		// command, so it must not be completed here as well when it fails
+		send(buf, length, 4);
+		return true;
 	}
 }
 
@@ -1670,7 +1673,10 @@ bool i82596_device::cu_transmit(u32 command)
 		if (VERBOSE & LOG_FRAMES)
 			log_bytes(buf, length);
 
-		return send(buf, length) == length;
+		// send() always schedules send_complete_cb(), which completes the
+		// command, so it must not be completed here as well when it fails
+		send(buf, length);
+		return true;
 	}
 }
 

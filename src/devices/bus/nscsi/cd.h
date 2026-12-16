@@ -43,6 +43,7 @@ protected:
 	virtual uint8_t scsi_get_data(int id, int pos) override;
 	virtual void scsi_put_data(int buf, int offset, uint8_t data) override;
 	virtual bool scsi_command_done(uint8_t command, uint8_t length) override;
+	virtual attotime scsi_data_command_delay() override { return scsi_command_decode_time(); }
 
 	virtual void return_no_cd();
 	virtual void return_media_changed();

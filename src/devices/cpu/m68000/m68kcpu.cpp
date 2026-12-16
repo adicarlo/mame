@@ -759,6 +759,7 @@ void m68000_musashi_device::m68k_cause_bus_error()
 	if (m_run_mode == RUN_MODE_BERR_AERR_RESET_WSF)
 	{
 		m_stopped = STOP_LEVEL_HALT;
+		m_halt_cb(ASSERT_LINE);
 		return;
 	}
 
@@ -1019,6 +1020,17 @@ void m68000_musashi_device::execute_run()
 						}
 
 						m68ki_jump_vector(EXCEPTION_BUS_ERROR);
+
+						// a bus error while writing the frame or fetching the
+						// vector is a double bus fault: the processor halts
+						if (m_mmu_tmp_buserror_occurred)
+						{
+							m_mmu_tmp_buserror_occurred = false;
+							m_stopped = STOP_LEVEL_HALT;
+							m_halt_cb(ASSERT_LINE);
+							if (m_icount > 0)
+								m_icount = 0;
+						}
 					}
 					// TODO:
 					/* Use up some clock cycles and undo the instruction's cycles */
@@ -1181,6 +1193,7 @@ void m68000_musashi_device::device_reset()
 
 	/* Clear all stop levels and eat up all remaining cycles */
 	m_stopped = 0;
+	m_halt_cb(CLEAR_LINE);
 	if (m_icount > 0)
 		m_icount = 0;
 

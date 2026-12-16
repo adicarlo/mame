@@ -113,29 +113,30 @@ attotime nscsi_harddisk_device::seek_time(uint32_t lba)
 	return attotime::from_usec(us);
 }
 
-// Command execution delay.  Inert (returns the base zero delay) until a driver
-// calls set_seek_timing(); then the generic SCSI READ/WRITE/SEEK opcodes (6- and
-// 10-byte) are billed a cylinder-aware seek.  Subclasses with their own command
+// Command execution delay: the controller's command decode time, plus, once a
+// driver calls set_seek_timing(), a cylinder-aware seek for the generic SCSI
+// READ/WRITE/SEEK opcodes (6- and 10-byte).  Subclasses with their own command
 // set override this and call seek_time() for the relevant opcodes.
 attotime nscsi_harddisk_device::scsi_data_command_delay()
 {
+	attotime const decode = scsi_command_decode_time();
 	if (!m_seek_model)
-		return attotime::zero;
+		return decode;
 
 	switch (m_scsi_cmdbuf[0])
 	{
 	case 0x08: // READ (6)
 	case 0x0a: // WRITE (6)
 	case 0x0b: // SEEK (6)
-		return seek_time(get_u24be(&m_scsi_cmdbuf[1]) & 0x1fffff);
+		return decode + seek_time(get_u24be(&m_scsi_cmdbuf[1]) & 0x1fffff);
 
 	case 0x28: // READ (10)
 	case 0x2a: // WRITE (10)
 	case 0x2b: // SEEK (10)
-		return seek_time(get_u32be(&m_scsi_cmdbuf[2]));
+		return decode + seek_time(get_u32be(&m_scsi_cmdbuf[2]));
 
 	default:
-		return attotime::zero;
+		return decode;
 	}
 }
 
