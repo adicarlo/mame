@@ -1484,6 +1484,7 @@ void sun2_state::sun2vme(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun2_state::bw2_update));
 	bwtwo.screen_vblank().set(FUNC(sun2_state::video_vblank_w));
 	bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
+	bwtwo.set_physical_aspect(1152, 900);   // square pixels
 	config.set_default_layout(layout_sunleds);
 
 	I82586(config, m_edlc, 16_MHz_XTAL / 2);
@@ -1634,6 +1635,7 @@ void sun2_state::sun2mbus(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun2_state::bw2_update));
 	bwtwo.screen_vblank().set(FUNC(sun2_state::video_vblank_w));
 	bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
+	bwtwo.set_physical_aspect(1152, 900);   // square pixels
 	config.set_default_layout(layout_sunleds);
 	//bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1024, 1061, 0, 1024);
 
