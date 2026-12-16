@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 // copyright-holders:Adam Di Carlo
 /*
- * Sun-3/60 GX color frame buffer on the P4 connector (cg6, 501-1374,
+ * Sun-3/60 and 3/80 GX color frame buffer on the P4 connector (cg6, 501-1374,
  * 501-1505 and 501-1532; the Sun-3/60GX and 3/60FGX).  1152x900 at 66 Hz,
  * 8 bits per pixel through a Brooktree Bt458, with the GX graphics
  * accelerator (video/sungx.cpp).
@@ -86,13 +86,14 @@ protected:
 	virtual void device_start() override ATTR_COLD
 	{
 		address_space &space = slot().space();
-		space.install_device(0xff200000, 0xff20000f, static_cast<bt45x_device_base &>(*m_ramdac), &bt45x_device_base::map, 0xff000000);
-		space.install_device(0xff300000, 0xff300fff, *m_gx, &sun_gx_device::fhc_map);
-		space.install_device(0xff301000, 0xff301fff, *m_gx, &sun_gx_device::thc_map);
-		space.install_read_handler(0xff380000, 0xff38ffff, emu::rw_delegate(*this, FUNC(sun3_p4_cgsix_device::prom_r)));
-		space.install_device(0xff700000, 0xff700fff, *m_gx, &sun_gx_device::fbc_map);
-		space.install_device(0xff701000, 0xff701fff, *m_gx, &sun_gx_device::tec_map);
-		space.install_readwrite_handler(0xff800000, 0xff8fffff, emu::rw_delegate(*m_gx, FUNC(sun_gx_device::vram_r)), emu::rw_delegate(*m_gx, FUNC(sun_gx_device::vram_w)));
+		offs_t const base = slot().video_base();
+		space.install_device(base + 0x200000, base + 0x20000f, static_cast<bt45x_device_base &>(*m_ramdac), &bt45x_device_base::map, 0xff000000);
+		space.install_device(base + 0x300000, base + 0x300fff, *m_gx, &sun_gx_device::fhc_map);
+		space.install_device(base + 0x301000, base + 0x301fff, *m_gx, &sun_gx_device::thc_map);
+		space.install_read_handler(base + 0x380000, base + 0x38ffff, emu::rw_delegate(*this, FUNC(sun3_p4_cgsix_device::prom_r)));
+		space.install_device(base + 0x700000, base + 0x700fff, *m_gx, &sun_gx_device::fbc_map);
+		space.install_device(base + 0x701000, base + 0x701fff, *m_gx, &sun_gx_device::tec_map);
+		space.install_readwrite_handler(base + 0x800000, base + 0x8fffff, emu::rw_delegate(*m_gx, FUNC(sun_gx_device::vram_r)), emu::rw_delegate(*m_gx, FUNC(sun_gx_device::vram_w)));
 	}
 
 private:
@@ -109,4 +110,4 @@ private:
 
 } // anonymous namespace
 
-DEFINE_DEVICE_TYPE_PRIVATE(SUN3_P4_CGSIX, device_sun3e_pbus_card_interface, sun3_p4_cgsix_device, "sun3_p4_cgsix", "Sun-3/60 P4 GX Color Frame Buffer (cgsix)")
+DEFINE_DEVICE_TYPE_PRIVATE(SUN3_P4_CGSIX, device_sun3e_pbus_card_interface, sun3_p4_cgsix_device, "sun3_p4_cgsix", "Sun-3 P4 GX Color Frame Buffer (cgsix)")

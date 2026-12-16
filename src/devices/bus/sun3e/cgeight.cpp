@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 // copyright-holders:Adam Di Carlo
 /*
- * Sun-3/60 24-bit color frame buffer on the P4 connector (cg8, "Ibis").
+ * Sun-3/60 and 3/80 24-bit color frame buffer on the P4 connector (cg8, "Ibis").
  * 1152x900 at 66 Hz: 24 bits per pixel through three Brooktree Bt457
  * RAMDACs, one per color, plus a 1-bit overlay plane and a 1-bit overlay
  * enable plane as on the cg4.
@@ -74,11 +74,12 @@ protected:
 		m_p4reg.save(*this);
 
 		address_space &space = slot().space();
-		space.install_readwrite_handler(0xff200000, 0xff20000f, emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::dac_r)), emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::dac_w)));
-		space.install_readwrite_handler(0xff300000, 0xff300003, emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::p4_r)), emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::p4_w)));
-		space.install_ram(0xff400000, 0xff400000 + PLANE_WORDS * 4 - 1, m_overlay.get());
-		space.install_ram(0xff600000, 0xff600000 + PLANE_WORDS * 4 - 1, m_enable.get());
-		space.install_ram(0xff800000, 0xff800000 + PIXEL_WORDS * 4 - 1, m_pixels.get());
+		offs_t const base = slot().video_base();
+		space.install_readwrite_handler(base + 0x200000, base + 0x20000f, emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::dac_r)), emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::dac_w)));
+		space.install_readwrite_handler(base + 0x300000, base + 0x300003, emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::p4_r)), emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::p4_w)));
+		space.install_ram(base + 0x400000, base + 0x400000 + PLANE_WORDS * 4 - 1, m_overlay.get());
+		space.install_ram(base + 0x600000, base + 0x600000 + PLANE_WORDS * 4 - 1, m_enable.get());
+		space.install_ram(base + 0x800000, base + 0x800000 + PIXEL_WORDS * 4 - 1, m_pixels.get());
 	}
 
 	virtual void device_reset() override ATTR_COLD
@@ -184,4 +185,4 @@ private:
 
 } // anonymous namespace
 
-DEFINE_DEVICE_TYPE_PRIVATE(SUN3_P4_CGEIGHT, device_sun3e_pbus_card_interface, sun3_p4_cgeight_device, "sun3_p4_cgeight", "Sun-3/60 P4 24-bit Color Frame Buffer (cgeight)")
+DEFINE_DEVICE_TYPE_PRIVATE(SUN3_P4_CGEIGHT, device_sun3e_pbus_card_interface, sun3_p4_cgeight_device, "sun3_p4_cgeight", "Sun-3 P4 24-bit Color Frame Buffer (cgeight)")

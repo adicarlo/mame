@@ -102,16 +102,17 @@ protected:
 		m_p4reg.save(*this);
 
 		address_space &space = slot().space();
+		offs_t const base = slot().video_base();
 		if (m_p4)
 		{
-			space.install_readwrite_handler(0xff200000, 0xff20000f, emu::rw_delegate(*this, FUNC(sun3e_cgfour_device::dac_packed_r)), emu::rw_delegate(*this, FUNC(sun3e_cgfour_device::dac_packed_w)));
-			space.install_readwrite_handler(0xff300000, 0xff300003, emu::rw_delegate(*this, FUNC(sun3e_cgfour_device::p4_r)), emu::rw_delegate(*this, FUNC(sun3e_cgfour_device::p4_w)));
+			space.install_readwrite_handler(base + 0x200000, base + 0x20000f, emu::rw_delegate(*this, FUNC(sun3e_cgfour_device::dac_packed_r)), emu::rw_delegate(*this, FUNC(sun3e_cgfour_device::dac_packed_w)));
+			space.install_readwrite_handler(base + 0x300000, base + 0x300003, emu::rw_delegate(*this, FUNC(sun3e_cgfour_device::p4_r)), emu::rw_delegate(*this, FUNC(sun3e_cgfour_device::p4_w)));
 		}
 		else
-			space.install_device(0xff200000, 0xff20000f, *this, &sun3e_cgfour_device::dac_map);
-		space.install_ram(0xff400000, 0xff400000 + PLANE_WORDS * 4 - 1, m_overlay.get());
-		space.install_ram(0xff600000, 0xff600000 + PLANE_WORDS * 4 - 1, m_enable.get());
-		space.install_ram(0xff800000, 0xff800000 + PIXEL_WORDS * 4 - 1, m_pixels.get());
+			space.install_device(base + 0x200000, base + 0x20000f, *this, &sun3e_cgfour_device::dac_map);
+		space.install_ram(base + 0x400000, base + 0x400000 + PLANE_WORDS * 4 - 1, m_overlay.get());
+		space.install_ram(base + 0x600000, base + 0x600000 + PLANE_WORDS * 4 - 1, m_enable.get());
+		space.install_ram(base + 0x800000, base + 0x800000 + PIXEL_WORDS * 4 - 1, m_pixels.get());
 	}
 
 private:
@@ -229,4 +230,4 @@ public:
 } // anonymous namespace
 
 DEFINE_DEVICE_TYPE_PRIVATE(SUN3E_CGFOUR, device_sun3e_pbus_card_interface, sun3e_cgfour_device, "sun3e_cgfour", "Sun-3/E Color Frame Buffer (501-8029)")
-DEFINE_DEVICE_TYPE_PRIVATE(SUN3_P4_CGFOUR, device_sun3e_pbus_card_interface, sun3_p4_cgfour_device, "sun3_p4_cgfour", "Sun-3/60 P4 Color Frame Buffer (cgfour)")
+DEFINE_DEVICE_TYPE_PRIVATE(SUN3_P4_CGFOUR, device_sun3e_pbus_card_interface, sun3_p4_cgfour_device, "sun3_p4_cgfour", "Sun-3 P4 Color Frame Buffer (cgfour)")

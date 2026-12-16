@@ -44,8 +44,13 @@ public:
 	// a video board's vertical retrace, to the CPU's level 4 interrupt
 	auto vint() { return m_vint.bind(); }
 
+	// where the Sun-3/60's on-board frame buffer addresses start in this
+	// machine's memory; the cards' other addresses follow from it
+	sun3e_pbus_slot_device &set_video_base(offs_t base) { m_video_base = base; return *this; }
+
 	// card interface
 	address_space &space() const { return *m_space; }
+	offs_t video_base() const { return m_video_base; }
 	void unmap(offs_t start, offs_t end);
 	void vint_w(int state) { m_vint(state); }
 
@@ -57,6 +62,7 @@ private:
 	void timeout_w(u32 data);
 
 	required_address_space m_space;
+	offs_t m_video_base;
 	devcb_write_line m_buserr;
 	devcb_write_line m_vint;
 };

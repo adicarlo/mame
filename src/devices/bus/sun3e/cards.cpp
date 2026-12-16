@@ -18,9 +18,9 @@ void sun3e_pbus_cards(device_slot_interface &device)
 	device.option_add("mem12", SUN3E_MEM12);
 }
 
-// The 3/60's P4 connector takes one frame buffer board.  It is not the 3/E's
-// private bus, but a board there answers in the same on-board memory space
-// and raises the same video interrupt, so it uses the same slot.
+// The P4 connector of the 3/60 and 3/80 takes one frame buffer board.  It is
+// not the 3/E's private bus, but a board there answers in the same on-board
+// memory space and raises the same video interrupt, so it uses the same slot.
 void sun3_p4_cards(device_slot_interface &device)
 {
 	device.option_add("bwtwo", SUN3_P4_BWTWO);

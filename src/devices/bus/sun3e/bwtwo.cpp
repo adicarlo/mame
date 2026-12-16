@@ -67,10 +67,11 @@ protected:
 		m_p4reg.save(*this);
 
 		address_space &space = slot().space();
-		offs_t const base = m_p4 ? 0xff400000 : 0x01000000;
-		space.install_ram(base, base + VRAM_WORDS * 4 - 1, m_vram.get());
+		offs_t const base = slot().video_base();
+		offs_t const vram = m_p4 ? (base + 0x400000) : 0x01000000;
+		space.install_ram(vram, vram + VRAM_WORDS * 4 - 1, m_vram.get());
 		if (m_p4)
-			space.install_readwrite_handler(0xff300000, 0xff300003, emu::rw_delegate(*this, FUNC(sun3e_bwtwo_device::p4_r)), emu::rw_delegate(*this, FUNC(sun3e_bwtwo_device::p4_w)));
+			space.install_readwrite_handler(base + 0x300000, base + 0x300003, emu::rw_delegate(*this, FUNC(sun3e_bwtwo_device::p4_r)), emu::rw_delegate(*this, FUNC(sun3e_bwtwo_device::p4_w)));
 	}
 
 	virtual void device_reset() override ATTR_COLD
@@ -148,5 +149,5 @@ public:
 } // anonymous namespace
 
 DEFINE_DEVICE_TYPE_PRIVATE(SUN3E_BWTWO, device_sun3e_pbus_card_interface, sun3e_bwtwo_device, "sun3e_bwtwo", "Sun-3/E Monochrome Frame Buffer (501-8020)")
-DEFINE_DEVICE_TYPE_PRIVATE(SUN3_P4_BWTWO, device_sun3e_pbus_card_interface, sun3_p4_bwtwo_device, "sun3_p4_bwtwo", "Sun-3/60 P4 Monochrome Frame Buffer (bwtwo)")
-DEFINE_DEVICE_TYPE_PRIVATE(SUN3_P4_BWTWO_HR, device_sun3e_pbus_card_interface, sun3_p4_bwtwo_hr_device, "sun3_p4_bwtwo_hr", "Sun-3/60 P4 High-Resolution Monochrome Frame Buffer (bwtwo)")
+DEFINE_DEVICE_TYPE_PRIVATE(SUN3_P4_BWTWO, device_sun3e_pbus_card_interface, sun3_p4_bwtwo_device, "sun3_p4_bwtwo", "Sun-3 P4 Monochrome Frame Buffer (bwtwo)")
+DEFINE_DEVICE_TYPE_PRIVATE(SUN3_P4_BWTWO_HR, device_sun3e_pbus_card_interface, sun3_p4_bwtwo_hr_device, "sun3_p4_bwtwo_hr", "Sun-3 P4 High-Resolution Monochrome Frame Buffer (bwtwo)")
