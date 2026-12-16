@@ -43,9 +43,10 @@
     being written is also reported as it is read back.
 
     Not modelled: an edit (the image format cuts the recording short at a
-    write, so it is refused with a hard error), the blank tape a fixed length
-    erase leaves, corrected errors, parity, the speed, density and threshold
-    lines, the ident burst, and more than one transport.
+    write, so it is refused with a hard error), the blank tape a fixed or
+    variable length erase leaves, corrected errors, parity, the speed,
+    density and threshold lines, the ident burst, and more than one
+    transport.
 */
 
 #include "emu.h"
@@ -89,6 +90,7 @@ pertec_tape_device::pertec_tape_device(machine_config const &mconfig, char const
 	, m_data_busy(false)
 	, m_rewinding(false)
 	, m_enabled(false)
+	, m_erase_pos(0)
 {
 }
 
@@ -112,6 +114,7 @@ void pertec_tape_device::device_start()
 	save_item(NAME(m_data_busy));
 	save_item(NAME(m_rewinding));
 	save_item(NAME(m_enabled));
+	save_item(NAME(m_erase_pos));
 }
 
 void pertec_tape_device::device_reset()
@@ -139,8 +142,7 @@ int pertec_tape_device::load_point_r() const
 
 int pertec_tape_device::end_of_tape_r() const
 {
-	// an erase leaves the image at the end at once; the tape takes its time
-	return loaded() && m_state != STATE_ERASE && m_image->get_file()->get_pos() >= m_eot;
+	return loaded() && m_image->get_file()->get_pos() >= m_eot;
 }
 
 int pertec_tape_device::write_protect_r() const
@@ -254,7 +256,11 @@ TIMER_CALLBACK_MEMBER(pertec_tape_device::motion)
 		break;
 
 	case STATE_ERASE:
-		if (m_lwd_cb())
+		// the controller watches for the end of tape marker to know when to stop
+		m_erase_pos += BPI / 10;
+		if (m_erase_pos >= m_eot)
+			m_image->get_file()->set_pos(m_erase_pos);
+		if (m_lwd_cb() || m_erase_pos >= m_eot + TRAILER)
 			finish(attotime::zero);
 		else
 			m_motion_timer->adjust(inches(0.1));
@@ -311,7 +317,11 @@ void pertec_tape_device::start_block()
 		finish(inches(3.5));
 	else if (m_function & FN_ERASE)
 	{
+		// The image can't hold blank tape, so unless the erase gets as far as
+		// the end of tape marker, the next block goes where the erase began.
+		m_erase_pos = file.get_pos();
 		file.erase(true);
+		file.set_pos(m_erase_pos);
 		m_state = STATE_ERASE;
 		m_motion_timer->adjust(inches(0.1));
 	}

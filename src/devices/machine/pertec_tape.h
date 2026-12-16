@@ -98,6 +98,7 @@ private:
 	bool m_data_busy;
 	bool m_rewinding;
 	bool m_enabled;
+	u64 m_erase_pos;        // how far a variable length erase has got
 };
 
 DECLARE_DEVICE_TYPE(PERTEC_TAPE, pertec_tape_device)
