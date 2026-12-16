@@ -125,6 +125,7 @@ How the architecture works:
 #include "bus/multibus/3c400.h"
 #include "bus/multibus/multibus.h"
 #include "bus/multibus/sun_sc.h"
+#include "bus/multibus/xylogics450.h"
 #include "bus/rs232/rs232.h"
 #include "bus/sunkbd/sunkbd.h"
 #include "bus/sunmouse/sunmouse.h"
@@ -1235,6 +1236,7 @@ static void sun2_multibus_cards(device_slot_interface &device)
 {
 	device.option_add("3c400", MULTIBUS_3C400);
 	device.option_add("sun_sc", MULTIBUS_SUN_SC);
+	device.option_add("xy450", MULTIBUS_XYLOGICS450);
 }
 
 /*
