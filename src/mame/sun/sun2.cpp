@@ -146,6 +146,8 @@ How the architecture works:
 //#define VERBOSE 1
 #include "logmacro.h"
 
+#include "sunleds.lh"
+
 
 namespace {
 
@@ -189,6 +191,7 @@ public:
 		, m_vme(*this, "vme")
 		, m_multibus(*this, "multibus")
 		, m_bw2_vram(*this, "bw2_vram")
+		, m_leds(*this, "led%u", 0U)
 	{ }
 
 	void sun2mbus(machine_config &config);
@@ -204,9 +207,12 @@ private:
 	optional_device<vme_bus_device> m_vme;
 	optional_device<multibus_device> m_multibus;
 	required_shared_ptr<uint16_t> m_bw2_vram;
+	output_finder<8> m_leds;    // the CPU board's diagnostic LEDs, by register bit
 
 	virtual void machine_start() override ATTR_COLD;
 	virtual void machine_reset() override ATTR_COLD;
+
+	void update_leds();
 
 	uint16_t mmu_r(offs_t offset, uint16_t mem_mask = ~0);
 	void mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
@@ -525,6 +531,7 @@ void sun2_state::tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem
 					// XOR to match Table 2-1 in the 2/50 Field Service Manual
 					osd_printf_info("sun2: CPU LEDs to %02x (PC=%x) => ", (data & 0xff) ^ 0xff, m_maincpu->pc());
 					m_diagreg = data & 0xff;
+					update_leds();
 					for (int i = 0; i < 8; i++)
 					{
 						if (m_diagreg & (1<<(7-i)))
@@ -1291,6 +1298,13 @@ uint32_t sun2_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, con
 static INPUT_PORTS_START( sun2 )
 INPUT_PORTS_END
 
+// a 0 in the diagnostic register lights the LED
+void sun2_state::update_leds()
+{
+	for (int i = 0; i < 8; i++)
+		m_leds[i] = BIT(~m_diagreg, i);
+}
+
 void sun2_state::machine_start()
 {
 	m_rom_ptr = (uint16_t *)m_rom->base();
@@ -1435,6 +1449,7 @@ void sun2_state::machine_reset()
 	m_video_irq = false;
 	m_onboard_irq &= ~(1U << 4);
 	m_diagreg = 0;
+	update_leds();
 	m_sysenable = 0;
 	m_parerr = 0;
 	m_maincpu->set_emmu_enable(true);
@@ -1469,6 +1484,7 @@ void sun2_state::sun2vme(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun2_state::bw2_update));
 	bwtwo.screen_vblank().set(FUNC(sun2_state::video_vblank_w));
 	bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
+	config.set_default_layout(layout_sunleds);
 
 	I82586(config, m_edlc, 16_MHz_XTAL / 2);
 	m_edlc->set_addrmap(0, &sun2_state::edlc_mem);
@@ -1618,6 +1634,7 @@ void sun2_state::sun2mbus(machine_config &config)
 	bwtwo.set_screen_update(FUNC(sun2_state::bw2_update));
 	bwtwo.screen_vblank().set(FUNC(sun2_state::video_vblank_w));
 	bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
+	config.set_default_layout(layout_sunleds);
 	//bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1024, 1061, 0, 1024);
 
 	am9513a_device &timer(AM9513A(config, "timer", 39.3216_MHz_XTAL / 8));
