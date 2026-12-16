@@ -212,6 +212,8 @@ fefc34a - start of mem_size, which queries ECC registers for each memory board
 //#define VERBOSE 1
 #include "logmacro.h"
 
+#include "sunleds.lh"
+
 
 namespace {
 
@@ -2323,6 +2325,7 @@ void sun3_state::sun3_base(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &sun3_state::sun3_mem);
 
 	SUN_BWTWO(config, m_bwtwo, 1152, 900);
+	config.set_default_layout(layout_sunleds);
 
 	// 4 MB on the CPU board; the 3/1xx add memory boards in VME slots
 	RAM(config, m_ram).set_default_size("4M").set_default_value(0x00);
@@ -2500,6 +2503,7 @@ void sun3_state::sun3_50(machine_config &config)
 
 	// the frame buffer is main memory at 1 MB (machine_start)
 	SUN_BWTWO(config, m_bwtwo, 1152, 900);
+	config.set_default_layout(layout_sunleds);
 
 	NVRAM(config, "nvram", nvram_device::DEFAULT_ALL_0);
 

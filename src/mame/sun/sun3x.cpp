@@ -153,6 +153,8 @@
 
 #include "util/endianness.h"
 
+#include "sunleds.lh"
+
 
 namespace {
 
@@ -895,6 +897,7 @@ void sun3x_state::sun3_80(machine_config &config)
 	TIMER(config, "timer").configure_periodic(FUNC(sun3x_state::sun380_timer), attotime::from_hz(100));
 
 	SUN_BWTWO(config, m_bwtwo, 1152, 900, 72);
+	config.set_default_layout(layout_sunleds);
 }
 
 void sun3x_state::sun3_460(machine_config &config)
