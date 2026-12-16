@@ -138,6 +138,7 @@
 #include "imagedev/floppy.h"
 #include "machine/am79c90.h"
 #include "machine/bankdev.h"
+#include "machine/i82586.h"
 #include "machine/icm7170.h"
 #include "machine/ncr53c90.h"
 #include "machine/nvram.h"
@@ -182,6 +183,7 @@ public:
 		m_esp(*this, "esp"),
 		m_dma(*this, "dma"),
 		m_lance(*this, "lance"),
+		m_edlc(*this, "ie"),
 		m_fdc(*this, FDC_TAG),
 		m_floppy_connector(*this, FLOPPY_CONN_TAG),
 		m_ram(*this, RAM_TAG),
@@ -205,6 +207,7 @@ private:
 	optional_device<ncr53c90_device> m_esp;
 	optional_device<sun_dma_device> m_dma;
 	optional_device<am7990_device> m_lance;
+	optional_device<i82586_device> m_edlc;
 	optional_device<i82072_device> m_fdc;
 	optional_device<floppy_connector> m_floppy_connector;
 	virtual void machine_start() override ATTR_COLD;
@@ -290,7 +293,13 @@ private:
 	bool dvma_map(offs_t &addr, bool write);
 	uint32_t dvma_memory_r(offs_t addr, uint32_t mem_mask = ~0);
 	void dvma_memory_w(offs_t addr, uint32_t data, uint32_t mem_mask = ~0);
-	bool dvma(offs_t addr, bool write, uint32_t &data, uint32_t mem_mask);
+	bool dvma(offs_t addr, unsigned line, bool write, uint32_t &data, uint32_t mem_mask);
+	uint8_t ie_ctrl_r();
+	void ie_ctrl_w(uint8_t data);
+	uint16_t ie_dma_r(offs_t offset, uint16_t mem_mask);
+	void ie_dma_w(offs_t offset, uint16_t data, uint16_t mem_mask);
+	bool ie_dma(offs_t offset, bool write, uint16_t &data, uint16_t mem_mask);
+	void ie_map(address_map &map) ATTR_COLD;
 	void iocache_write_back(unsigned line);
 	uint32_t iocache_tag_r(offs_t offset);
 	void iocache_tag_w(offs_t offset, uint32_t data, uint32_t mem_mask);
@@ -343,6 +352,10 @@ private:
 	uint32_t m_copy_line[4]{};      // block copy buffer
 	uint32_t m_iocache_tag[0x80]{};
 	uint32_t m_iocache_data[0x200]{};
+	uint8_t m_iocache_high[0x80]{}; // bits 23-20 of each line's address
+	uint8_t m_ie_ctrl = 0;          // Ethernet control register, bits 7-4 as written
+	bool m_ie_int = false;          // the 82586's interrupt output
+	bool m_ie_err = false;          // a DMA error has stopped its transfers
 	uint32_t m_vme_latch = 0;       // last data the CPU had on the VMEbus
 	bool m_mem_timeout = false;     // no memory answered
 	bool m_vme_cycle = false;       // the CPU is mastering the VMEbus ...
@@ -424,6 +437,7 @@ void sun3x_state::sun3_460_devices(address_map &map)
 	map(0x68000000, 0x6800ffff).mirror(0x00ff0000).rw(FUNC(sun3x_state::cache_tag_r), FUNC(sun3x_state::cache_tag_w));
 	map(0x69000000, 0x6900ffff).mirror(0x00ff0000).rw(FUNC(sun3x_state::cache_data_r), FUNC(sun3x_state::cache_data_w));
 	map(0x6a000000, 0x6affffff).m("eccregs", FUNC(address_map_bank_device::amap32));
+	map(0x65000000, 0x65000000).rw(FUNC(sun3x_state::ie_ctrl_r), FUNC(sun3x_state::ie_ctrl_w));
 	map(0x6c000000, 0x6c0007ff).mirror(0x00001800).rw(FUNC(sun3x_state::iocache_tag_r), FUNC(sun3x_state::iocache_tag_w));
 	map(0x6c002000, 0x6c0027ff).mirror(0x00001800).rw(FUNC(sun3x_state::iocache_data_r), FUNC(sun3x_state::iocache_data_w));
 	map(0x6d000000, 0x6d0007ff).nopr().w(FUNC(sun3x_state::iocache_flush_w));
@@ -642,7 +656,8 @@ void sun3x_state::update_irq1_3()
 	bool const all = BIT(m_irqctrl, 24);
 	set_irq(1, all && (BIT(m_irqctrl, 25) || m_lpt_irq));
 	set_irq(2, all && (BIT(m_irqctrl, 26) || m_scsi_irq));
-	set_irq(3, all && (BIT(m_irqctrl, 27) || m_lance_irq));
+	bool const ie = BIT(m_ie_ctrl, 4) && (m_ie_int || m_ie_err);
+	set_irq(3, all && (BIT(m_irqctrl, 27) || m_lance_irq || ie));
 }
 
 // the frame buffer's retrace interrupt; a P4 board holds it until it is
@@ -1067,6 +1082,10 @@ void sun3x_state::cache_data_w(offs_t offset, uint32_t data, uint32_t mem_mask)
     Reads take what the central cache has, modified or not, and leave it
     there.  Writes invalidate it ("Central Cache Match" tests); that a
     modified line goes to memory first is inferred.
+
+    The Ethernet controller has the whole 16 MB, and two lines: SunOS
+    (iocache.h) has 7e for input and 7f for output.  How its lines keep the
+    address bits above a VME tag's isn't known.
 */
 uint32_t sun3x_state::dvma_memory_r(offs_t addr, uint32_t mem_mask)
 {
@@ -1099,17 +1118,18 @@ void sun3x_state::iocache_write_back(unsigned line)
 {
 	if ((m_iocache_tag[line] & 3) != 3)
 		return;
-	offs_t addr = 0x00f00000 | (m_iocache_tag[line] & 0x000ffff0);
+	offs_t addr = (m_iocache_high[line] << 20) | (m_iocache_tag[line] & 0x000ffff0);
 	if (!dvma_map(addr, true))
 		return;
 	for (unsigned i = 0; i < 4; i++)
 		dvma_memory_w(addr + i * 4, m_iocache_data[line * 4 + i]);
 }
 
-// one DVMA cycle from VME; false if the master gets a bus error
-bool sun3x_state::dvma(offs_t addr, bool write, uint32_t &data, uint32_t mem_mask)
+// one DVMA cycle, by way of an I/O cache line if the page is cached; false if
+// the master gets a bus error
+bool sun3x_state::dvma(offs_t addr, unsigned line, bool write, uint32_t &data, uint32_t mem_mask)
 {
-	addr = 0x00f00000 | (addr & 0x000ffffc);
+	addr &= 0x00fffffc;
 	uint32_t const entry = m_iommu[BIT(addr, 13, 11)];
 	offs_t pa = addr;
 	if (!dvma_map(pa, write))
@@ -1118,14 +1138,14 @@ bool sun3x_state::dvma(offs_t addr, bool write, uint32_t &data, uint32_t mem_mas
 	m_mem_timeout = false;
 	if (BIT(m_enable, 16 + 5) && BIT(entry, 7))
 	{
-		unsigned const line = BIT(addr, 13, 7);
 		uint32_t *const cached = &m_iocache_data[line * 4];
 		uint32_t &tag = m_iocache_tag[line];
-		bool const hit = BIT(tag, 0) && !((tag ^ addr) & 0x000ffff0);
+		bool const hit = BIT(tag, 0) && !((tag ^ addr) & 0x000ffff0) && (m_iocache_high[line] == (addr >> 20));
 		if (!hit)
 		{
 			iocache_write_back(line);
 			tag = addr & 0x000ffff0;
+			m_iocache_high[line] = addr >> 20;
 			if (!write)
 				for (unsigned i = 0; i < 4; i++)
 					cached[i] = dvma_memory_r((pa & ~15) + i * 4);
@@ -1162,6 +1182,7 @@ uint32_t sun3x_state::iocache_tag_r(offs_t offset)
 void sun3x_state::iocache_tag_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 {
 	COMBINE_DATA(&m_iocache_tag[offset >> 2]);
+	m_iocache_high[offset >> 2] = 0xf;
 }
 
 uint32_t sun3x_state::iocache_data_r(offs_t offset)
@@ -1179,6 +1200,74 @@ void sun3x_state::iocache_flush_w(offs_t offset, uint32_t data)
 	unsigned const line = offset >> 2;
 	iocache_write_back(line);
 	m_iocache_tag[line] &= ~1;
+}
+
+/*
+    3/460 Ethernet: an 82586 with a control register, as on the 3/2xx (2060
+    Hardware Reference p. 29; SunOS if_obie.h has the same register):
+
+    7  0 = reset the 82586 and clear the DMA error
+    6  0 = loopback
+    5  channel attention
+    4  interrupt enable
+    1  DMA error, read only
+    0  the 82586's interrupt, read only
+
+    The bytes of each word are swapped between the chip and memory.  Its DMA
+    stopping at an error until it is reset is also as on the 3/2xx.
+*/
+uint8_t sun3x_state::ie_ctrl_r()
+{
+	return m_ie_ctrl | (m_ie_err ? 0x02 : 0) | (m_ie_int ? 0x01 : 0);
+}
+
+void sun3x_state::ie_ctrl_w(uint8_t data)
+{
+	uint8_t const old = m_ie_ctrl;
+	m_ie_ctrl = data & 0xf0;
+	m_edlc->reset_w(!BIT(data, 7));
+	m_edlc->set_loopback(!BIT(data, 6));
+	if (!BIT(data, 7))
+		m_ie_err = false;
+	if (BIT(data, 5) && !BIT(old, 5))
+		m_edlc->ca(1);
+	update_irq1_3();
+}
+
+bool sun3x_state::ie_dma(offs_t offset, bool write, uint16_t &data, uint16_t mem_mask)
+{
+	if (m_ie_err)
+		return false;
+
+	unsigned const shift = BIT(offset, 0) ? 0 : 16;
+	uint32_t wide = uint32_t(swapendian_int16(data)) << shift;
+	if (dvma(offset << 1, write ? 0x7e : 0x7f, write, wide, uint32_t(swapendian_int16(mem_mask)) << shift))
+	{
+		data = swapendian_int16(uint16_t(wide >> shift));
+		return true;
+	}
+	logerror("Ethernet DMA %s error at %06x\n", write ? "write" : "read", offset << 1);
+	m_ie_err = true;
+	update_irq1_3();
+	return false;
+}
+
+uint16_t sun3x_state::ie_dma_r(offs_t offset, uint16_t mem_mask)
+{
+	uint16_t data = 0xffff;
+	if (machine().side_effects_disabled() || !ie_dma(offset, false, data, mem_mask))
+		return 0xffff;
+	return data;
+}
+
+void sun3x_state::ie_dma_w(offs_t offset, uint16_t data, uint16_t mem_mask)
+{
+	ie_dma(offset, true, data, mem_mask);
+}
+
+void sun3x_state::ie_map(address_map &map)
+{
+	map(0x000000, 0xffffff).rw(FUNC(sun3x_state::ie_dma_r), FUNC(sun3x_state::ie_dma_w));
 }
 
 /*
@@ -1205,7 +1294,7 @@ uint32_t sun3x_state::vme_master(unsigned window, offs_t addr, bool write, uint3
 	{
 		if (write)
 			COMBINE_DATA(&m_vme_latch);
-		if (sdvma && size != 16 && addr < 0x100000 && dvma(addr, write, data, mem_mask) && !write)
+		if (sdvma && size != 16 && addr < 0x100000 && dvma(0x00f00000 | addr, BIT(addr, 13, 7), write, data, mem_mask) && !write)
 			COMBINE_DATA(&m_vme_latch);
 		data = m_vme_latch;
 	}
@@ -1253,14 +1342,14 @@ uint32_t sun3x_state::vme_master(unsigned window, offs_t addr, bool write, uint3
 uint32_t sun3x_state::vme_dvma_r(offs_t offset, uint32_t mem_mask)
 {
 	uint32_t data = 0xffffffff;
-	if (!machine().side_effects_disabled() && (m_vme_cycle || !BIT(m_enable, 16 + 13) || !dvma(offset << 2, false, data, mem_mask)))
+	if (!machine().side_effects_disabled() && (m_vme_cycle || !BIT(m_enable, 16 + 13) || !dvma(0x00f00000 | (offset << 2), BIT(offset, 11, 7), false, data, mem_mask)))
 		m_vme->berr_w(0);
 	return data;
 }
 
 void sun3x_state::vme_dvma_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 {
-	if (m_vme_cycle || !BIT(m_enable, 16 + 13) || !dvma(offset << 2, true, data, mem_mask))
+	if (m_vme_cycle || !BIT(m_enable, 16 + 13) || !dvma(0x00f00000 | (offset << 2), BIT(offset, 11, 7), true, data, mem_mask))
 		m_vme->berr_w(0);
 }
 
@@ -1313,6 +1402,7 @@ void sun3x_state::cpu_reset_w(int state)
 {
 	if (!state)
 		return;
+	ie_ctrl_w(0);
 	for (device_t &slot : m_vme->subdevices())
 	{
 		device_slot_interface *const intf = dynamic_cast<device_slot_interface *>(&slot);
@@ -1383,6 +1473,10 @@ void sun3x_state::machine_start()
 		save_item(NAME(m_copy_line));
 		save_item(NAME(m_iocache_tag));
 		save_item(NAME(m_iocache_data));
+		save_item(NAME(m_iocache_high));
+		save_item(NAME(m_ie_ctrl));
+		save_item(NAME(m_ie_int));
+		save_item(NAME(m_ie_err));
 		save_item(NAME(m_vme_latch));
 
 		for (vme::address_modifier am : { vme::AM_39, vme::AM_3a, vme::AM_3b, vme::AM_3d, vme::AM_3e, vme::AM_3f,
@@ -1440,6 +1534,9 @@ void sun3x_state::machine_reset()
 
 	m_ecc_control = 0;
 	m_ecc_irq = m_clk5 = m_clk7 = false;
+
+	if (m_edlc)
+		ie_ctrl_w(0);
 }
 
 // the 32 MB 501-1254 doesn't work with the 3400 CPU (Field Engineer Handbook
@@ -1606,6 +1703,10 @@ void sun3x_state::sun3_460(machine_config &config)
 					});
 		}
 	}
+
+	I82586(config, m_edlc, 16_MHz_XTAL / 2);    // as on the 3/2xx
+	m_edlc->set_addrmap(0, &sun3x_state::ie_map);
+	m_edlc->out_irq_cb().set([this] (int state) { m_ie_int = state; update_irq1_3(); });
 
 	ICM7170(config, "rtc", 32768).irq().set(FUNC(sun3x_state::rtc_irq_w));
 	subdevice<icm7170_device>("rtc")->set_epoch(1968);   // Sun counts the year register from 1968
