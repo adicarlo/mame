@@ -766,6 +766,9 @@ std::pair<std::error_condition, std::string> floppy_image_device::call_load()
 
 void floppy_image_device::call_unload()
 {
+	// A disk can leave the drive in the middle of a write; what was
+	// written so far stays on it.
+	write_end(machine().time());
 	cache_clear();
 	m_dskchg = 0;
 
