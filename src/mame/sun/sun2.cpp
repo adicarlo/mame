@@ -1698,11 +1698,17 @@ ROM_START( sun2_120 ) // ROMs are located on the '501-1007' CPU PCB at locations
 ROM_END
 
 ROM_START( sun2_50 )
-	ROM_REGION16_BE(0x8000, "bootprom", ROMREGION_ERASEFF)
-	// There is at least one undumped revision (Rev 1.1.2) which uses 27256 EPROMs; the sun2/50 board handles up to 27512 EPROMs
-	// bootrom rev Q
-	ROM_LOAD16_BYTE("250_q_8.rom", 0x0000, 0x4000, CRC(5bfacb5c) SHA1(ec7fb3fb0217b0138ba4748b7c79b8ff0cad896b))
-	ROM_LOAD16_BYTE("250_q_0.rom", 0x0001, 0x4000, CRC(2ee29abe) SHA1(82f52b9f25e92387329581f7c8ba50a171784968))
+	// J600 is set to 1-2 and 5-6 for 27128 EPROMs, 3-4 and 5-6 for 27256s and 3-4 and 7-8 for 27512s
+	ROM_REGION16_BE(0x10000, "bootprom", ROMREGION_ERASEFF)
+	// There is an undumped revision 1.1.2, which uses 27256 EPROMs
+	ROM_SYSTEM_BIOS(0, "revq", "Bootrom Rev Q")
+	ROMX_LOAD("250_q_8.rom", 0x0000, 0x4000, CRC(5bfacb5c) SHA1(ec7fb3fb0217b0138ba4748b7c79b8ff0cad896b), ROM_SKIP(1) | ROM_BIOS(0))
+	ROM_RELOAD(0x8000, 0x4000)
+	ROMX_LOAD("250_q_0.rom", 0x0001, 0x4000, CRC(2ee29abe) SHA1(82f52b9f25e92387329581f7c8ba50a171784968), ROM_SKIP(1) | ROM_BIOS(0))
+	ROM_RELOAD(0x8001, 0x4000)
+	ROM_SYSTEM_BIOS(1, "rev10f", "Bootrom Rev 1.0F") // dumped from a 2/120; the same image names the 2/50, 2/130 and 2/160
+	ROMX_LOAD("1.0f.b11", 0x0000, 0x8000, CRC(8fb0050a) SHA1(399cdb894b2a66d847d76d8a5d266906fb1d3430), ROM_SKIP(1) | ROM_BIOS(1))
+	ROMX_LOAD("1.0f.b10", 0x0001, 0x8000, CRC(70de816d) SHA1(67e980497f463dbc529f64ec5f3e0046b3901b7e), ROM_SKIP(1) | ROM_BIOS(1))
 
 	ROM_REGION(0x20, "idprom", ROMREGION_ERASEFF)
 	ROM_LOAD("sun250-idprom.bin", 0x000000, 0x000020, CRC(927744ab) SHA1(d29302b69128165e69dd3a79b8c8d45f2163b88a))
