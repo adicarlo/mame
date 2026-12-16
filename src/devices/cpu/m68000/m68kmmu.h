@@ -429,7 +429,8 @@ void pmmu_walk_tables(u32 addr_in, int type, u32 table, const int fc,
 		const int indexbits = (bitpos >= 0) ? ((bits >> bitpos) & 0xf) : 0;
 		const int table_index = (bitpos == 16) ? fc : (indexbits ? (addr_in >> (32 - indexbits)) : 0);
 		// a table-type descriptor fetched with the last nonzero table index
-		// field is an indirect descriptor
+		// field is an indirect descriptor; following it is another level, and
+		// PTEST stops at the level it's given
 		const bool indirect = indexbits && (bitpos <= 0 || !(bits & ((1 << bitpos) - 1)));
 		bitpos -= 4;
 		u32 tbl_entry, tbl_entry2;
@@ -460,7 +461,7 @@ void pmmu_walk_tables(u32 addr_in, int type, u32 table, const int fc,
 				tbl_entry = m_program->read_dword(addr_out);
 				type = tbl_entry & M68K_MMU_DF_DT;
 
-				if (indirect && (type == 2 || type == 3))
+				if (indirect && level < limit && (type == 2 || type == 3))
 				{
 					level++;
 					MMULOG("SHORT INDIRECT DESC: %08x\n", tbl_entry);
@@ -488,7 +489,7 @@ void pmmu_walk_tables(u32 addr_in, int type, u32 table, const int fc,
 				tbl_entry2 = m_program->read_dword(addr_out + 4);
 				type = tbl_entry & M68K_MMU_DF_DT;
 
-				if (indirect && (type == 2 || type == 3))
+				if (indirect && level < limit && (type == 2 || type == 3))
 				{
 					level++;
 					MMULOG("LONG INDIRECT DESC: %08x%08x\n", tbl_entry, tbl_entry2);
