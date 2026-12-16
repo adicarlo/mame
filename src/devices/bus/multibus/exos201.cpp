@@ -329,14 +329,14 @@ void multibus_exos201_device::interrupt(bool state)
 
 		switch (m_j54->read())
 		{
-		case 0x01: m_bus->int_w<0>(state ? 0 : 1); break;
-		case 0x02: m_bus->int_w<1>(state ? 0 : 1); break;
-		case 0x04: m_bus->int_w<2>(state ? 0 : 1); break;
-		case 0x08: m_bus->int_w<3>(state ? 0 : 1); break;
-		case 0x10: m_bus->int_w<4>(state ? 0 : 1); break;
-		case 0x20: m_bus->int_w<5>(state ? 0 : 1); break;
-		case 0x40: m_bus->int_w<6>(state ? 0 : 1); break;
-		case 0x80: m_bus->int_w<7>(state ? 0 : 1); break;
+		case 0x01: int_w<0>(state ? 0 : 1); break;
+		case 0x02: int_w<1>(state ? 0 : 1); break;
+		case 0x04: int_w<2>(state ? 0 : 1); break;
+		case 0x08: int_w<3>(state ? 0 : 1); break;
+		case 0x10: int_w<4>(state ? 0 : 1); break;
+		case 0x20: int_w<5>(state ? 0 : 1); break;
+		case 0x40: int_w<6>(state ? 0 : 1); break;
+		case 0x80: int_w<7>(state ? 0 : 1); break;
 		}
 
 		m_interrupt = state;
