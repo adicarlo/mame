@@ -103,6 +103,7 @@ void am9513_device::device_start()
 	std::fill(std::begin(m_counter_armed), std::end(m_counter_armed), false);
 	std::fill(std::begin(m_counter_running), std::end(m_counter_running), false);
 	std::fill(std::begin(m_alternate_count), std::end(m_alternate_count), false);
+	std::fill(std::begin(m_retrigger), std::end(m_retrigger), false);
 	std::fill(std::begin(m_tc), std::end(m_tc), false);
 	std::fill(std::begin(m_toggle), std::end(m_toggle), false);
 
@@ -129,6 +130,7 @@ void am9513_device::device_start()
 	save_item(NAME(m_counter_armed));
 	save_item(NAME(m_counter_running));
 	save_item(NAME(m_alternate_count));
+	save_item(NAME(m_retrigger));
 	save_item(NAME(m_src));
 	save_item(NAME(m_gate));
 	save_item(NAME(m_gate_alt));
@@ -654,6 +656,8 @@ void am9513_device::set_counter_mode(int c, u16 data)
 	}
 
 	m_counter_mode[c] = data;
+	if ((data & 0x00c0) != 0x0080)
+		m_retrigger[c] = false;
 	init_gates();
 }
 
@@ -860,8 +864,8 @@ static constexpr bool is_bcd(u16 data)
 
 u32 am9513_device::edges_to_event(int c) const
 {
-	// TC lasts for one count
-	if (m_tc[c])
+	// TC lasts for one count, and the first count after a retrigger loads the counter
+	if (m_tc[c] || m_retrigger[c])
 		return 1;
 
 	const bool bcd = BIT(m_counter_mode[c], 4);
@@ -902,8 +906,13 @@ u32 am9513_device::edges_to_event(int c) const
 
 void am9513_device::count_edge(int c)
 {
-	if (count_enabled(c))
-		step_counter(c, false);
+	if (!count_enabled(c))
+		return;
+
+	// Like the load command, a retrigger does not prevent a TC that is due on this edge
+	const bool load = m_retrigger[c];
+	m_retrigger[c] = false;
+	step_counter(c, load);
 }
 
 
@@ -1194,11 +1203,11 @@ void am9513_device::gate_count(int c)
 		if (counter_is_mode_x(c))
 			m_counter_hold[c] = m_count[c];
 
-		// Modes N, O, Q & R: hardware retriggering
+		// Modes N, O, Q & R: hardware retriggering (the next source edge loads the counter)
 		if ((m_counter_mode[c] & 0x00c0) == 0x0080)
 		{
 			m_counter_hold[c] = m_count[c];
-			m_count[c] = m_counter_load[c];
+			m_retrigger[c] = true;
 		}
 
 		// Modes C, F, I, L, O, R & X: start count on active gate edge

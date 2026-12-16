@@ -164,6 +164,7 @@ private:
 	bool m_counter_armed[5];
 	bool m_counter_running[5];
 	bool m_alternate_count[5];
+	bool m_retrigger[5];
 
 	// input state
 	bool m_src[5];
