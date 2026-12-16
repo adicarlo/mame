@@ -256,6 +256,9 @@ private:
 	bool page_fault(uint32_t pte, uint8_t fc, bool write);
 	void cpu_reset_w(int state);
 	void cpu_halt_w(int state);
+	TIMER_CALLBACK_MEMBER(watchdog_reset);
+	void reset_board();
+	void reset_bus();
 	void update_irqs();
 	void set_irq(unsigned level, bool state);
 	template <unsigned L> void irq_w(int state) { set_irq(L, state); }
@@ -1401,9 +1404,10 @@ void sun2_state::machine_start()
 
     The 68010's RESET instruction resets I/O devices that have a reset
     input and leaves the system enable and diagnostic registers alone.
-    Here that is the Ethernet interface and, with the board as the VMEbus
-    reset master, the cards on the bus (2/50 Engineering Manual 2.5.5; the
-    master setting is taken to be the usual one for the board in slot 1).
+    Here that is the Ethernet interface and the cards on the bus: the
+    Multibus (Architecture Manual 8.8), or the VMEbus with the board as its
+    reset master (2/50 Engineering Manual 2.5.5; the master setting is taken
+    to be the usual one for the board in slot 1).
 */
 void sun2_state::cpu_reset_w(int state)
 {
@@ -1412,6 +1416,11 @@ void sun2_state::cpu_reset_w(int state)
 	logerror("sun2: RESET instruction at %06x\n", m_maincpu->pc());
 	if (m_edlc.found())
 		ethernet_w(0);
+	reset_bus();
+}
+
+void sun2_state::reset_bus()
+{
 	if (m_vme.found())
 	{
 		for (device_t &slot : m_vme->subdevices())
@@ -1421,30 +1430,55 @@ void sun2_state::cpu_reset_w(int state)
 				intf->get_card_device()->reset(); // and any board piggy-backed on it
 		}
 	}
+	for (multibus_slot_device &slot : device_type_enumerator<multibus_slot_device>(*this))
+	{
+		if (slot.get_card_device())
+			slot.get_card_device()->reset();
+	}
 }
 
 // The watchdog: a 68010 halted by a double bus fault is reset as at
-// power-on (Architecture Manual 4.6.1; 2/50 Engineering Manual 3.7.1).
+// power-on (Architecture Manual 4.6.1; 2/50 Engineering Manual 3.7.1).  The
+// timer and the SCCs have no reset input and carry on as they were
+// (Architecture Manual 6.6 to 6.8).  The PROM counts on that: it does not set
+// up the console's serial port again.
 void sun2_state::cpu_halt_w(int state)
 {
 	if (!state || m_watchdog)
 		return;
 	logerror("sun2: double bus fault at %06x, watchdog reset\n", m_maincpu->pc());
 	m_watchdog = true;
-	machine().schedule_soft_reset();
+	machine().scheduler().synchronize(timer_expired_delegate(FUNC(sun2_state::watchdog_reset), this));
+}
+
+TIMER_CALLBACK_MEMBER(sun2_state::watchdog_reset)
+{
+	reset_bus();
+	reset_board();
+	m_maincpu->pulse_input_line(INPUT_LINE_RESET, attotime::zero);
 }
 
 void sun2_state::machine_reset()
+{
+	// This is the power-on reset, so memory has lost its contents.  The PROM
+	// takes a reset with its variables still intact for a watchdog reset.
+	std::fill_n(m_main_ram.get(), m_ram_size_words, 0);
+	std::fill_n(m_parity_bad.get(), m_ram_size_words, 0);
+
+	reset_board();
+}
+
+void sun2_state::reset_board()
 {
 	m_watchdog = false;
 
 	// P2.INIT- clears the video control register (2/50 schematic sheet 16)
 	m_bw2_ctrl = 0;
 	m_video_irq = false;
-	m_onboard_irq &= ~(1U << 4);
 	m_diagreg = 0;
 	update_leds();
 	m_sysenable = 0;
+	set_irq(4, false);
 	m_parerr = 0;
 	m_maincpu->set_emmu_enable(true);
 
