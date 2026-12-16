@@ -3,7 +3,7 @@
 
 /*
     Xylogics 450 SMD disk controller: the registers, command processing and
-    drives, shared by the Multibus boards (bus/multibus/xylogics450.cpp) and the
+    drives, shared by the Multibus boards (bus/multibus/xylogics.cpp) and the
     451 on Sun's VME-Multibus adapter (bus/vme/xylogics451.cpp).  The 451 is a
     later 450 with the same command set; this follows the 450 User's Manual
     (166-017-001E, May 1985, "M").
