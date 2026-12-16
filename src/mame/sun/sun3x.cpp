@@ -10,7 +10,6 @@
     - Improve interrupt controller emulation.
     - Sun custom MMU for original Sun 3 models.
     - The 3/460's 82586 Ethernet and its use of the I/O mapper.
-    - Figure out how the parallel printer port maps to Centronics and make it so.
     - Much more...
 
 
@@ -140,6 +139,8 @@
 #include "machine/bankdev.h"
 #include "machine/icm7170.h"
 #include "machine/ncr53c90.h"
+#include "machine/pc_lpt.h"
+#include "machine/ram.h"
 #include "machine/timekpr.h"
 #include "machine/timer.h"
 #include "machine/upd765.h"
@@ -181,7 +182,8 @@ public:
 		m_lance(*this, "lance"),
 		m_fdc(*this, FDC_TAG),
 		m_floppy_connector(*this, FLOPPY_CONN_TAG),
-		m_p_ram(*this, "p_ram"),
+		m_ram(*this, RAM_TAG),
+		m_lpt(*this, "lpt"),
 		m_leds(*this, "led%u", 0U)
 	{ }
 
@@ -204,7 +206,8 @@ private:
 
 	void update_leds();
 
-	optional_shared_ptr<uint32_t> m_p_ram;
+	optional_device<ram_device> m_ram;  // the 3/80's SIMMs
+	optional_device<pc_lpt_device> m_lpt;
 	output_finder<8> m_leds;    // the CPU board's diagnostic LEDs, by register bit
 
 	uint32_t enable_r();
@@ -213,6 +216,8 @@ private:
 	void buserr_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t diag_r();
 	void diag_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
+	void lpt_irq_w(int state);
+	void lpt_irq_clear_w(uint8_t data);
 	uint32_t printer_r();
 	void printer_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t iommu_r(offs_t offset);
@@ -227,6 +232,8 @@ private:
 	void fdc_control_w(uint32_t data);
 	uint32_t cause_buserr_r();
 	void cause_buserr_w(uint32_t data);
+	uint32_t *ram_word(offs_t offset);
+	uint32_t ram_r(offs_t offset);
 	void ramwrite_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t fpa_r();
 	uint32_t p4id_r();
@@ -268,8 +275,10 @@ private:
 	bool m_scsi_irq = false;
 	bool m_lance_irq = false;
 	bool m_video_irq = false;
+	bool m_lpt_irq = false;
 	bool m_fdc_irq = false;
 	uint8_t m_scc_irq = 0;
+	uint32_t m_bank_size[4] = { }, m_bank_start[4] = { };
 	uint8_t m_fdc_vector = 0;
 
 	// 3/460
@@ -286,7 +295,7 @@ void sun3x_state::sun3_80_mem(address_map &map)
 	// an address where nothing answers times out; SunOS's boot program tells
 	// the 3/80 from the 3/4xx by this at 61000c00
 	map(0x00000000, 0xffffffff).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
-	map(0x00000000, 0x03ffffff).ram().share("p_ram").w(FUNC(sun3x_state::ramwrite_w));
+	map(0x00000000, 0x03ffffff).rw(FUNC(sun3x_state::ram_r), FUNC(sun3x_state::ramwrite_w));
 	// 50000000 and up: the frame buffer board on the P4 connector
 	map(0x60000000, 0x60001fff).rw(FUNC(sun3x_state::iommu_r), FUNC(sun3x_state::iommu_w));
 	map(0x61000000, 0x61000003).rw(FUNC(sun3x_state::enable_r), FUNC(sun3x_state::enable_w));
@@ -312,8 +321,10 @@ void sun3x_state::sun3_80_mem(address_map &map)
 	map(0x6e000001, 0x6e000001).rw(m_fdc, FUNC(i82072_device::fifo_r), FUNC(i82072_device::fifo_w));
 	map(0x6e000400, 0x6e000403).rw(FUNC(sun3x_state::fdc_control_r), FUNC(sun3x_state::fdc_control_w));
 	map(0x6e000800, 0x6e000800).w(FUNC(sun3x_state::fdc_vector_w));
-	map(0x6f000030, 0x6f00003b).noprw(); // printer port too, the PROM clears 6f000030
-	map(0x6f00003c, 0x6f00003f).rw(FUNC(sun3x_state::printer_r), FUNC(sun3x_state::printer_w));
+	// the parallel port (SunOS 4.1.1, sundev/ppreg.h); its driver probes 6f000000
+	map(0x6f000000, 0x6f00003f).noprw();
+	map(0x6f000030, 0x6f000030).w(FUNC(sun3x_state::lpt_irq_clear_w));
+	map(0x6f00003c, 0x6f00003f).rw(m_lpt, FUNC(pc_lpt_device::read), FUNC(pc_lpt_device::write));
 	map(0xfefe0000, 0xfeffffff).rom().region("user1", 0);
 }
 
@@ -355,14 +366,18 @@ uint32_t sun3x_state::p4id_r()
 void  sun3x_state::fdc_control_w(uint32_t data)
 {
 	// bits as in NetBSD's sys/arch/sun3/dev/fdreg.h:
-	//  0  terminal count, 1  eject (not emulated), 2  motor on,
+	//  0  terminal count, 1  eject, 2  motor on,
 	//  3  select drive 1, 4  select drive 0
 	if (m_fdc)
 	{
 		m_fdc->tc_w(BIT(data, 24));
 		floppy_image_device *const fdev = m_floppy_connector->get_device();
 		if (fdev)
+		{
 			fdev->mon_w(!(BIT(data, 26) && BIT(data, 28)));
+			if (BIT(data, 25) && BIT(data, 28) && fdev->exists())
+				fdev->unload();
+		}
 	}
 }
 
@@ -390,10 +405,27 @@ uint32_t sun3x_state::fdc_control_r()
 	return 0 << 24;
 }
 
+// The 3/80's 16 SIMM sockets are four banks of four, 16 MB apart.  1 MB SIMMs
+// make a bank of 4 MB, which repeats through its 16; PROM 3.0.2 and later
+// take banks of 4 MB SIMMs too.  The PROM finds a bank's size by where it
+// repeats, and expects an empty bank to read as ones without a bus error
+// (PROM 3.0.3, fefe9494).  That the larger banks go first is inferred.
+uint32_t *sun3x_state::ram_word(offs_t offset)
+{
+	unsigned const bank = offset >> 22;
+	if (!m_bank_size[bank])
+		return nullptr;
+	return reinterpret_cast<uint32_t *>(m_ram->pointer()) + m_bank_start[bank] + (offset & (m_bank_size[bank] - 1));
+}
+
+uint32_t sun3x_state::ram_r(offs_t offset)
+{
+	uint32_t const *const word = ram_word(offset);
+	return word ? *word : 0xffffffff;
+}
+
 void sun3x_state::ramwrite_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 {
-	uint32_t *pRAM = (uint32_t *)m_p_ram.target();
-
 	if (((m_memreg & 0xf0000000) == 0x70000000) &&
 		(m_irqctrl & 0x01000000) &&
 		!(m_bInBusErr))
@@ -441,7 +473,8 @@ void sun3x_state::ramwrite_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
 	}
 
-	COMBINE_DATA(&pRAM[offset]);
+	if (uint32_t *const word = ram_word(offset))
+		COMBINE_DATA(word);
 }
 
 uint32_t sun3x_state::enable_r()
@@ -480,6 +513,24 @@ void sun3x_state::diag_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	update_leds();
 }
 
+// The printer's acknowledge, while enabled in the control register, sets the
+// level 1 interrupt.  SunOS clears it by writing 0 to 6f000030 before it
+// sends the next character.
+void sun3x_state::lpt_irq_w(int state)
+{
+	if (state)
+	{
+		m_lpt_irq = true;
+		update_irq1_3();
+	}
+}
+
+void sun3x_state::lpt_irq_clear_w(uint8_t data)
+{
+	m_lpt_irq = false;
+	update_irq1_3();
+}
+
 uint32_t sun3x_state::printer_r()
 {
 	return m_printer;
@@ -513,12 +564,13 @@ void sun3x_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	update_irq5_7();
 }
 
-// Software interrupts last as long as their bits are set.  On the 3/80 SCSI
-// shares level 2 and Ethernet level 3 (NetBSD, sys/arch/sun3/conf/GENERIC3X).
+// Software interrupts last as long as their bits are set.  On the 3/80 the
+// printer shares level 1, SCSI level 2 and Ethernet level 3 (SunOS 4.1.1,
+// sys/sun3x/conf/GENERIC).
 void sun3x_state::update_irq1_3()
 {
 	bool const all = BIT(m_irqctrl, 24);
-	m_maincpu->set_input_line(M68K_IRQ_1, (all && BIT(m_irqctrl, 25)) ? ASSERT_LINE : CLEAR_LINE);
+	m_maincpu->set_input_line(M68K_IRQ_1, (all && (BIT(m_irqctrl, 25) || m_lpt_irq)) ? ASSERT_LINE : CLEAR_LINE);
 	m_maincpu->set_input_line(M68K_IRQ_2, (all && (BIT(m_irqctrl, 26) || m_scsi_irq)) ? ASSERT_LINE : CLEAR_LINE);
 	m_maincpu->set_input_line(M68K_IRQ_3, (all && (BIT(m_irqctrl, 27) || m_lance_irq)) ? ASSERT_LINE : CLEAR_LINE);
 }
@@ -781,6 +833,7 @@ void sun3x_state::machine_start()
 	save_item(NAME(m_scsi_irq));
 	save_item(NAME(m_lance_irq));
 	save_item(NAME(m_video_irq));
+	save_item(NAME(m_lpt_irq));
 	save_item(NAME(m_fdc_irq));
 	save_item(NAME(m_scc_irq));
 	save_item(NAME(m_fdc_vector));
@@ -790,14 +843,33 @@ void sun3x_state::machine_start()
 	save_item(NAME(m_rtc_irq));
 	save_item(NAME(m_clk5));
 	save_item(NAME(m_clk7));
+
+	if (m_ram)
+	{
+		// in words; reads go straight to the memory
+		uint32_t left = m_ram->size() / 4, start = 0;
+		for (unsigned bank = 0; bank < 4; bank++)
+		{
+			uint32_t const size = std::min<uint32_t>(left, (left > (4 - bank) * 0x100000) ? 0x400000 : 0x100000);
+			m_bank_size[bank] = size;
+			m_bank_start[bank] = start;
+			if (size)
+			{
+				offs_t const base = bank << 24;
+				m_maincpu->space(AS_PROGRAM).install_rom(base, base + size * 4 - 1, 0x00ffffff ^ (size * 4 - 1), m_ram->pointer() + start * 4);
+			}
+			start += size;
+			left -= size;
+		}
+	}
 }
 
 void sun3x_state::machine_reset()
 {
 	uint8_t* user1 = memregion("user1")->base();
 
-	if (m_p_ram)
-		memcpy((uint8_t*)m_p_ram.target(),user1,0x10000);
+	if (m_ram)
+		memcpy(m_ram->pointer(), user1, 0x10000);
 	else
 	{
 		// The CPU gets its reset vector from the PROM, which then runs at
@@ -818,6 +890,7 @@ void sun3x_state::machine_reset()
 	m_memerraddr = 0;
 	m_bInBusErr = false;
 	m_fdc_vector = 0;
+	m_lpt_irq = false;
 
 	m_ecc_control = 0;
 	m_ecc_irq = m_clk5 = m_clk7 = false;
@@ -903,6 +976,8 @@ void sun3x_state::sun3_80(machine_config &config)
 	m_lance->dma_in().set(FUNC(sun3x_state::lance_dma_r));
 	m_lance->dma_out().set(FUNC(sun3x_state::lance_dma_w));
 
+	PC_LPT(config, m_lpt).irq_handler().set(FUNC(sun3x_state::lpt_irq_w));
+
 	I82072(config, m_fdc, 24'000'000);
 	m_fdc->set_ready_line_connected(false);
 	m_fdc->intrq_wr_callback().set([this] (int state) { m_fdc_irq = state; update_irq6(); });
@@ -910,6 +985,8 @@ void sun3x_state::sun3_80(machine_config &config)
 
 	// the timekeeper has no interrupt output, so 3/80 includes a dedicated timer circuit
 	TIMER(config, "timer").configure_periodic(FUNC(sun3x_state::sun380_timer), attotime::from_hz(100));
+
+	RAM(config, m_ram).set_default_size("16M").set_extra_options("4M,8M,12M,40M");
 
 	// The frame buffer is a board on the P4 connector, at the 3/60's offsets
 	// (SunOS 4.1.1, sys/sun3x/conf/GENERIC).  The boards are Sun's for both
