@@ -494,7 +494,10 @@ void am9513_device::set_master_mode(u16 data)
 
 	// MM13: Data bus width
 	if (BIT(m_mmr, 13) != BIT(old_mmr, 13))
+	{
 		LOGMASKED(LOG_MODE, "Data Bus Width = %d-Bit\n", BIT(m_mmr, 13) ? 16 : 8);
+		init_gates();
+	}
 
 	// MM14: Data pointer sequencing
 	if (BIT(m_mmr, 14) != BIT(old_mmr, 14))
@@ -651,6 +654,7 @@ void am9513_device::set_counter_mode(int c, u16 data)
 	}
 
 	m_counter_mode[c] = data;
+	init_gates();
 }
 
 
@@ -778,7 +782,7 @@ void am9513_device::set_tc(int c, bool state)
 
 	// TC gating
 	if ((m_counter_mode[d] & 0xe000) == 0x2000)
-		gate_count(d, state && (bus_is_16_bit() || m_gate_alt[d]));
+		gate_count(d);
 }
 
 
@@ -1110,16 +1114,73 @@ void am9513_device::step_counter(int c, bool force_load)
 //**************************************************************************
 
 //-------------------------------------------------
+//  gate_level - return true if the gate selected
+//  for a counter is at its active level
+//-------------------------------------------------
+
+bool am9513_device::gate_level(int c) const
+{
+	bool state = false;
+	switch (m_counter_mode[c] & 0xe000)
+	{
+	case 0x0000:
+		// No gating, but in Modes S & V GATE N selects the reload source
+		state = (m_counter_mode[c] & 0x00c0) == 0x00c0 && m_gate[c];
+		break;
+
+	case 0x2000:
+		// TCN-1 (TC5 for Counter 1)
+		state = m_tc[(c + 4) % 5];
+		break;
+
+	case 0x4000:
+		// GATE N+1
+		state = m_gate[(c + 1) % 5];
+		break;
+
+	case 0x6000:
+		// GATE N-1
+		state = m_gate[(c + 4) % 5];
+		break;
+
+	case 0x8000:
+	case 0xc000:
+		// GATE N, active high level or rising edge
+		state = m_gate[c];
+		break;
+
+	case 0xa000:
+	case 0xe000:
+		// GATE N, active low level or falling edge
+		state = !m_gate[c];
+		break;
+	}
+
+	// GATE NA is ANDed with the selected gate after the polarity selection
+	return state && (bus_is_16_bit() || m_gate_alt[c]);
+}
+
+
+//-------------------------------------------------
+//  init_gates - find the gate states after a
+//  change of mode, which is not a gate edge
+//-------------------------------------------------
+
+void am9513_device::init_gates()
+{
+	for (int c = 0; c < 5; c++)
+		m_gate_active[c] = gate_level(c);
+}
+
+
+//-------------------------------------------------
 //  gate_count - track active gate state for each
 //  counter
 //-------------------------------------------------
 
-void am9513_device::gate_count(int c, bool state)
+void am9513_device::gate_count(int c)
 {
-	// Active low gating when CM15 = CM13 = 1
-	if ((m_counter_mode[c] & 0xa000) == 0xa000)
-		state = !state;
-
+	const bool state = gate_level(c);
 	if (m_gate_active[c] == state)
 		return;
 
@@ -1168,17 +1229,17 @@ void am9513_device::write_gate(int g, bool level)
 			count_edge(c);
 	}
 
-	// Check for selection of GATE n as control for same-numbered counter
-	if (BIT(m_counter_mode[g], 15))
-		gate_count(g, level && (bus_is_16_bit() || m_gate_alt[g]));
+	// Check for selection of GATE n as control (or Mode S & V reload source) for same-numbered counter
+	if (BIT(m_counter_mode[g], 15) || (m_counter_mode[g] & 0xe0c0) == 0x00c0)
+		gate_count(g);
 
 	// Check for selection of GATE n as control for previous counter
 	if ((m_counter_mode[(g + 4) % 5] & 0xe000) == 0x4000)
-		gate_count((g + 4) % 5, level && (bus_is_16_bit() || m_gate_alt[(g + 4) % 5]));
+		gate_count((g + 4) % 5);
 
 	// Check for selection of GATE n as control for next counter
 	if ((m_counter_mode[(g + 1) % 5] & 0xe000) == 0x6000)
-		gate_count((g + 1) % 5, level && (bus_is_16_bit() || m_gate_alt[(g + 1) % 5]));
+		gate_count((g + 1) % 5);
 
 	// Check for selection of GATE n as source for FOUT
 	if ((m_mmr & 0x00f0) >> 4 == (g + 6))
@@ -1204,28 +1265,7 @@ void am9513_device::write_gate_alt(int c, bool level)
 	sync();
 	m_gate_alt[c] = level;
 
-	switch (m_counter_mode[c] & 0xe000)
-	{
-	case 0x2000:
-		gate_count(c, level && m_tc[(c + 4) % 5]);
-		break;
-
-	case 0x4000:
-		gate_count((c + 1) % 5, level && m_gate[(c + 1) % 5]);
-		break;
-
-	case 0x6000:
-		gate_count((c + 4) % 5, level && m_gate[(c + 4) % 5]);
-		break;
-
-	case 0x8000:
-	case 0xa000:
-	case 0xc000:
-	case 0xe000:
-		gate_count(c, level && m_gate[c]);
-		break;
-	}
-
+	gate_count(c);
 	update_timer();
 }
 
@@ -1513,6 +1553,7 @@ void am9513_device::command_write(u8 data)
 		case 0xe7: case 0xef: // Clear/set MM13 (8-bit bus/16-bit bus)
 			LOGMASKED(LOG_MODE, "Data Bus Width = %d-Bit\n", BIT(data, 3) ? 16 : 8);
 			m_mmr = ((m_mmr & ~(1 << 13)) | BIT(data, 3) << 13);
+			init_gates();
 			break;
 		case 0xf1: // Step counter 1
 		case 0xf2: // Step counter 2
@@ -1752,8 +1793,9 @@ bool am9513_device::fout_used() const
 
 bool am9513_device::gate_used(int g) const
 {
-	// Gate for the same-numbered, previous or next counter
+	// Gate for the same-numbered, previous or next counter, or reload source in Modes S & V
 	if (BIT(m_counter_mode[g], 15)
+			|| (m_counter_mode[g] & 0xe0c0) == 0x00c0
 			|| (m_counter_mode[(g + 4) % 5] & 0xe000) == 0x4000
 			|| (m_counter_mode[(g + 1) % 5] & 0xe000) == 0x6000)
 		return true;

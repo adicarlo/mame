@@ -125,7 +125,9 @@ private:
 	void count_edge(int c);
 	bool reload_from_hold(int c) const;
 	void step_counter(int c, bool force_load);
-	void gate_count(int c, bool state);
+	bool gate_level(int c) const;
+	void init_gates();
+	void gate_count(int c);
 	void write_gate(int g, bool level);
 	void write_gate_alt(int c, bool level);
 	u16 internal_read() const;
