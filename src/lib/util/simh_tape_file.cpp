@@ -179,9 +179,15 @@ void simh_tape_file::write_byte_repeat(const osd::u64 pos, const osd::u8 data, c
 	osd::u8 tmp_buf[tmp_len];
 	memset(tmp_buf, data, std::min(len, tmp_len));
 	raw_seek(pos);
-	for (osd::u32 i = 0; i < len / tmp_len; i++)
-		raw_write(tmp_buf, tmp_len);
-	raw_write(tmp_buf, len % tmp_len);
+	// Write up to the next 4K boundary first, so the rest goes out in whole pages: a page written in two parts has to
+	// be read first, and for a file on a network that makes filling a long tape several times slower.
+	osd::u32 remain = len;
+	osd::u32 chunk = std::min<osd::u32>(remain, tmp_len - (pos % tmp_len));
+	while (remain) {
+		raw_write(tmp_buf, chunk);
+		remain -= chunk;
+		chunk = std::min(remain, tmp_len);
+	}
 	m_file_len = std::max<osd::u64>(m_file_len, pos + len);
 }
 
