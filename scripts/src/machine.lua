@@ -4751,6 +4751,18 @@ end
 
 ---------------------------------------------------
 --
+--@src/devices/machine/pertec_tape.h,MACHINES["PERTEC_TAPE"] = true
+---------------------------------------------------
+
+if MACHINES["PERTEC_TAPE"] then
+	files {
+		MAME_DIR .. "src/devices/machine/pertec_tape.cpp",
+		MAME_DIR .. "src/devices/machine/pertec_tape.h",
+	}
+end
+
+---------------------------------------------------
+--
 --@src/devices/machine/xylogics450.h,MACHINES["XYLOGICS450"] = true
 ---------------------------------------------------
 
