@@ -125,7 +125,7 @@ DEFINE_DEVICE_TYPE(MULTIBUS_3C400, multibus_3c400_device, "multibus_3c400", "3Co
 multibus_3c400_device::multibus_3c400_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, MULTIBUS_3C400, tag, owner, clock)
 	, device_multibus_interface(mconfig, *this)
-	, device_network_interface(mconfig, *this, 10'000'000 / 8)
+	, device_network_interface(mconfig, *this, 10) // Mbit/s
 	, m_config(*this, "CONFIG")
 	, m_installed(false)
 	, m_level(3)
