@@ -216,7 +216,7 @@ void multibus_sun1_device::device_add_mconfig(machine_config &config)
 
 	// default configuration (1=watchdog, 2=user, 3=refresh, 4=uarta, 5=uartb)
 	AM9513(config, m_stc);
-	m_stc->fout_cb().set(m_stc, FUNC(am9513_device::gate1_w));
+	m_stc->set_fout_gate(1);
 	m_stc->out1_cb().set(FUNC(multibus_sun1_device::watchdog_w));
 	m_stc->out2_cb().set(FUNC(multibus_sun1_device::irq_w<M68K_IRQ_6>));
 	m_stc->out3_cb().set(FUNC(multibus_sun1_device::irq_w<M68K_IRQ_7>));

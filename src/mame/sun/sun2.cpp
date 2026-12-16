@@ -1498,7 +1498,7 @@ void sun2_state::sun2vme(machine_config &config)
 	m_edlc->out_irq_cb().set(FUNC(sun2_state::ethernet_int_w));
 
 	am9513a_device &timer(AM9513A(config, "timer", 19.6608_MHz_XTAL / 4));
-	timer.fout_cb().set("timer", FUNC(am9513_device::gate1_w));
+	timer.set_fout_gate(1);
 	timer.out1_cb().set(FUNC(sun2_state::irq_w<7>));
 	timer.out2_cb().set("irq5", FUNC(input_merger_device::in_w<0>));
 	timer.out3_cb().set("irq5", FUNC(input_merger_device::in_w<1>));
@@ -1646,7 +1646,7 @@ void sun2_state::sun2mbus(machine_config &config)
 	//bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1024, 1061, 0, 1024);
 
 	am9513a_device &timer(AM9513A(config, "timer", 39.3216_MHz_XTAL / 8));
-	timer.fout_cb().set("timer", FUNC(am9513_device::gate1_w));
+	timer.set_fout_gate(1);
 	timer.out1_cb().set(FUNC(sun2_state::irq_w<7>));
 	timer.out2_cb().set("irq5", FUNC(input_merger_device::in_w<0>));
 	timer.out3_cb().set("irq5", FUNC(input_merger_device::in_w<1>));
