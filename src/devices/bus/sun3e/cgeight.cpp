@@ -14,6 +14,10 @@
  *             packed in a 32-bit register", blue in bits 23-16, green in
  *             15-8 and red in 7-0
  *   ff300000  P4 register (p4reg.h): 0x45, 24-bit color with overlay
+ *   ff300004  a register the headers don't have: the 3/80's PROM 3.0.3
+ *             (fefe6ac6) sets bit 31 before it loads the RAMDACs, and gives
+ *             the board up if nothing answers.  What it does isn't known;
+ *             it only holds its value here.
  *   ff308000  a PROM, 256 KB by the header.  No dump: nothing answers here.
  *   ff400000  overlay plane, 128 KB
  *   ff600000  enable plane, 128 KB
@@ -72,11 +76,13 @@ protected:
 		save_pointer(NAME(m_enable), PLANE_WORDS);
 		save_pointer(NAME(m_pixels), PIXEL_WORDS);
 		m_p4reg.save(*this);
+		save_item(NAME(m_control));
 
 		address_space &space = slot().space();
 		offs_t const base = slot().video_base();
 		space.install_readwrite_handler(base + 0x200000, base + 0x20000f, emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::dac_r)), emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::dac_w)));
 		space.install_readwrite_handler(base + 0x300000, base + 0x300003, emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::p4_r)), emu::rw_delegate(*this, FUNC(sun3_p4_cgeight_device::p4_w)));
+		space.install_ram(base + 0x300004, base + 0x300007, &m_control);
 		space.install_ram(base + 0x400000, base + 0x400000 + PLANE_WORDS * 4 - 1, m_overlay.get());
 		space.install_ram(base + 0x600000, base + 0x600000 + PLANE_WORDS * 4 - 1, m_enable.get());
 		space.install_ram(base + 0x800000, base + 0x800000 + PIXEL_WORDS * 4 - 1, m_pixels.get());
@@ -85,6 +91,7 @@ protected:
 	virtual void device_reset() override ATTR_COLD
 	{
 		m_p4reg.reset();
+		m_control = 0;
 	}
 
 private:
@@ -177,6 +184,7 @@ private:
 	required_device<screen_device> m_screen;
 
 	sun3_p4_register m_p4reg;
+	u32 m_control = 0;
 
 	std::unique_ptr<u32[]> m_overlay;
 	std::unique_ptr<u32[]> m_enable;
