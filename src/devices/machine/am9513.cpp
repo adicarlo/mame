@@ -782,6 +782,8 @@ void am9513_device::set_toggle(int c, bool state)
 
 void am9513_device::set_tc(int c, bool state)
 {
+	// TC stays active if the value reloaded at TC leads to another TC on the next count
+	const bool held = state && m_tc[c];
 	m_tc[c] = state;
 
 	// TC output is disabled when comparator is enabled
@@ -795,8 +797,8 @@ void am9513_device::set_tc(int c, bool state)
 			break;
 		case 0x0002:
 		case 0x0003: // SCP-300F sets this up; why?
-			// TC toggled output
-			if (!state)
+			// TC toggled output (toggles on every count if TC stays active)
+			if (!state || held)
 				set_toggle(c, !m_toggle[c]);
 			break;
 		case 0x0005:
@@ -805,6 +807,10 @@ void am9513_device::set_tc(int c, bool state)
 			break;
 		}
 	}
+
+	// No edge for the next counter
+	if (held)
+		return;
 
 	// TCn-1 = TC5 for Counter 1
 	int d = (c + 1) % 5;
