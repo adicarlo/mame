@@ -3024,6 +3024,9 @@ void i82072_device::device_start()
 void i82072_device::soft_reset()
 {
 	motorcfg = 0x60;
+	motor_off_counter = 0;
+	motor_on_counter = 0;
+	delayed_command = 0;
 
 	upd765_family_device::soft_reset();
 }

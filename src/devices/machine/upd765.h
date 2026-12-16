@@ -448,10 +448,10 @@ protected:
 	void motor_control(int fid, bool start_motor);
 
 private:
-	u8 motorcfg;
-	u8 motor_off_counter;
-	u8 motor_on_counter;
-	int delayed_command;
+	u8 motorcfg = 0;
+	u8 motor_off_counter = 0;
+	u8 motor_on_counter = 0;
+	int delayed_command = 0;
 };
 
 class fdc9266_device : public upd765_family_device {
