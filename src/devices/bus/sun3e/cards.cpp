@@ -7,6 +7,7 @@
 #include "bwtwo.h"
 #include "cgeight.h"
 #include "cgfour.h"
+#include "cgsix.h"
 #include "mem.h"
 
 void sun3e_pbus_cards(device_slot_interface &device)
@@ -26,4 +27,5 @@ void sun3_p4_cards(device_slot_interface &device)
 	device.option_add("bwtwo_hr", SUN3_P4_BWTWO_HR);
 	device.option_add("cgfour", SUN3_P4_CGFOUR);
 	device.option_add("cgeight", SUN3_P4_CGEIGHT);
+	device.option_add("cgsix", SUN3_P4_CGSIX);
 }
