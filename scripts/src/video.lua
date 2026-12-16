@@ -1736,6 +1736,18 @@ end
 
 --------------------------------------------------
 --
+--@src/devices/video/sun2_bw2.h,VIDEOS["SUN2_BW2"] = true
+--------------------------------------------------
+
+if VIDEOS["SUN2_BW2"] then
+	files {
+		MAME_DIR .. "src/devices/video/sun2_bw2.cpp",
+		MAME_DIR .. "src/devices/video/sun2_bw2.h",
+	}
+end
+
+--------------------------------------------------
+--
 --@src/devices/video/sun_bwtwo.h,VIDEOS["SUN_BWTWO"] = true
 --------------------------------------------------
 
