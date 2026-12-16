@@ -269,7 +269,8 @@ public:
 		m_diagsw(*this, "diagsw"),
 		m_j800(*this, "j800"),
 		m_fpu(*this, "fpu"),
-		m_bwtwo(*this, "bwtwo")
+		m_bwtwo(*this, "bwtwo"),
+		m_leds(*this, "led%u", 0U)
 	{ }
 
 	void sun3_75(machine_config &config);
@@ -285,6 +286,8 @@ public:
 protected:
 	virtual void machine_start() override ATTR_COLD;
 	virtual void machine_reset() override ATTR_COLD;
+
+	void update_leds();
 
 private:
 	required_device<m68000_musashi_device> m_maincpu;
@@ -309,6 +312,7 @@ private:
 	optional_ioport m_j800;                 // 3/E CPU board jumpers
 	optional_ioport m_fpu;                  // 3/50 68881 socket
 	optional_device<sun_bwtwo_device> m_bwtwo;
+	output_finder<8> m_leds;    // the CPU board's diagnostic LEDs, by register bit
 
 	uint32_t tl_mmu_r(offs_t offset, uint32_t mem_mask = ~0);
 	void tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
@@ -739,6 +743,7 @@ void sun3_state::tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 
 			case 7: // diagnostic reg
 				m_diag = data >> 24;
+				update_leds();
 				#if 0
 				osd_printf_info("sun3: CPU LEDs to %02x (PC=%x) => ", ((data>>24) & 0xff) ^ 0xff, m_maincpu->pc());
 				for (int i = 0; i < 8; i++)
@@ -1912,6 +1917,13 @@ static INPUT_PORTS_START( sun3_e )
 	PORT_CONFSETTING(0x01, "In (enabled)")
 INPUT_PORTS_END
 
+// a 0 in the diagnostic register lights the LED
+void sun3_state::update_leds()
+{
+	for (int i = 0; i < 8; i++)
+		m_leds[i] = BIT(~m_diag, i);
+}
+
 void sun3_state::machine_start()
 {
 	m_rom_ptr = (uint32_t *)m_rom->base();
@@ -2033,7 +2045,8 @@ void sun3_state::machine_reset()
 	m_enable = 0;
 	m_buserr = m_watchdog ? BE_WATCHDOG : 0;
 	m_watchdog = false;
-	m_diag = 1;
+	m_diag = 0; // lights all the LEDs (Sun-3 Architecture Manual 4.11)
+	update_leds();
 	m_dvma_enable = 0;
 	m_irqctrl = 0;
 	m_clk5 = m_clk7 = m_parity_irq = false;

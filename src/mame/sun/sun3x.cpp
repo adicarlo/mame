@@ -180,7 +180,8 @@ public:
 		m_fdc(*this, FDC_TAG),
 		m_floppy_connector(*this, FLOPPY_CONN_TAG),
 		m_p_ram(*this, "p_ram"),
-		m_bwtwo(*this, "bwtwo")
+		m_bwtwo(*this, "bwtwo"),
+		m_leds(*this, "led%u", 0U)
 	{ }
 
 	void sun3_80(machine_config &config);
@@ -198,8 +199,11 @@ private:
 	virtual void machine_start() override ATTR_COLD;
 	virtual void machine_reset() override ATTR_COLD;
 
+	void update_leds();
+
 	optional_shared_ptr<uint32_t> m_p_ram;
 	optional_device<sun_bwtwo_device> m_bwtwo;
+	output_finder<8> m_leds;    // the CPU board's diagnostic LEDs, by register bit
 
 	uint32_t enable_r();
 	void enable_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
@@ -471,6 +475,7 @@ void sun3x_state::diag_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 {
 //  printf("sun3x: %08x to diag (mask %08x)\n", data, mem_mask);
 	COMBINE_DATA(&m_diag);
+	update_leds();
 }
 
 uint32_t sun3x_state::printer_r()
@@ -745,6 +750,14 @@ static INPUT_PORTS_START( sun3x )
 INPUT_PORTS_END
 
 
+// The PROMs write the diagnostic register as a byte at 61000800; as on the
+// Sun-3, a 0 lights the LED.
+void sun3x_state::update_leds()
+{
+	for (int i = 0; i < 8; i++)
+		m_leds[i] = BIT(~m_diag, 24 + i);
+}
+
 void sun3x_state::machine_start()
 {
 	save_item(NAME(m_enable));
@@ -788,6 +801,7 @@ void sun3x_state::machine_reset()
 	m_enable = 0;
 	m_buserr = 0;
 	m_diag = 0;
+	update_leds();
 	m_printer = 0;
 	m_irqctrl = 0;
 	m_memreg = 0;
