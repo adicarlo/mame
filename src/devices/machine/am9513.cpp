@@ -29,16 +29,16 @@
 #include "emu.h"
 #include "am9513.h"
 
+#include "coreutil.h"
+
+#include <algorithm>
+
 #define LOG_MODE  (1U << 1)
 #define LOG_INPUT (1U << 2)
 #define LOG_TC    (1U << 3)
 //#define VERBOSE (LOG_GENERAL | LOG_MODE)
 
 #include "logmacro.h"
-
-#include "coreutil.h"
-
-#include <algorithm>
 
 
 //**************************************************************************
@@ -47,6 +47,41 @@
 
 DEFINE_DEVICE_TYPE(AM9513, am9513_device, "am9513", "Am9513 STC")
 DEFINE_DEVICE_TYPE(AM9513A, am9513a_device, "am9513a", "Am9513A STC")
+
+
+//**************************************************************************
+//  HELPERS
+//**************************************************************************
+
+namespace {
+
+// Returned by next_event when no edge will do more than change a count
+constexpr u64 NO_EVENT = ~u64(0);
+
+
+//-------------------------------------------------
+//  active_edges - number of rising or falling
+//  edges up to and including the given position
+//-------------------------------------------------
+
+constexpr u64 active_edges(u64 position, u32 scale, bool falling)
+{
+	// Odd edges are rising, even edges are falling
+	return (position / scale + (falling ? 0 : 1)) / 2;
+}
+
+
+//-------------------------------------------------
+//  is_bcd - return true if all four digits are
+//  decimal
+//-------------------------------------------------
+
+constexpr bool is_bcd(u16 data)
+{
+	return (data & 0x000f) < 0x000a && (data & 0x00f0) < 0x00a0 && (data & 0x0f00) < 0x0a00 && (data & 0xf000) < 0xa000;
+}
+
+} // anonymous namespace
 
 
 //**************************************************************************
@@ -218,18 +253,6 @@ u32 am9513_device::freq_scale(int f) const
 
 
 //-------------------------------------------------
-//  active_edges - number of rising or falling
-//  edges up to and including the given position
-//-------------------------------------------------
-
-static constexpr u64 active_edges(u64 position, u32 scale, bool falling)
-{
-	// Odd edges are rising, even edges are falling
-	return (position / scale + (falling ? 0 : 1)) / 2;
-}
-
-
-//-------------------------------------------------
 //  scaler_position - scaler position at a given
 //  time
 //-------------------------------------------------
@@ -256,11 +279,11 @@ u64 am9513_device::scaler_position(const attotime &time) const
 
 u64 am9513_device::next_event() const
 {
-	u64 next = ~u64(0);
+	u64 next = NO_EVENT;
 
 	for (int c = 0; c < 5; c++)
 	{
-		const int source = (m_counter_mode[c] >> 8) & 15;
+		const int source = BIT(m_counter_mode[c], 8, 4);
 		if (source >= 11 && count_enabled(c))
 		{
 			const u32 scale = freq_scale(source - 11);
@@ -270,10 +293,10 @@ u64 am9513_device::next_event() const
 		}
 	}
 
-	const int source = (m_mmr >> 4) & 15;
-	if ((source == 0 || source >= 11) && fout_used())
+	const int source = fout_source();
+	if (source >= 11 && fout_used())
 	{
-		const u32 scale = freq_scale(source == 0 ? 0 : source - 11);
+		const u32 scale = freq_scale(source - 11);
 		next = std::min(next, (m_scaler_position / scale + m_fout_counter) * scale);
 	}
 
@@ -290,7 +313,7 @@ void am9513_device::advance_scaler(u64 position)
 {
 	for (int c = 0; c < 5; c++)
 	{
-		const int source = (m_counter_mode[c] >> 8) & 15;
+		const int source = BIT(m_counter_mode[c], 8, 4);
 		if (source < 11 || !count_enabled(c))
 			continue;
 
@@ -304,22 +327,26 @@ void am9513_device::advance_scaler(u64 position)
 		if (BIT(m_counter_mode[c], 4))
 		{
 			const u32 count = bcd_2_dec(m_count[c]);
-			m_count[c] = dec_2_bcd((up ? count + edges : count + 10000 - edges) % 10000);
+			m_count[c] = dec_2_bcd((up ? (count + edges) : (count + 10000 - edges)) % 10000);
 		}
 		else
+		{
 			m_count[c] += up ? edges : -edges;
+		}
 	}
 
-	const int source = (m_mmr >> 4) & 15;
-	if (source == 0 || source >= 11)
+	const int source = fout_source();
+	if (source >= 11)
 	{
-		const u32 scale = freq_scale(source == 0 ? 0 : source - 11);
+		const u32 scale = freq_scale(source - 11);
 		const u64 edges = position / scale - m_scaler_position / scale;
 		if (edges < u64(m_fout_counter))
+		{
 			m_fout_counter -= edges;
+		}
 		else
 		{
-			// Nothing is using FOUT
+			// FOUT has changed, which is an event if anything uses it: only its state has to be kept
 			const u64 excess = edges - m_fout_counter;
 			const int divider = fout_divider();
 			if (!BIT(excess / divider, 0))
@@ -352,12 +379,12 @@ void am9513_device::scaler_edge()
 		const int source = f + 11;
 		for (int c = 0; c < 5; c++)
 		{
-			if ((m_counter_mode[c] & 0x0f00) >> 8 == source && BIT(m_counter_mode[c], 12) == !level)
+			if (BIT(m_counter_mode[c], 8, 4) == source && BIT(m_counter_mode[c], 12) == !level)
 				count_edge(c);
 		}
 
 		// FOUT Source = Fn
-		if ((m_mmr & 0x00f0) >> 4 == source || ((m_mmr & 0x00f0) == 0 && f == 0))
+		if (fout_source() == source)
 			fout_tick();
 	}
 }
@@ -398,14 +425,16 @@ void am9513_device::update_timer()
 	if (m_syncing)
 		return;
 
-	const u64 next = (m_scaler_rate != 0) ? next_event() : ~u64(0);
-	if (next == ~u64(0))
+	const u64 next = (m_scaler_rate != 0) ? next_event() : NO_EVENT;
+	if (next == NO_EVENT)
+	{
 		m_event_timer->adjust(attotime::never);
+	}
 	else
 	{
 		const attotime now = machine().time();
 		const attotime when = m_base_time + attotime::from_ticks(next - m_base_position, m_scaler_rate);
-		m_event_timer->adjust(when > now ? when - now : attotime::zero);
+		m_event_timer->adjust((when > now) ? (when - now) : attotime::zero);
 	}
 }
 
@@ -841,19 +870,8 @@ bool am9513_device::count_enabled(int c) const
 		return false;
 
 	// Modes B, E, H, K, N & Q: Count only during active gate level
-	const int gating = (m_counter_mode[c] >> 13) & 7;
+	const int gating = BIT(m_counter_mode[c], 13, 3);
 	return m_gate_active[c] || gating < 1 || gating > 5;
-}
-
-
-//-------------------------------------------------
-//  is_bcd - return true if all four digits are
-//  decimal
-//-------------------------------------------------
-
-static constexpr bool is_bcd(u16 data)
-{
-	return (data & 0x000f) < 0x000a && (data & 0x00f0) < 0x00a0 && (data & 0x0f00) < 0x0a00 && (data & 0xf000) < 0xa000;
 }
 
 
@@ -879,7 +897,7 @@ u32 am9513_device::edges_to_event(int c) const
 
 	const u32 modulus = bcd ? 10000 : 65536;
 	const u32 count = bcd ? bcd_2_dec(m_count[c]) : m_count[c];
-	u32 result = (up || count == 0) ? modulus - count : count;
+	u32 result = (up || count == 0) ? (modulus - count) : count;
 
 	if (compare)
 	{
@@ -890,7 +908,7 @@ u32 am9513_device::edges_to_event(int c) const
 			if (BIT(m_status, c + 1) == (output != 5))
 				return 1;
 
-			const u16 distance = up ? m_alarm[c] - m_count[c] : m_count[c] - m_alarm[c];
+			const u16 distance = up ? (m_alarm[c] - m_count[c]) : (m_count[c] - m_alarm[c]);
 			if (distance != 0)
 				result = std::min<u32>(result, distance);
 		}
@@ -1123,6 +1141,25 @@ void am9513_device::step_counter(int c, bool force_load)
 //**************************************************************************
 
 //-------------------------------------------------
+//  counter_uses_gate - return true if GATE g + 1
+//  is selected as the gate (or as the Mode S & V
+//  reload source select) for a counter
+//-------------------------------------------------
+
+bool am9513_device::counter_uses_gate(int c, int g) const
+{
+	if (g == c)
+		return BIT(m_counter_mode[c], 15) || (m_counter_mode[c] & 0xe0c0) == 0x00c0;
+	else if (g == (c + 1) % 5)
+		return (m_counter_mode[c] & 0xe000) == 0x4000;
+	else if (g == (c + 4) % 5)
+		return (m_counter_mode[c] & 0xe000) == 0x6000;
+	else
+		return false;
+}
+
+
+//-------------------------------------------------
 //  gate_level - return true if the gate selected
 //  for a counter is at its active level
 //-------------------------------------------------
@@ -1238,17 +1275,12 @@ void am9513_device::write_gate(int g, bool level)
 			count_edge(c);
 	}
 
-	// Check for selection of GATE n as control (or Mode S & V reload source) for same-numbered counter
-	if (BIT(m_counter_mode[g], 15) || (m_counter_mode[g] & 0xe0c0) == 0x00c0)
-		gate_count(g);
-
-	// Check for selection of GATE n as control for previous counter
-	if ((m_counter_mode[(g + 4) % 5] & 0xe000) == 0x4000)
-		gate_count((g + 4) % 5);
-
-	// Check for selection of GATE n as control for next counter
-	if ((m_counter_mode[(g + 1) % 5] & 0xe000) == 0x6000)
-		gate_count((g + 1) % 5);
+	// Check for selection of GATE n as control (or Mode S & V reload source) for any counter
+	for (int c = 0; c < 5; c++)
+	{
+		if (counter_uses_gate(c, g))
+			gate_count(c);
+	}
 
 	// Check for selection of GATE n as source for FOUT
 	if ((m_mmr & 0x00f0) >> 4 == (g + 6))
@@ -1770,13 +1802,25 @@ void am9513_device::fout_tick()
 
 
 //-------------------------------------------------
+//  fout_source - selected FOUT source, numbered
+//  as for the counters (zero also selects F1)
+//-------------------------------------------------
+
+int am9513_device::fout_source() const
+{
+	const int source = BIT(m_mmr, 4, 4);
+	return (source != 0) ? source : 11;
+}
+
+
+//-------------------------------------------------
 //  fout_divider - selected FOUT divider ratio
 //-------------------------------------------------
 
 int am9513_device::fout_divider() const
 {
-	const int divider = (m_mmr >> 8) & 15;
-	return divider != 0 ? divider : 16;
+	const int divider = BIT(m_mmr, 8, 4);
+	return (divider != 0) ? divider : 16;
 }
 
 
@@ -1802,18 +1846,10 @@ bool am9513_device::fout_used() const
 
 bool am9513_device::gate_used(int g) const
 {
-	// Gate for the same-numbered, previous or next counter, or reload source in Modes S & V
-	if (BIT(m_counter_mode[g], 15)
-			|| (m_counter_mode[g] & 0xe0c0) == 0x00c0
-			|| (m_counter_mode[(g + 4) % 5] & 0xe000) == 0x4000
-			|| (m_counter_mode[(g + 1) % 5] & 0xe000) == 0x6000)
-		return true;
-
-	// Source for any counter or FOUT
 	for (int c = 0; c < 5; c++)
 	{
-		if ((m_counter_mode[c] & 0x0f00) >> 8 == (g + 6))
+		if (counter_uses_gate(c, g) || BIT(m_counter_mode[c], 8, 4) == (g + 6))
 			return true;
 	}
-	return (m_mmr & 0x00f0) >> 4 == (g + 6);
+	return fout_source() == (g + 6);
 }

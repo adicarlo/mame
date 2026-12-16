@@ -125,6 +125,7 @@ private:
 	void count_edge(int c);
 	bool reload_from_hold(int c) const;
 	void step_counter(int c, bool force_load);
+	bool counter_uses_gate(int c, int g) const;
 	bool gate_level(int c) const;
 	void init_gates();
 	void gate_count(int c);
@@ -139,6 +140,7 @@ private:
 	u16 data_read();
 	void data_write(u16 data);
 	void fout_tick();
+	int fout_source() const;
 	int fout_divider() const;
 	bool fout_used() const;
 	bool gate_used(int g) const;
@@ -185,7 +187,7 @@ private:
 	bool m_syncing;
 
 	bool m_fout;
-	int m_fout_counter;
+	s32 m_fout_counter;
 };
 
 // ======================> am9513a_device
