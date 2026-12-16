@@ -441,6 +441,12 @@ void upd765_family_device::tc_w(bool _tc)
 		tc_done = true;
 		if(fifo_write)
 			disable_transfer();
+		else if((spec & SPEC_ND) && !(fifocfg & FIF_DIS)) {
+			// the controller stops sending data on terminal count, so what it
+			// read ahead into the FIFO never reaches the host
+			fifo_pos = 0;
+			disable_transfer();
+		}
 		tc = _tc;
 		if(cur_live.fi)
 			general_continue(*cur_live.fi);
