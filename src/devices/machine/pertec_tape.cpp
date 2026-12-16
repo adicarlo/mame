@@ -14,19 +14,31 @@
     word.  Data busy goes off at the end of the block and formatter busy when
     the tape has stopped.
 
-    The command lines (as the Ciprico Tapemaster firmware uses them):
+    The command lines (as the Ciprico Tapemaster firmware and the Xylogics
+    472 use them):
 
     none             read forward, or space if the data is ignored
+    ERASE            space forward
     REV              read reverse: the bytes come last first
+    REV ERASE        space reverse
+    WFM ERASE        search for the next filemark
+    REV WFM ERASE    search in reverse
     REV EDIT         the same, placing the head for an edit
     WRITE            write a block
     WRITE WFM        write a filemark
     WRITE ERASE      erase until last word
     WRITE ERASE WFM  erase a fixed length, 3.5 inches
+    all but REV      erase to the end of the tape
+
+    The rest select a density or speed or read sense data, differently from
+    one make to the next (Xylogics 472 User's Manual 166-018-001G, p.53-54).
+    This drive has one density and no sense data: it takes them and does
+    nothing.
 
     The image is a SIMH tape file.
 
-    The drive is a generic one at 1600 bpi and 75 inches a second.
+    The drive is a generic one at 1600 bpi and 75 inches a second, with a
+    2400 foot reel whose end of tape marker is 25 feet before the end.
     Inferred: the times (gap, start and stop, rewind), and that a filemark
     being written is also reported as it is read back.
 
@@ -50,6 +62,9 @@ constexpr int BPI = 1600;
 constexpr int IPS = 75;
 constexpr int REWIND_IPS = 200;
 
+constexpr u64 REEL = u64(2400) * 12 * BPI;
+constexpr u64 TRAILER = u64(25) * 12 * BPI;     // from the marker to the end
+
 attotime inches(double n) { return attotime::from_double(n / IPS); }
 
 } // anonymous namespace
@@ -66,6 +81,7 @@ pertec_tape_device::pertec_tape_device(machine_config const &mconfig, char const
 	, m_her_cb(*this)
 	, m_motion_timer(nullptr)
 	, m_rewind_timer(nullptr)
+	, m_eot(0)
 	, m_length(0)
 	, m_index(0)
 	, m_function(0)
@@ -108,10 +124,12 @@ void pertec_tape_device::device_reset()
 	m_enabled = false;
 }
 
-u64 pertec_tape_device::tape_capacity(u64 image_size) const
+u64 pertec_tape_device::tape_capacity(u64 image_size)
 {
 	// a 2400 foot reel, or a longer one if the image needs it
-	return std::max<u64>(u64(2400) * 12 * BPI, (image_size + 0x20000) & ~u64(1));
+	u64 const capacity = std::max<u64>(REEL, (image_size + TRAILER + 1) & ~u64(1));
+	m_eot = capacity - TRAILER;
+	return capacity;
 }
 
 int pertec_tape_device::load_point_r() const
@@ -122,7 +140,7 @@ int pertec_tape_device::load_point_r() const
 int pertec_tape_device::end_of_tape_r() const
 {
 	// an erase leaves the image at the end at once; the tape takes its time
-	return loaded() && m_state != STATE_ERASE && m_image->get_file()->is_ew();
+	return loaded() && m_state != STATE_ERASE && m_image->get_file()->get_pos() >= m_eot;
 }
 
 int pertec_tape_device::write_protect_r() const
@@ -187,6 +205,16 @@ void pertec_tape_device::go(u8 function)
 
 	LOG("command %02x at %u\n", function, m_image->get_file()->get_pos());
 	m_function = function;
+
+	bool const motion = (function & FN_WRITE) ? !(function & FN_REV)
+			: (function & (FN_EDIT | FN_ERASE)) != (FN_EDIT | FN_ERASE);
+	if (!motion)
+	{
+		m_state = STATE_GAP;
+		m_motion_timer->adjust(attotime::from_msec(1));
+		return;
+	}
+
 	m_state = STATE_START;
 
 	// the load point marker is some way before the first block
@@ -259,15 +287,25 @@ void pertec_tape_device::start_block()
 
 	if (!(m_function & FN_WRITE))
 	{
-		read_block();
+		if (m_function & FN_WFM)
+			search();
+		else
+			read_block();
 		return;
 	}
 
-	if (file.is_read_only() || (m_function & FN_EDIT))
+	bool const security_erase = (m_function & (FN_ERASE | FN_WFM | FN_EDIT)) == (FN_ERASE | FN_WFM | FN_EDIT);
+	if (file.is_read_only() || ((m_function & FN_EDIT) && !security_erase))
 	{
 		logerror("%s refused\n", (m_function & FN_EDIT) ? "edit" : "write to a protected tape");
 		pulse(m_her_cb);
 		finish(attotime::zero);
+	}
+	else if (security_erase)
+	{
+		double const left = std::max(0.0, (double(m_eot) + TRAILER - file.get_pos()) / BPI);
+		file.erase(true);
+		finish(inches(left));
 	}
 	else if ((m_function & (FN_ERASE | FN_WFM)) == (FN_ERASE | FN_WFM))
 		finish(inches(3.5));
@@ -290,6 +328,31 @@ void pertec_tape_device::start_block()
 		m_state = STATE_WRITE;
 		m_motion_timer->adjust(attotime::zero);
 	}
+}
+
+void pertec_tape_device::search()
+{
+	simh_tape_file &file = *m_image->get_file();
+	u64 const start = file.get_pos();
+	tape_status status;
+	try
+	{
+		status = ((m_function & FN_REV) ? file.space_filemarks_reverse(1) : file.space_filemarks(1)).first;
+	}
+	catch (std::runtime_error const &e)
+	{
+		logerror("bad tape image at %u: %s\n", file.get_pos(), e.what());
+		pulse(m_her_cb);
+		finish(attotime::zero);
+		return;
+	}
+
+	u64 const end = file.get_pos();
+	double const length = double(end > start ? end - start : start - end) / BPI;
+	LOG("searched from %u to %u\n", start, end);
+	if (status == tape_status::OK || status == tape_status::EW)
+		pulse(m_fmk_cb);
+	finish(inches(length + (status == tape_status::EOD ? 25 * 12 : 0)));
 }
 
 void pertec_tape_device::read_block()

@@ -67,12 +67,13 @@ private:
 	};
 
 	bool loaded() const { return m_image->get_file() != nullptr; }
-	u64 tape_capacity(u64 image_size) const;
+	u64 tape_capacity(u64 image_size);
 
 	TIMER_CALLBACK_MEMBER(motion);
 	TIMER_CALLBACK_MEMBER(rewound);
 	void start_block();
 	void read_block();
+	void search();
 	void write_byte();
 	void finish(attotime const &delay);
 	void pulse(devcb_write_line &cb);
@@ -89,6 +90,7 @@ private:
 	emu_timer *m_rewind_timer;
 
 	std::unique_ptr<u8 []> m_buffer;
+	u64 m_eot;          // where the end of tape marker is
 	u32 m_length;       // bytes in the block
 	u32 m_index;
 	u8 m_function;
