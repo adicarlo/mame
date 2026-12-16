@@ -73,7 +73,9 @@ icm7170_device::icm7170_device(const machine_config &mconfig, const char *tag, d
 		device_rtc_interface(mconfig, *this),
 		device_nvram_interface(mconfig, *this),
 		m_out_irq_cb(*this),
-		m_out_irq_state(false)
+		m_out_irq_state(false),
+		m_irq_mask(0),
+		m_irq_status(0)
 {
 }
 
@@ -90,6 +92,8 @@ void icm7170_device::device_start()
 	m_timer->enable(false);
 
 	save_item(NAME(m_regs));
+	save_item(NAME(m_irq_mask));
+	save_item(NAME(m_irq_status));
 	save_item(NAME(m_out_irq_state));
 }
 
