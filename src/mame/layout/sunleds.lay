@@ -104,11 +104,24 @@ disk, an unlit one a small dark ring.
 	<!-- in the order they have above the Type 4's keypad; the heading follows
 	     an LED only to know whether the keyboard is there -->
 	<group name="keyboard">
-		<element name="keyboard:~kbd~:led3" ref="keyboard"><bounds x="3" y="0" width="137" height="28" /></element>
-		<element name="keyboard:~kbd~:led3" ref="caps"><bounds x="0" y="36" width="140" height="40" /></element>
-		<element name="keyboard:~kbd~:led1" ref="compose"><bounds x="0" y="80" width="140" height="40" /></element>
-		<element name="keyboard:~kbd~:led2" ref="scroll"><bounds x="0" y="124" width="140" height="40" /></element>
-		<element name="keyboard:~kbd~:led0" ref="num"><bounds x="0" y="168" width="140" height="40" /></element>
+		<element name="~port~:~kbd~:led3" ref="keyboard"><bounds x="3" y="0" width="137" height="28" /></element>
+		<element name="~port~:~kbd~:led3" ref="caps"><bounds x="0" y="36" width="140" height="40" /></element>
+		<element name="~port~:~kbd~:led1" ref="compose"><bounds x="0" y="80" width="140" height="40" /></element>
+		<element name="~port~:~kbd~:led2" ref="scroll"><bounds x="0" y="124" width="140" height="40" /></element>
+		<element name="~port~:~kbd~:led0" ref="num"><bounds x="0" y="168" width="140" height="40" /></element>
+	</group>
+
+	<group name="keyboards">
+		<param name="kbd" value="type4hle" />
+		<group ref="keyboard"><bounds x="0" y="0" width="140" height="208" /></group>
+		<param name="kbd" value="type5hle" />
+		<group ref="keyboard"><bounds x="0" y="0" width="140" height="208" /></group>
+		<param name="kbd" value="type5gbhle" />
+		<group ref="keyboard"><bounds x="0" y="0" width="140" height="208" /></group>
+		<param name="kbd" value="type5sehle" />
+		<group ref="keyboard"><bounds x="0" y="0" width="140" height="208" /></group>
+		<param name="kbd" value="type5jphle" />
+		<group ref="keyboard"><bounds x="0" y="0" width="140" height="208" /></group>
 	</group>
 
 	<view name="Screen and LEDs">
@@ -117,15 +130,10 @@ disk, an unlit one a small dark ring.
 		<element ref="strip"><bounds x="0" y="0" width="160" height="~scr0height~" /></element>
 		<element ref="cpu"><bounds x="13" y="24" width="137" height="28" /></element>
 		<group ref="cpu_~deviceshortname~"><bounds x="10" y="60" width="140" height="348" /></group>
-		<param name="kbd" value="type4hle" />
-		<group ref="keyboard"><bounds x="10" y="450" width="140" height="208" /></group>
-		<param name="kbd" value="type5hle" />
-		<group ref="keyboard"><bounds x="10" y="450" width="140" height="208" /></group>
-		<param name="kbd" value="type5gbhle" />
-		<group ref="keyboard"><bounds x="10" y="450" width="140" height="208" /></group>
-		<param name="kbd" value="type5sehle" />
-		<group ref="keyboard"><bounds x="10" y="450" width="140" height="208" /></group>
-		<param name="kbd" value="type5jphle" />
-		<group ref="keyboard"><bounds x="10" y="450" width="140" height="208" /></group>
+		<param name="port" value="keyboard" />
+		<group ref="keyboards"><bounds x="10" y="450" width="140" height="208" /></group>
+		<!-- the 2/120's is on the video board -->
+		<param name="port" value="slot6:video:keyboard" />
+		<group ref="keyboards"><bounds x="10" y="450" width="140" height="208" /></group>
 	</view>
 </mamelayout>

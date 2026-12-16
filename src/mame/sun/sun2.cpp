@@ -127,6 +127,7 @@ How the architecture works:
 
 #include "bus/multibus/3c400.h"
 #include "bus/multibus/multibus.h"
+#include "bus/multibus/sun2_video.h"
 #include "bus/multibus/sun_sc.h"
 #include "bus/multibus/tapemaster.h"
 #include "bus/multibus/xylogics.h"
@@ -143,10 +144,7 @@ How the architecture works:
 #include "machine/mm58167.h"
 #include "machine/ram.h"
 #include "machine/z80scc.h"
-
-#include "screen.h"
-
-#include "endianness.h"
+#include "video/sun2_bw2.h"
 
 //#define VERBOSE 1
 #include "logmacro.h"
@@ -195,7 +193,8 @@ public:
 		, m_edlc(*this, "edlc")
 		, m_vme(*this, "vme")
 		, m_multibus(*this, "multibus")
-		, m_bw2_vram(*this, "bw2_vram")
+		, m_bw2(*this, "bw2")
+		, m_video_slot(*this, "slot6")
 		, m_leds(*this, "led%u", 0U)
 	{ }
 
@@ -212,7 +211,8 @@ private:
 	optional_device<i82586_device> m_edlc;
 	optional_device<vme_bus_device> m_vme;
 	optional_device<multibus_device> m_multibus;
-	optional_shared_ptr<uint16_t> m_bw2_vram;
+	optional_device<sun2_bw2_device> m_bw2;             // the 2/50's frame buffer
+	optional_device<multibus_slot_device> m_video_slot; // the 2/120's and 2/170's video board
 	output_finder<8> m_leds;    // the CPU board's diagnostic LEDs, by register bit
 
 	virtual void machine_start() override ATTR_COLD;
@@ -224,9 +224,6 @@ private:
 	void mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
 	uint16_t tl_mmu_r(uint8_t fc, offs_t offset, uint16_t mem_mask);
 	void tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem_mask);
-	uint16_t video_ctrl_r();
-	void video_vblank_w(int state);
-	void video_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
 	uint16_t ram_r(offs_t offset, uint16_t mem_mask = ~0);
 	void ram_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
 	uint8_t ethernet_r();
@@ -274,10 +271,7 @@ private:
 	void vmetype2space_vme_map(address_map &map) ATTR_COLD;
 	void vmetype3space_vme_map(address_map &map) ATTR_COLD;
 
-	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
-
 	void mbustype0space_map(address_map &map) ATTR_COLD;
-	void mbustype0space_video_map(address_map &map) ATTR_COLD;
 	void mbustype1space_map(address_map &map) ATTR_COLD;
 	void mbustype2space_map(address_map &map) ATTR_COLD;
 	void mbustype3space_map(address_map &map) ATTR_COLD;
@@ -299,8 +293,8 @@ private:
 	std::unique_ptr<uint16_t []> m_main_ram; // the CPU board's memory, then the expansion board's
 	std::unique_ptr<uint8_t []> m_parity_bad; // per RAM word: bit 0 the low byte holds wrong parity, bit 1 the high byte
 	uint8_t m_parerr;           // the parity error flip-flops, as bus error register bits
-	uint16_t m_bw2_ctrl;
-	bool m_video_irq;           // the video interrupt flip-flop
+	multibus_sun2_video_device *m_video = nullptr;
+	sun2_bw2_device *m_fb = nullptr; // the frame buffer, wherever it is
 	uint8_t m_ethernet_status;
 	bool m_ethernet_err;        // a bus error on an 82586 cycle, until its reset
 
@@ -366,12 +360,10 @@ void sun2_state::ram_w(offs_t offset, uint16_t data, uint16_t mem_mask)
 		m_parity_bad[offset] = (m_parity_bad[offset] & ~written) | (BIT(m_sysenable, 0) ? 0 : written);
 	}
 
-	// Copy mode (Architecture Manual 6.2; 2/50 schematic sheet 16, U1623):
-	// with COPYEN set, a write whose A17-A22 match the register's base
-	// field, A23 being 0, also goes to the frame buffer at the same
-	// offset in its 128K.
-	if (BIT(m_bw2_ctrl, 14) && (offset >> 16) == BIT(m_bw2_ctrl, 1, 6))
-		COMBINE_DATA(&m_bw2_vram[offset & 0xffff]);
+	// copy mode: the frame buffer watches the writes to main memory
+	// (Architecture Manual 6.2; 2/50 schematic sheet 16, U1623)
+	if (m_fb)
+		m_fb->copy_w(offset, data, mem_mask);
 }
 
 uint16_t sun2_state::mmu_r(offs_t offset, uint16_t mem_mask)
@@ -645,45 +637,6 @@ void sun2_state::tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem
 	}
 
 	logerror("sun2: Unmapped write %04x (FC %d, mask %04x, PC=%x) to %08x\n", data, fc, mem_mask, m_maincpu->pc(), offset<<1);
-}
-
-// BW2 video control
-/*
-    Video interrupt (Architecture Manual 6.3; 2/50 Engineering Manual
-    3.16.14).  A flip-flop is set at the start of vertical blanking while
-    INTEN (bit 13) is set; it reads back as bit 12 and requests level 4.
-    Clearing INTEN clears it.
-
-    The register (2/50 schematic sheet 16, U1610-U1613): bit 15 display
-    enable, 14 copy enable, 13 interrupt enable, 12 interrupt pending,
-    11-8 sense jumpers J1600, 6-1 copy base (A22-A17).  Bits 7 and 0 read
-    as 0.  A sense bit reads 0 with its jumper fitted, and all four are
-    fitted as shipped (Engineering Manual 2.7.1).  The 2/120 video board's
-    register is taken to be the same.
-*/
-uint16_t sun2_state::video_ctrl_r()
-{
-	return (m_bw2_ctrl & 0xe07e) | (m_video_irq ? 0x1000 : 0);
-}
-
-void sun2_state::video_vblank_w(int state)
-{
-	if (state && BIT(m_bw2_ctrl, 13) && !m_video_irq)
-	{
-		m_video_irq = true;
-		set_irq(4, true);
-	}
-}
-
-void sun2_state::video_ctrl_w(offs_t offset, uint16_t data, uint16_t mem_mask)
-{
-	LOG("sun2: BW2: %x to video_ctrl\n", data);
-	COMBINE_DATA(&m_bw2_ctrl);
-	if (!BIT(m_bw2_ctrl, 13) && m_video_irq)
-	{
-		m_video_irq = false;
-		set_irq(4, false);
-	}
 }
 
 // 82586 Ethernet Data Link Controller interface
@@ -1056,8 +1009,8 @@ void sun2_state::vmetype0space_map(address_map &map)
 // type 1 device space
 void sun2_state::vmetype1space_map(address_map &map)
 {
-	map(0x000000, 0x01ffff).ram().share(m_bw2_vram);
-	map(0x020000, 0x020001).mirror(0x01fffe).rw(FUNC(sun2_state::video_ctrl_r), FUNC(sun2_state::video_ctrl_w)); // A17 alone selects it (schematic sheet 16)
+	// 000000-01ffff: the frame buffer (machine_start)
+	map(0x020000, 0x020001).mirror(0x01fffe).rw(m_bw2, FUNC(sun2_bw2_device::ctrl_r), FUNC(sun2_bw2_device::ctrl_w)); // A17 alone selects it (schematic sheet 16)
 	map(0x7f0000, 0x7f07ff).rom().region("bootprom", 0);    // uses MMU loophole to read 32k from a 2k window
 	map(0x7f0800, 0x7f0800).mirror(0x7fe).rw(FUNC(sun2_state::ethernet_r), FUNC(sun2_state::ethernet_w)).cswidth(16);
 	// 7f1000-7f17ff: AM9518 encryption processor
@@ -1099,27 +1052,12 @@ void sun2_state::vmetype3space_vme_map(address_map &map)
     Type 0 device space: the private P2 bus.  Nothing on it has to answer:
     P2.WAIT- has a pull-up on the CPU board, so a cycle to an empty address
     ends normally (800-1185-01 schematic sheet 1, S105 and U111).  Inferred:
-    the undriven data lines read as ones, which is also good parity.
+    the undriven data lines read as ones, which is also good parity.  The
+    video board adds itself in machine_start.
 */
 void sun2_state::mbustype0space_map(address_map &map)
 {
 	map(0x000000, 0x7fffff).rw(FUNC(sun2_state::ram_r), FUNC(sun2_state::ram_w));
-}
-
-// and with the video board fitted
-void sun2_state::mbustype0space_video_map(address_map &map)
-{
-	map(0x000000, 0x6fffff).rw(FUNC(sun2_state::ram_r), FUNC(sun2_state::ram_w));
-	// the video board (800-1187-01 section 2): frame buffer, the keyboard
-	// (channel A) and mouse (channel B) SCC on the high byte, control
-	// register.  The SCC fills 0x780000-0x7807ff and the register
-	// 0x781800-0x781fff (figure 2-1)
-	map(0x700000, 0x71ffff).ram().share("bw2_vram");
-	map(0x780000, 0x780000).mirror(0x0007f8).rw(SCC1_TAG, FUNC(z80scc_device::cb_r), FUNC(z80scc_device::cb_w));
-	map(0x780002, 0x780002).mirror(0x0007f8).rw(SCC1_TAG, FUNC(z80scc_device::db_r), FUNC(z80scc_device::db_w));
-	map(0x780004, 0x780004).mirror(0x0007f8).rw(SCC1_TAG, FUNC(z80scc_device::ca_r), FUNC(z80scc_device::ca_w));
-	map(0x780006, 0x780006).mirror(0x0007f8).rw(SCC1_TAG, FUNC(z80scc_device::da_r), FUNC(z80scc_device::da_w));
-	map(0x781800, 0x781801).mirror(0x0007fe).rw(FUNC(sun2_state::video_ctrl_r), FUNC(sun2_state::video_ctrl_w));
 }
 
 // type 1 device space
@@ -1252,8 +1190,8 @@ static void sun2_multibus_cards(device_slot_interface &device)
 }
 
 /*
-    The Multibus card cages.  The CPU, memory and video boards are part of
-    the machine here; the machines' slots are for the rest.
+    The Multibus card cages.  The CPU and memory boards are part of the
+    machine here; the machines' slots are for the rest.
     INTn reaches the 68010 as level n, autovectored (800-1184-01 1.2,
     Architecture Manual 4.6.3); INT0 is not used.
 */
@@ -1267,39 +1205,6 @@ void sun2_state::multibus(machine_config &config)
 	m_multibus->int_callback<5>().set(FUNC(sun2_state::mbus_irq_w<5>));
 	m_multibus->int_callback<6>().set(FUNC(sun2_state::mbus_irq_w<6>));
 	m_multibus->int_callback<7>().set(FUNC(sun2_state::mbus_irq_w<7>));
-}
-
-uint32_t sun2_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
-{
-	// a set bit is a black pixel, as on every Sun monochrome frame buffer
-	static const uint32_t palette[2] = { 0xffffff, 0 };
-	auto const vram = util::big_endian_cast<uint8_t const>(m_bw2_vram.target());
-
-	if (!BIT(m_bw2_ctrl, 15))
-	{
-		bitmap.fill(0, cliprect); // the beam is off
-		return 0;
-	}
-
-	for (int y = 0; y < 900; y++)
-	{
-		uint32_t *scanline = &bitmap.pix(y);
-		for (int x = 0; x < 1152/8; x++)
-		{
-			uint8_t const pixels = vram[(y * (1152 / 8)) + x];
-
-			*scanline++ = palette[BIT(pixels, 7)];
-			*scanline++ = palette[BIT(pixels, 6)];
-			*scanline++ = palette[BIT(pixels, 5)];
-			*scanline++ = palette[BIT(pixels, 4)];
-			*scanline++ = palette[BIT(pixels, 3)];
-			*scanline++ = palette[BIT(pixels, 2)];
-			*scanline++ = palette[BIT(pixels, 1)];
-			*scanline++ = palette[BIT(pixels, 0)];
-		}
-	}
-
-	return 0;
 }
 
 /* Input ports */
@@ -1335,8 +1240,7 @@ void sun2_state::machine_start()
 
 	// Both channels of the keyboard and mouse SCC have CTS- and DCD-
 	// grounded, so they read as asserted (2/50 schematic sheet 6, U600 pins
-	// 18, 19, 22 and 21; the 2/120 video board's U1902 is wired the same).
-	// SYNC- is not connected.
+	// 18, 19, 22 and 21).  SYNC- is not connected.
 	if (z80scc_device *const scc1 = subdevice<z80scc_device>(SCC1_TAG))
 	{
 		scc1->ctsa_w(0);
@@ -1345,8 +1249,20 @@ void sun2_state::machine_start()
 		scc1->dcdb_w(0);
 	}
 
-	m_bw2_ctrl = 0;
-	m_video_irq = false;
+	if (m_bw2.found())
+	{
+		m_fb = m_bw2;
+		m_type1space->space(AS_PROGRAM).install_ram(0x000000, 0x01ffff, m_bw2->vram());
+	}
+	else if (m_video_slot.found())
+	{
+		m_video = dynamic_cast<multibus_sun2_video_device *>(m_video_slot->get_card_device());
+		if (m_video)
+		{
+			m_fb = &m_video->bw2();
+			m_video->p2_install(m_type0space->space(AS_PROGRAM));
+		}
+	}
 
 	m_ethernet_status = 0;
 	m_ethernet_err = false;
@@ -1377,8 +1293,6 @@ void sun2_state::machine_start()
 	save_item(NAME(m_segmap));
 	save_item(NAME(m_pagemap));
 	save_item(NAME(m_parerr));
-	save_item(NAME(m_bw2_ctrl));
-	save_item(NAME(m_video_irq));
 	save_item(NAME(m_ethernet_status));
 	save_item(NAME(m_ethernet_err));
 	save_item(NAME(m_fc));
@@ -1445,14 +1359,17 @@ void sun2_state::reset_bus()
 	}
 	for (multibus_slot_device &slot : device_type_enumerator<multibus_slot_device>(*this))
 	{
-		if (slot.get_card_device())
-			slot.get_card_device()->reset();
+		device_t *const card = slot.get_card_device();
+		if (card && card == m_video)
+			m_video->init(); // not the keyboard and mouse plugged into it
+		else if (card)
+			card->reset();
 	}
 }
 
 // The watchdog: a 68010 halted by a double bus fault is reset as at
 // power-on (Architecture Manual 4.6.1; 2/50 Engineering Manual 3.7.1).  The
-// timer and the SCCs have no reset input and carry on as they were
+// timer and the CPU board's SCCs have no reset input and carry on as they were
 // (Architecture Manual 6.6 to 6.8).  The PROM counts on that: it does not set
 // up the console's serial port again.
 void sun2_state::cpu_halt_w(int state)
@@ -1485,13 +1402,13 @@ void sun2_state::reset_board()
 {
 	m_watchdog = false;
 
-	// P2.INIT- clears the video control register (2/50 schematic sheet 16)
-	m_bw2_ctrl = 0;
-	m_video_irq = false;
+	// P2.INIT- clears the 2/50's video control register (schematic sheet 16)
+	if (m_bw2.found())
+		m_bw2->init();
 	m_diagreg = 0;
 	update_leds();
 	m_sysenable = 0;
-	set_irq(4, false);
+	update_irqs();
 	m_parerr = 0;
 	m_maincpu->set_emmu_enable(true);
 
@@ -1521,11 +1438,8 @@ void sun2_state::sun2vme(machine_config &config)
 	// MMU Type 3 device space
 	ADDRESS_MAP_BANK(config, "type3").set_map(&sun2_state::vmetype3space_map).set_options(ENDIANNESS_BIG, 16, 32, 0x1000000);
 
-	screen_device &bwtwo(SCREEN(config, "bwtwo"));
-	bwtwo.set_screen_update(FUNC(sun2_state::bw2_update));
-	bwtwo.screen_vblank().set(FUNC(sun2_state::video_vblank_w));
-	bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
-	bwtwo.set_physical_aspect(1152, 900);   // square pixels
+	SUN2_BW2(config, m_bw2, 100_MHz_XTAL);
+	m_bw2->irq_cb().set(FUNC(sun2_state::irq_w<4>));
 	config.set_default_layout(layout_sunleds);
 
 	I82586(config, m_edlc, 16_MHz_XTAL / 2);
@@ -1562,7 +1476,7 @@ void sun2_state::sun2vme(machine_config &config)
 */
 void sun2_state::serial_ports(machine_config &config)
 {
-	// level 6 is shared with the keyboard and mouse SCC
+	// level 6 is shared with the 2/50's keyboard and mouse SCC
 	INPUT_MERGER_ANY_HIGH(config, "irq6").output_handler().set(FUNC(sun2_state::irq_w<6>));
 
 	scc8530_device &scc2(*subdevice<scc8530_device>(SCC2_TAG));
@@ -1592,8 +1506,8 @@ void sun2_state::serial_ports(machine_config &config)
 }
 
 // The keyboard and mouse SCC: channel A is the keyboard, channel B the
-// mouse (2/50 Field Service Manual; 2/120 video board manual).  It shares
-// level 6 with the serial port SCC.
+// mouse (2/50 Field Service Manual).  It shares level 6 with the serial port
+// SCC.
 void sun2_state::keyboard_mouse(machine_config &config)
 {
 	scc8530_device &scc1(*subdevice<scc8530_device>(SCC1_TAG));
@@ -1692,28 +1606,27 @@ void sun2_state::sun2mbus(machine_config &config)
 	multibus(config);
 }
 
+// The video board works only in a slot with the private P2 bus.  Slot 6 is its
+// usual place in both card cages (Cardcage Slot Assignments, Sep 88, tables 4-2
+// and 4-4).
+static void sun2_video_cards(device_slot_interface &device)
+{
+	device.option_add("video", MULTIBUS_SUN2_VIDEO);
+}
+
 // 2/120: nine Multibus slots, the CPU, memory and video boards in three of
-// them (2/120 Backplane Engineering Manual 800-1184-01)
+// them (2/120 Backplane Engineering Manual 800-1184-01).  Slots 1 to 4 here are
+// the ones for other cards, not Sun's numbers.
 void sun2_state::sun2_120(machine_config &config)
 {
 	sun2mbus(config);
-	subdevice<address_map_bank_device>("type0")->set_map(&sun2_state::mbustype0space_video_map);
-
-	screen_device &bwtwo(SCREEN(config, "bwtwo"));
-	bwtwo.set_screen_update(FUNC(sun2_state::bw2_update));
-	bwtwo.screen_vblank().set(FUNC(sun2_state::video_vblank_w));
-	bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
-	bwtwo.set_physical_aspect(1152, 900);   // square pixels
 	config.set_default_layout(layout_sunleds);
-	//bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1024, 1061, 0, 1024);
-
-	SCC8530(config, SCC1_TAG, 39.3216_MHz_XTAL / 8);
-	keyboard_mouse(config);
 
 	MULTIBUS_SLOT(config, "slot1", m_multibus, sun2_multibus_cards, nullptr, false);
 	MULTIBUS_SLOT(config, "slot2", m_multibus, sun2_multibus_cards, nullptr, false);
 	MULTIBUS_SLOT(config, "slot3", m_multibus, sun2_multibus_cards, nullptr, false);
 	MULTIBUS_SLOT(config, "slot4", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, m_video_slot, m_multibus, sun2_video_cards, "video", false);
 }
 
 // SunOS uses 7 data bits and even parity on its console.  The PROM sends
@@ -1728,8 +1641,9 @@ DEVICE_INPUT_DEFAULTS_END
     and Maintenance manual 800-1110-01, 7.1.2).  The CPU board is in slot 1
     and memory in slots 2 to 5.  The standard machine has 2 MB, and a P2
     terminator board in slot 6 in place of the video board, so the console
-    is a terminal on serial port A.  The slots here are the other nine, by
-    Sun's numbers.
+    is a terminal on serial port A.  With the video board ("-slot6 video")
+    the console is the screen and keyboard, as on the 2/120.  The slot
+    numbers are Sun's.
 */
 void sun2_state::sun2_170(machine_config &config)
 {
@@ -1739,6 +1653,7 @@ void sun2_state::sun2_170(machine_config &config)
 	rs232a.set_default_option("terminal");
 	rs232a.set_option_device_input_defaults("terminal", DEVICE_INPUT_DEFAULTS_NAME(sun2_170_terminal));
 
+	MULTIBUS_SLOT(config, m_video_slot, m_multibus, sun2_video_cards, nullptr, false);
 	MULTIBUS_SLOT(config, "slot7", m_multibus, sun2_multibus_cards, nullptr, false);
 	MULTIBUS_SLOT(config, "slot8", m_multibus, sun2_multibus_cards, nullptr, false);
 	MULTIBUS_SLOT(config, "slot9", m_multibus, sun2_multibus_cards, nullptr, false);
