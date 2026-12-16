@@ -97,16 +97,16 @@ void multibus_xylogics450_device::io_map(address_map &map)
 	map(0x0, 0x5).rw(FUNC(multibus_xylogics450_device::reg_r), FUNC(multibus_xylogics450_device::reg_w));
 }
 
-bool multibus_xylogics450_device::dma_read(u32 a, u16 &data)
+bool multibus_xylogics450_device::dma_read(u32 a, u16 &data, u16 mem_mask)
 {
-	auto const [d, flags] = m_mem.read_word_flags(a);
+	auto const [d, flags] = m_mem.read_word_flags(a, mem_mask);
 	data = d;
 	return !(flags & multibus_device::FLAG_UNMAPPED);
 }
 
-bool multibus_xylogics450_device::dma_write(u32 a, u16 data)
+bool multibus_xylogics450_device::dma_write(u32 a, u16 data, u16 mem_mask)
 {
-	return !(m_mem.write_word_flags(a, data) & multibus_device::FLAG_UNMAPPED);
+	return !(m_mem.write_word_flags(a, data, mem_mask) & multibus_device::FLAG_UNMAPPED);
 }
 
 void multibus_xylogics450_device::irq_out(bool state)

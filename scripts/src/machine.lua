@@ -4775,6 +4775,18 @@ end
 
 ---------------------------------------------------
 --
+--@src/devices/machine/xylogics_iopb.h,MACHINES["XYLOGICS_IOPB"] = true
+---------------------------------------------------
+
+if MACHINES["XYLOGICS_IOPB"] then
+	files {
+		MAME_DIR .. "src/devices/machine/xylogics_iopb.cpp",
+		MAME_DIR .. "src/devices/machine/xylogics_iopb.h",
+	}
+end
+
+---------------------------------------------------
+--
 --@src/devices/machine/mm58174.h,MACHINES["MM58174"] = true
 ---------------------------------------------------
 

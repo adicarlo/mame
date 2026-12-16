@@ -97,17 +97,17 @@ void vme_xylogics451_device::reg_map(address_map &map)
 		NAME([this] (offs_t offset, u8 data) { reg_w(offset ^ 1, data); }));
 }
 
-bool vme_xylogics451_device::dma_read(u32 a, u16 &data)
+bool vme_xylogics451_device::dma_read(u32 a, u16 &data, u16 mem_mask)
 {
 	m_berr = false;
-	data = vme_read16<vme::AM_3d>((a & 0x00ffffff) >> 1, 0xffff);
+	data = vme_read16<vme::AM_3d>((a & 0x00ffffff) >> 1, mem_mask);
 	return !m_berr;
 }
 
-bool vme_xylogics451_device::dma_write(u32 a, u16 data)
+bool vme_xylogics451_device::dma_write(u32 a, u16 data, u16 mem_mask)
 {
 	m_berr = false;
-	vme_write16<vme::AM_3d>((a & 0x00ffffff) >> 1, data, 0xffff);
+	vme_write16<vme::AM_3d>((a & 0x00ffffff) >> 1, data, mem_mask);
 	return !m_berr;
 }
 

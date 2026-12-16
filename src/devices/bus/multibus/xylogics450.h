@@ -21,8 +21,8 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
-	virtual bool dma_read(u32 a, u16 &data) override;
-	virtual bool dma_write(u32 a, u16 data) override;
+	virtual bool dma_read(u32 a, u16 &data, u16 mem_mask) override;
+	virtual bool dma_write(u32 a, u16 data, u16 mem_mask) override;
 	virtual void irq_out(bool state) override;
 
 private:
