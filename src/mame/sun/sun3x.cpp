@@ -190,6 +190,8 @@ public:
 	void sun3_460(machine_config &config);
 
 private:
+	void serial(machine_config &config) ATTR_COLD;
+
 	required_device<cpu_device> m_maincpu;
 	required_device<z80scc_device> m_scc1;
 	required_device<z80scc_device> m_scc2;
@@ -522,8 +524,7 @@ void sun3x_state::update_irq1_3()
 	m_maincpu->set_input_line(M68K_IRQ_3, (all && (BIT(m_irqctrl, 27) || m_lance_irq)) ? ASSERT_LINE : CLEAR_LINE);
 }
 
-// 3/80 only: the two 8530s and the floppy controller.  Nothing connects these
-// on the 3/460 yet.
+// the two 8530s, and the 3/80's floppy controller
 void sun3x_state::update_irq6()
 {
 	m_maincpu->set_input_line(M68K_IRQ_6, (BIT(m_irqctrl, 24) && (m_scc_irq || m_fdc_irq)) ? ASSERT_LINE : CLEAR_LINE);
@@ -828,15 +829,10 @@ static void sun_floppies(device_slot_interface &device)
 	device.option_add("35hd", FLOPPY_35_HD);
 }
 
-void sun3x_state::sun3_80(machine_config &config)
+// the keyboard and mouse on one 8530 and ttya and ttyb on the other, the same
+// on both boards
+void sun3x_state::serial(machine_config &config)
 {
-	/* basic machine hardware */
-	M68030(config, m_maincpu, 20000000);
-	m_maincpu->set_addrmap(AS_PROGRAM, &sun3x_state::sun3_80_mem);
-	m_maincpu->set_addrmap(m68000_base_device::AS_CPU_SPACE, &sun3x_state::sun3_80_cpu_space_map);
-
-	M48T02(config, TIMEKEEPER_TAG);
-
 	SCC8530(config, m_scc1, 4.9152_MHz_XTAL);
 	m_scc1->out_int_callback().set([this] (int state) { m_scc_irq = (m_scc_irq & ~0x01) | (state ? 0x01 : 0x00); update_irq6(); });
 	m_scc1->out_txda_callback().set(KEYBOARD_TAG, FUNC(sun_keyboard_port_device::write_txd));
@@ -859,6 +855,18 @@ void sun3x_state::sun3_80(machine_config &config)
 	rs232b.rxd_handler().set(m_scc2, FUNC(z80scc_device::rxb_w));
 	rs232b.dcd_handler().set(m_scc2, FUNC(z80scc_device::dcdb_w));
 	rs232b.cts_handler().set(m_scc2, FUNC(z80scc_device::ctsb_w));
+}
+
+void sun3x_state::sun3_80(machine_config &config)
+{
+	/* basic machine hardware */
+	M68030(config, m_maincpu, 20000000);
+	m_maincpu->set_addrmap(AS_PROGRAM, &sun3x_state::sun3_80_mem);
+	m_maincpu->set_addrmap(m68000_base_device::AS_CPU_SPACE, &sun3x_state::sun3_80_cpu_space_map);
+
+	M48T02(config, TIMEKEEPER_TAG);
+
+	serial(config);
 
 	auto &scsi(NSCSI_BUS(config, "scsibus"));
 	NSCSI_CONNECTOR(config, "scsibus:0", sun_scsi_devices, "harddisk"); // the PROM's and SunOS's sd0
@@ -946,20 +954,7 @@ void sun3x_state::sun3_460(machine_config &config)
 	ICM7170(config, "rtc", 32768).irq().set(FUNC(sun3x_state::rtc_irq_w));
 	subdevice<icm7170_device>("rtc")->set_epoch(1968);   // Sun counts the year register from 1968
 
-	SCC8530(config, m_scc1, 4.9152_MHz_XTAL);
-	SCC8530(config, m_scc2, 4.9152_MHz_XTAL);
-	m_scc2->out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
-	m_scc2->out_txdb_callback().set(RS232B_TAG, FUNC(rs232_port_device::write_txd));
-
-	rs232_port_device &rs232a(RS232_PORT(config, RS232A_TAG, default_rs232_devices, nullptr));
-	rs232a.rxd_handler().set(m_scc2, FUNC(z80scc_device::rxa_w));
-	rs232a.dcd_handler().set(m_scc2, FUNC(z80scc_device::dcda_w));
-	rs232a.cts_handler().set(m_scc2, FUNC(z80scc_device::ctsa_w));
-
-	rs232_port_device &rs232b(RS232_PORT(config, RS232B_TAG, default_rs232_devices, nullptr));
-	rs232b.rxd_handler().set(m_scc2, FUNC(z80scc_device::rxb_w));
-	rs232b.dcd_handler().set(m_scc2, FUNC(z80scc_device::dcdb_w));
-	rs232b.cts_handler().set(m_scc2, FUNC(z80scc_device::ctsb_w));
+	serial(config);
 }
 
 /* ROM definition */
