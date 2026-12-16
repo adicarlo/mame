@@ -2033,7 +2033,8 @@ void m68000_musashi_device::restart_this_instruction()
 
 u16 m68000_musashi_device::get_fc() const noexcept
 {
-	return m_mmu_tmp_fc;
+	// the MMU reads and updates its translation tables as supervisor data
+	return m_mmu_tablewalk ? FUNCTION_CODE_SUPERVISOR_DATA : m_mmu_tmp_fc;
 }
 
 /****************************************************************************
@@ -2746,6 +2747,7 @@ void m68000_musashi_device::clear_all()
 	m_mmu_tmp_fc = 0;
 	m_mmu_tmp_rw = 0;
 	m_mmu_tmp_buserror_address = 0;
+	m_mmu_tablewalk = false;
 	m_mmu_tmp_buserror_occurred = false;
 	m_mmu_tmp_buserror_atc = false;
 	m_restart_instruction = false;
