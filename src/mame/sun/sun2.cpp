@@ -531,21 +531,9 @@ void sun2_state::tl_mmu_w(uint8_t fc, offs_t offset, uint16_t data, uint16_t mem
 
 				case 5:
 					// XOR to match Table 2-1 in the 2/50 Field Service Manual
-					osd_printf_info("sun2: CPU LEDs to %02x (PC=%x) => ", (data & 0xff) ^ 0xff, m_maincpu->pc());
+					LOG("sun2: CPU LEDs to %02x (PC=%x)\n", (data & 0xff) ^ 0xff, m_maincpu->pc());
 					m_diagreg = data & 0xff;
 					update_leds();
-					for (int i = 0; i < 8; i++)
-					{
-						if (m_diagreg & (1<<(7-i)))
-						{
-							osd_printf_info("*");
-						}
-						else
-						{
-							osd_printf_info("O");
-						}
-					}
-					osd_printf_info("\n");
 					return;
 
 				case 6:
