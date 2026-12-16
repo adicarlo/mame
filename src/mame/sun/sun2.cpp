@@ -34,6 +34,9 @@
         Chassis type:   rackmount
         Bus:            Multibus (15 slots)
         Notes:          Rackmount version of 2/120, with more slots.
+                        Standard without the video board, so without
+                        monitor, keyboard and mouse; the console is
+                        serial port A.
 
     2/50
         Processor(s):   68010 @ 10MHz
@@ -196,7 +199,8 @@ public:
 		, m_leds(*this, "led%u", 0U)
 	{ }
 
-	void sun2mbus(machine_config &config);
+	void sun2_120(machine_config &config);
+	void sun2_170(machine_config &config);
 	void sun2vme(machine_config &config);
 	void sun2_50(machine_config &config);
 
@@ -208,7 +212,7 @@ private:
 	optional_device<i82586_device> m_edlc;
 	optional_device<vme_bus_device> m_vme;
 	optional_device<multibus_device> m_multibus;
-	required_shared_ptr<uint16_t> m_bw2_vram;
+	optional_shared_ptr<uint16_t> m_bw2_vram;
 	output_finder<8> m_leds;    // the CPU board's diagnostic LEDs, by register bit
 
 	virtual void machine_start() override ATTR_COLD;
@@ -251,6 +255,7 @@ private:
 	uint16_t mbus_master(int spacenum, offs_t addr, uint16_t data, uint16_t mem_mask, bool write);
 	uint16_t mbus_slave_r(offs_t offset, uint16_t mem_mask = ~0);
 	void mbus_slave_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
+	void sun2mbus(machine_config &config) ATTR_COLD;
 	void multibus(machine_config &config) ATTR_COLD;
 	bool parity_abort(uint32_t pte, uint8_t fc);
 	bool page_fault(uint32_t pte, uint8_t fc, bool write);
@@ -272,6 +277,7 @@ private:
 	uint32_t bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 
 	void mbustype0space_map(address_map &map) ATTR_COLD;
+	void mbustype0space_video_map(address_map &map) ATTR_COLD;
 	void mbustype1space_map(address_map &map) ATTR_COLD;
 	void mbustype2space_map(address_map &map) ATTR_COLD;
 	void mbustype3space_map(address_map &map) ATTR_COLD;
@@ -1089,8 +1095,19 @@ void sun2_state::vmetype3space_vme_map(address_map &map)
 }
 
 // Multibus memory spaces
-// type 0 device space
+/*
+    Type 0 device space: the private P2 bus.  Nothing on it has to answer:
+    P2.WAIT- has a pull-up on the CPU board, so a cycle to an empty address
+    ends normally (800-1185-01 schematic sheet 1, S105 and U111).  Inferred:
+    the undriven data lines read as ones, which is also good parity.
+*/
 void sun2_state::mbustype0space_map(address_map &map)
+{
+	map(0x000000, 0x7fffff).rw(FUNC(sun2_state::ram_r), FUNC(sun2_state::ram_w));
+}
+
+// and with the video board fitted
+void sun2_state::mbustype0space_video_map(address_map &map)
 {
 	map(0x000000, 0x6fffff).rw(FUNC(sun2_state::ram_r), FUNC(sun2_state::ram_w));
 	// the video board (800-1187-01 section 2): frame buffer, the keyboard
@@ -1235,9 +1252,8 @@ static void sun2_multibus_cards(device_slot_interface &device)
 }
 
 /*
-    The 2/120's card cage: nine Multibus slots, the CPU, memory and video
-    boards in three of them (2/120 Backplane Engineering Manual 800-1184-01).
-    Those are part of the machine here; the slots below are for the rest.
+    The Multibus card cages.  The CPU, memory and video boards are part of
+    the machine here; the machines' slots are for the rest.
     INTn reaches the 68010 as level n, autovectored (800-1184-01 1.2,
     Architecture Manual 4.6.3); INT0 is not used.
 */
@@ -1251,11 +1267,6 @@ void sun2_state::multibus(machine_config &config)
 	m_multibus->int_callback<5>().set(FUNC(sun2_state::mbus_irq_w<5>));
 	m_multibus->int_callback<6>().set(FUNC(sun2_state::mbus_irq_w<6>));
 	m_multibus->int_callback<7>().set(FUNC(sun2_state::mbus_irq_w<7>));
-
-	MULTIBUS_SLOT(config, "slot1", m_multibus, sun2_multibus_cards, nullptr, false);
-	MULTIBUS_SLOT(config, "slot2", m_multibus, sun2_multibus_cards, nullptr, false);
-	MULTIBUS_SLOT(config, "slot3", m_multibus, sun2_multibus_cards, nullptr, false);
-	MULTIBUS_SLOT(config, "slot4", m_multibus, sun2_multibus_cards, nullptr, false);
 }
 
 uint32_t sun2_state::bw2_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
@@ -1326,11 +1337,13 @@ void sun2_state::machine_start()
 	// grounded, so they read as asserted (2/50 schematic sheet 6, U600 pins
 	// 18, 19, 22 and 21; the 2/120 video board's U1902 is wired the same).
 	// SYNC- is not connected.
-	z80scc_device &scc1(*subdevice<z80scc_device>(SCC1_TAG));
-	scc1.ctsa_w(0);
-	scc1.dcda_w(0);
-	scc1.ctsb_w(0);
-	scc1.dcdb_w(0);
+	if (z80scc_device *const scc1 = subdevice<z80scc_device>(SCC1_TAG))
+	{
+		scc1->ctsa_w(0);
+		scc1->dcda_w(0);
+		scc1->ctsb_w(0);
+		scc1->dcdb_w(0);
+	}
 
 	m_bw2_ctrl = 0;
 	m_video_irq = false;
@@ -1549,6 +1562,9 @@ void sun2_state::sun2vme(machine_config &config)
 */
 void sun2_state::serial_ports(machine_config &config)
 {
+	// level 6 is shared with the keyboard and mouse SCC
+	INPUT_MERGER_ANY_HIGH(config, "irq6").output_handler().set(FUNC(sun2_state::irq_w<6>));
+
 	scc8530_device &scc2(*subdevice<scc8530_device>(SCC2_TAG));
 	scc2.out_int_callback().set("irq6", FUNC(input_merger_device::in_w<1>));
 	scc2.out_txda_callback().set(RS232A_TAG, FUNC(rs232_port_device::write_txd));
@@ -1580,8 +1596,6 @@ void sun2_state::serial_ports(machine_config &config)
 // level 6 with the serial port SCC.
 void sun2_state::keyboard_mouse(machine_config &config)
 {
-	INPUT_MERGER_ANY_HIGH(config, "irq6").output_handler().set(FUNC(sun2_state::irq_w<6>));
-
 	scc8530_device &scc1(*subdevice<scc8530_device>(SCC1_TAG));
 	scc1.out_int_callback().set("irq6", FUNC(input_merger_device::in_w<0>));
 	scc1.out_txda_callback().set(KEYBOARD_TAG, FUNC(sun_keyboard_port_device::write_txd));
@@ -1634,6 +1648,7 @@ void sun2_state::sun2_50(machine_config &config)
 	VME_SLOT(config, "vme:slot2", sun2_50_slot2_cards, nullptr, false);
 }
 
+// what the 2/120 and 2/170 have in common
 void sun2_state::sun2mbus(machine_config &config)
 {
 	/* basic machine hardware */
@@ -1659,14 +1674,6 @@ void sun2_state::sun2mbus(machine_config &config)
 	// MMU Type 3 device space
 	ADDRESS_MAP_BANK(config, "type3").set_map(&sun2_state::mbustype3space_map).set_options(ENDIANNESS_BIG, 16, 32, 0x1000000);
 
-	screen_device &bwtwo(SCREEN(config, "bwtwo"));
-	bwtwo.set_screen_update(FUNC(sun2_state::bw2_update));
-	bwtwo.screen_vblank().set(FUNC(sun2_state::video_vblank_w));
-	bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
-	bwtwo.set_physical_aspect(1152, 900);   // square pixels
-	config.set_default_layout(layout_sunleds);
-	//bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1024, 1061, 0, 1024);
-
 	am9513a_device &timer(AM9513A(config, "timer", 39.3216_MHz_XTAL / 8));
 	timer.set_fout_gate(1);
 	timer.out1_cb().set(FUNC(sun2_state::irq_w<7>));
@@ -1677,15 +1684,61 @@ void sun2_state::sun2mbus(machine_config &config)
 
 	INPUT_MERGER_ANY_HIGH(config, "irq5").output_handler().set(FUNC(sun2_state::irq_w<5>)); // 74LS05 open collectors
 
-	SCC8530(config, SCC1_TAG, 39.3216_MHz_XTAL / 8);
 	SCC8530(config, SCC2_TAG, 39.3216_MHz_XTAL / 8);
 	serial_ports(config);
-
-	keyboard_mouse(config);
 
 	MM58167(config, "rtc", 32.768_kHz_XTAL);
 
 	multibus(config);
+}
+
+// 2/120: nine Multibus slots, the CPU, memory and video boards in three of
+// them (2/120 Backplane Engineering Manual 800-1184-01)
+void sun2_state::sun2_120(machine_config &config)
+{
+	sun2mbus(config);
+	subdevice<address_map_bank_device>("type0")->set_map(&sun2_state::mbustype0space_video_map);
+
+	screen_device &bwtwo(SCREEN(config, "bwtwo"));
+	bwtwo.set_screen_update(FUNC(sun2_state::bw2_update));
+	bwtwo.screen_vblank().set(FUNC(sun2_state::video_vblank_w));
+	bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
+	bwtwo.set_physical_aspect(1152, 900);   // square pixels
+	config.set_default_layout(layout_sunleds);
+	//bwtwo.set_raw(100_MHz_XTAL, 1600, 0, 1024, 1061, 0, 1024);
+
+	SCC8530(config, SCC1_TAG, 39.3216_MHz_XTAL / 8);
+	keyboard_mouse(config);
+
+	MULTIBUS_SLOT(config, "slot1", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot2", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot3", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot4", m_multibus, sun2_multibus_cards, nullptr, false);
+}
+
+/*
+    2/170: the 2/120's boards in a 15-slot rackmount card cage (Installation
+    and Maintenance manual 800-1110-01, 7.1.2).  The CPU board is in slot 1
+    and memory in slots 2 to 5.  The standard machine has 2 MB, and a P2
+    terminator board in slot 6 in place of the video board, so the console
+    is a terminal on serial port A.  The slots here are the other nine, by
+    Sun's numbers.
+*/
+void sun2_state::sun2_170(machine_config &config)
+{
+	sun2mbus(config);
+
+	subdevice<rs232_port_device>(RS232A_TAG)->set_default_option("terminal");
+
+	MULTIBUS_SLOT(config, "slot7", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot8", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot9", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot10", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot11", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot12", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot13", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot14", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot15", m_multibus, sun2_multibus_cards, nullptr, false);
 }
 
 /* ROM definition */
@@ -1723,6 +1776,11 @@ ROM_START( sun2_120 ) // ROMs are located on the '501-1007' CPU PCB at locations
 	ROM_LOAD("sun2120-idprom.bin", 0x000000, 0x000020, CRC(eec8cd1d) SHA1(6a78dc0ea6f9cc7687cffea754d65864fb751ebf))
 ROM_END
 
+// The same CPU board, and Sun lists one ID PROM part for both (Field Engineer
+// Handbook 800-4006-04).  No dump from a 2/170 is known, so the 2/120 one
+// stands in.
+#define rom_sun2_170 rom_sun2_120
+
 ROM_START( sun2_50 )
 	// J600 is set to 1-2 and 5-6 for 27128 EPROMs, 3-4 and 5-6 for 27256s and 3-4 and 7-8 for 27512s
 	ROM_REGION16_BE(0x10000, "bootprom", ROMREGION_ERASEFF)
@@ -1745,6 +1803,7 @@ ROM_END
 
 /* Driver */
 
-//    YEAR  NAME      PARENT  COMPAT  MACHINE   INPUT  CLASS       INIT        COMPANY             FULLNAME     FLAGS
-COMP( 1984, sun2_50,  0,      0,      sun2_50,  sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/50",  MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
-COMP( 1984, sun2_120, 0,      0,      sun2mbus, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/120", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
+//    YEAR  NAME      PARENT    COMPAT  MACHINE   INPUT  CLASS       INIT        COMPANY             FULLNAME     FLAGS
+COMP( 1984, sun2_50,  0,        0,      sun2_50,  sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/50",  MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
+COMP( 1984, sun2_120, 0,        0,      sun2_120, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/120", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
+COMP( 1984, sun2_170, sun2_120, 0,      sun2_170, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/170", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
