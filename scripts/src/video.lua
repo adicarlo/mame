@@ -1748,6 +1748,18 @@ end
 
 --------------------------------------------------
 --
+--@src/devices/video/sungx.h,VIDEOS["SUNGX"] = true
+--------------------------------------------------
+
+if VIDEOS["SUNGX"] then
+	files {
+		MAME_DIR .. "src/devices/video/sungx.cpp",
+		MAME_DIR .. "src/devices/video/sungx.h",
+	}
+end
+
+--------------------------------------------------
+--
 --@src/devices/video/t6963c.h,VIDEOS["T6963C"] = true
 --------------------------------------------------
 
