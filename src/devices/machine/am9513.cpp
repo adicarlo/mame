@@ -954,9 +954,9 @@ bool am9513_device::reload_from_hold(int c) const
 	else if ((m_counter_mode[c] & 0x00c0) == 0x00c0)
 		return m_gate_active[c];
 
-	// Modes G, H, I, J, K & L: Alternating reload
+	// Modes G, H, I, J, K & L: Alternating reload, from the hold register on the first TC after arming
 	else if ((m_counter_mode[c] & 0x00c0) == 0x0040)
-		return m_alternate_count[c];
+		return !m_alternate_count[c];
 
 	else
 		return false;
@@ -1116,7 +1116,9 @@ void am9513_device::step_counter(int c, bool force_load)
 		// Load if requested
 		if (force_load)
 		{
-			m_count[c] = reload_from_hold(c) ? m_counter_hold[c] : m_counter_load[c];
+			// A disarmed counter is loaded from the load register, except in Modes S & V
+			const bool from_hold = reload_from_hold(c) && (m_counter_armed[c] || (m_counter_mode[c] & 0x00c0) == 0x00c0);
+			m_count[c] = from_hold ? m_counter_hold[c] : m_counter_load[c];
 			LOG("Counter %d: %u loaded\n", c + 1, m_count[c]);
 		}
 	}
