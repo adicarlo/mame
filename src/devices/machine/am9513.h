@@ -140,6 +140,7 @@ private:
 	u16 data_read();
 	void data_write(u16 data);
 	void fout_tick();
+	void write_fout(bool state);
 	int fout_source() const;
 	int fout_divider() const;
 	bool fout_used() const;
@@ -186,6 +187,7 @@ private:
 	attotime m_base_time;
 	bool m_syncing;
 
+	bool m_driving_fout;
 	bool m_fout;
 	s32 m_fout_counter;
 };

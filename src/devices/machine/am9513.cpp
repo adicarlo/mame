@@ -128,6 +128,7 @@ void am9513_device::device_start()
 	m_base_position = 0;
 	m_base_time = attotime::zero;
 	m_syncing = false;
+	m_driving_fout = false;
 	m_fout = true;
 	m_fout_counter = 16;
 	std::fill(std::begin(m_count), std::end(m_count), 0);
@@ -537,6 +538,10 @@ void am9513_device::set_master_mode(u16 data)
 	// MM15: Scaler ratio control
 	if (BIT(m_mmr, 15) != BIT(old_mmr, 15))
 		LOGMASKED(LOG_MODE, "%s Frequency Division\n", BIT(m_mmr, 15) ? "BCD" : "Binary");
+
+	// FOUT is low while its gate is off
+	if (BIT(m_mmr, 12) != BIT(old_mmr, 12) && m_fout)
+		write_fout(!BIT(m_mmr, 12));
 }
 
 
@@ -1588,8 +1593,7 @@ void am9513_device::command_write(u8 data)
 			set_toggle((data & 7) - 1, BIT(data, 3));
 			break;
 		case 0xe6: case 0xee: // Clear/set MM12 (FOUT gate on/FOUT gate off)
-			LOGMASKED(LOG_MODE, "FOUT: Gate %s\n", BIT(data, 3) ? "Off" : "On");
-			m_mmr = ((m_mmr & ~(1 << 12)) | BIT(data, 3) << 12);
+			set_master_mode((m_mmr & ~(1 << 12)) | BIT(data, 3) << 12);
 			break;
 		case 0xe7: case 0xef: // Clear/set MM13 (8-bit bus/16-bit bus)
 			LOGMASKED(LOG_MODE, "Data Bus Width = %d-Bit\n", BIT(data, 3) ? 16 : 8);
@@ -1780,24 +1784,36 @@ void am9513_device::write16(offs_t offset, u16 data)
 
 void am9513_device::fout_tick()
 {
+	// If FOUT is wired to its own source, do not let it oscillate
+	if (m_driving_fout)
+		return;
+
 	--m_fout_counter;
 	if (m_fout_counter > 0)
 		return;
 
-	// Toggle the output
-	m_fout = !m_fout;
-
-	// Check whether the FOUT gate is on
-	if (!BIT(m_mmr, 12))
-	{
-		if (!m_fout_cb.isunset())
-			m_fout_cb(m_fout);
-		if (m_fout_gate >= 0)
-			write_gate(m_fout_gate, m_fout);
-	}
-
 	// Reload the counter
 	m_fout_counter = fout_divider();
+
+	// Toggle the output if the FOUT gate is on
+	m_fout = !m_fout;
+	if (!BIT(m_mmr, 12))
+		write_fout(m_fout);
+}
+
+
+//-------------------------------------------------
+//  write_fout - drive the FOUT pin
+//-------------------------------------------------
+
+void am9513_device::write_fout(bool state)
+{
+	m_driving_fout = true;
+	if (!m_fout_cb.isunset())
+		m_fout_cb(state);
+	if (m_fout_gate >= 0)
+		write_gate(m_fout_gate, state);
+	m_driving_fout = false;
 }
 
 
