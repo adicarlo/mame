@@ -39,10 +39,12 @@ void device_network_interface::interface_post_load()
 {
 	if (!m_dev)
 		m_poll_timer->reset();
-	else if (!m_loopback_control && !m_recv_timer->enabled())
-		start_net_device();
-	else
+	else if (m_loopback_control || m_recv_timer->enabled())
 		stop_net_device();
+	else if (m_poll_timer->remaining().is_never())
+		start_net_device(); // saved without a network device
+	else
+		m_dev->start(); // the poll timer carries on from where it was saved
 }
 
 int device_network_interface::send(u8 *buf, int len, int fcs)
