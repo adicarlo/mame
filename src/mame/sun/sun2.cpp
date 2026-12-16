@@ -1716,6 +1716,13 @@ void sun2_state::sun2_120(machine_config &config)
 	MULTIBUS_SLOT(config, "slot4", m_multibus, sun2_multibus_cards, nullptr, false);
 }
 
+// SunOS uses 7 data bits and even parity on its console.  The PROM sends
+// eight bits with the top one clear, which shows the same.
+static DEVICE_INPUT_DEFAULTS_START(sun2_170_terminal)
+	DEVICE_INPUT_DEFAULTS("RS232_DATABITS", 0xff, RS232_DATABITS_7)
+	DEVICE_INPUT_DEFAULTS("RS232_PARITY", 0xff, RS232_PARITY_EVEN)
+DEVICE_INPUT_DEFAULTS_END
+
 /*
     2/170: the 2/120's boards in a 15-slot rackmount card cage (Installation
     and Maintenance manual 800-1110-01, 7.1.2).  The CPU board is in slot 1
@@ -1728,7 +1735,9 @@ void sun2_state::sun2_170(machine_config &config)
 {
 	sun2mbus(config);
 
-	subdevice<rs232_port_device>(RS232A_TAG)->set_default_option("terminal");
+	rs232_port_device &rs232a(*subdevice<rs232_port_device>(RS232A_TAG));
+	rs232a.set_default_option("terminal");
+	rs232a.set_option_device_input_defaults("terminal", DEVICE_INPUT_DEFAULTS_NAME(sun2_170_terminal));
 
 	MULTIBUS_SLOT(config, "slot7", m_multibus, sun2_multibus_cards, nullptr, false);
 	MULTIBUS_SLOT(config, "slot8", m_multibus, sun2_multibus_cards, nullptr, false);
