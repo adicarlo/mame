@@ -153,6 +153,8 @@ void hle_device_base::device_start()
 	save_item(NAME(m_y_delta));
 	save_item(NAME(m_x_val));
 	save_item(NAME(m_y_val));
+	save_item(NAME(m_btn_sent));
+	save_item(NAME(m_btn_val));
 	save_item(NAME(m_phase));
 
 	set_data_frame(START_BIT_COUNT, DATA_BIT_COUNT, PARITY, STOP_BITS);
@@ -269,7 +271,7 @@ void hle_device_base::check_inputs()
 	if (0x0800 <= y_delta)
 		y_delta -= 0x1000;
 	else if (-0x0800 >= y_delta)
-		x_delta += 0x1000;
+		y_delta += 0x1000;
 
 	// update state
 	m_x_delta += x_delta;
