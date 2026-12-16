@@ -4751,6 +4751,18 @@ end
 
 ---------------------------------------------------
 --
+--@src/devices/machine/xylogics450.h,MACHINES["XYLOGICS450"] = true
+---------------------------------------------------
+
+if MACHINES["XYLOGICS450"] then
+	files {
+		MAME_DIR .. "src/devices/machine/xylogics450.cpp",
+		MAME_DIR .. "src/devices/machine/xylogics450.h",
+	}
+end
+
+---------------------------------------------------
+--
 --@src/devices/machine/mm58174.h,MACHINES["MM58174"] = true
 ---------------------------------------------------
 
