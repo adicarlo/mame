@@ -130,6 +130,8 @@
 #include "sun_dma.h"
 
 #include "bus/nscsi/devices.h"
+#include "bus/sun3e/cards.h"
+#include "bus/sun3e/pbus.h"
 #include "bus/vme/sun3_mem.h"
 #include "bus/vme/vme.h"
 #include "cpu/m68000/m68030.h"
@@ -146,8 +148,6 @@
 #include "bus/rs232/rs232.h"
 #include "bus/sunkbd/sunkbd.h"
 #include "bus/sunmouse/sunmouse.h"
-
-#include "video/sun_bwtwo.h"
 
 #include "screen.h"
 
@@ -182,7 +182,6 @@ public:
 		m_fdc(*this, FDC_TAG),
 		m_floppy_connector(*this, FLOPPY_CONN_TAG),
 		m_p_ram(*this, "p_ram"),
-		m_bwtwo(*this, "bwtwo"),
 		m_leds(*this, "led%u", 0U)
 	{ }
 
@@ -206,7 +205,6 @@ private:
 	void update_leds();
 
 	optional_shared_ptr<uint32_t> m_p_ram;
-	optional_device<sun_bwtwo_device> m_bwtwo;
 	output_finder<8> m_leds;    // the CPU board's diagnostic LEDs, by register bit
 
 	uint32_t enable_r();
@@ -237,6 +235,7 @@ private:
 
 	// 3/80
 	void update_irq1_3();
+	void update_irq4();
 	bool iommu_translate(offs_t &addr, bool write);
 	uint32_t scsi_dma_r(offs_t offset, uint32_t mem_mask);
 	void scsi_dma_w(offs_t offset, uint32_t data, uint32_t mem_mask);
@@ -268,6 +267,7 @@ private:
 	// 3/80
 	bool m_scsi_irq = false;
 	bool m_lance_irq = false;
+	bool m_video_irq = false;
 	bool m_fdc_irq = false;
 	uint8_t m_scc_irq = 0;
 	uint8_t m_fdc_vector = 0;
@@ -287,9 +287,7 @@ void sun3x_state::sun3_80_mem(address_map &map)
 	// the 3/80 from the 3/4xx by this at 61000c00
 	map(0x00000000, 0xffffffff).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
 	map(0x00000000, 0x03ffffff).ram().share("p_ram").w(FUNC(sun3x_state::ramwrite_w));
-	map(0x50300000, 0x50300003).r(FUNC(sun3x_state::p4id_r)).nopw(); // video control bits not emulated
-	map(0x50400000, 0x5043ffff).m(m_bwtwo, FUNC(sun_bwtwo_device::vram_map));
-	map(0x50440000, 0x504fffff).ram();
+	// 50000000 and up: the frame buffer board on the P4 connector
 	map(0x60000000, 0x60001fff).rw(FUNC(sun3x_state::iommu_r), FUNC(sun3x_state::iommu_w));
 	map(0x61000000, 0x61000003).rw(FUNC(sun3x_state::enable_r), FUNC(sun3x_state::enable_w));
 	map(0x61000400, 0x61000403).rw(FUNC(sun3x_state::buserr_r), FUNC(sun3x_state::buserr_w));
@@ -504,6 +502,7 @@ void sun3x_state::irqctrl_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	COMBINE_DATA(&m_irqctrl);
 
 	update_irq1_3();
+	update_irq4();
 	update_irq6();
 
 	// a clock enable bit held low clears its latch
@@ -522,6 +521,13 @@ void sun3x_state::update_irq1_3()
 	m_maincpu->set_input_line(M68K_IRQ_1, (all && BIT(m_irqctrl, 25)) ? ASSERT_LINE : CLEAR_LINE);
 	m_maincpu->set_input_line(M68K_IRQ_2, (all && (BIT(m_irqctrl, 26) || m_scsi_irq)) ? ASSERT_LINE : CLEAR_LINE);
 	m_maincpu->set_input_line(M68K_IRQ_3, (all && (BIT(m_irqctrl, 27) || m_lance_irq)) ? ASSERT_LINE : CLEAR_LINE);
+}
+
+// the frame buffer's retrace interrupt; a P4 board holds it until it is
+// cleared there (P4 Bus Specification 1.0)
+void sun3x_state::update_irq4()
+{
+	m_maincpu->set_input_line(M68K_IRQ_4, (BIT(m_irqctrl, 24) && BIT(m_irqctrl, 28) && m_video_irq) ? ASSERT_LINE : CLEAR_LINE);
 }
 
 // the two 8530s, and the 3/80's floppy controller
@@ -774,6 +780,7 @@ void sun3x_state::machine_start()
 	save_item(NAME(m_bInBusErr));
 	save_item(NAME(m_scsi_irq));
 	save_item(NAME(m_lance_irq));
+	save_item(NAME(m_video_irq));
 	save_item(NAME(m_fdc_irq));
 	save_item(NAME(m_scc_irq));
 	save_item(NAME(m_fdc_vector));
@@ -904,7 +911,14 @@ void sun3x_state::sun3_80(machine_config &config)
 	// the timekeeper has no interrupt output, so 3/80 includes a dedicated timer circuit
 	TIMER(config, "timer").configure_periodic(FUNC(sun3x_state::sun380_timer), attotime::from_hz(100));
 
-	SUN_BWTWO(config, m_bwtwo, 1152, 900, 72);
+	// The frame buffer is a board on the P4 connector, at the 3/60's offsets
+	// (SunOS 4.1.1, sys/sun3x/conf/GENERIC).  The boards are Sun's for both
+	// machines, with another rear panel for this one (Field Engineer Handbook
+	// Vol 1, VID/GRA-34 to 39).
+	sun3e_pbus_slot_device &p4(SUN3E_PBUS_SLOT(config, "p4", 0, m_maincpu, AS_PROGRAM, sun3_p4_cards, "bwtwo"));
+	p4.set_video_base(0x50000000);
+	p4.buserr().set([this] (int state) { if (state) cause_buserr_r(); });
+	p4.vint().set([this] (int state) { m_video_irq = state; update_irq4(); });
 	config.set_default_layout(layout_sunleds);
 }
 
