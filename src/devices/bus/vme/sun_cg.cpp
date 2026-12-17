@@ -65,6 +65,11 @@
  *  - fast_read, and the timing of anything.
  *
  * Where the manual disagrees with itself, and what was chosen:
+ *  - Source registers: table 3-4 and the header file in chapter 5 have
+ *    source 2 at 0x02 and source 1 at 0x04.  The header file SunOS itself
+ *    was built with (pixrect/memreg.h in SunOS 4.1.1) has source 1, "right",
+ *    at 0x02 and source 2, "left", at 0x04, and SunOS 2.0, 3.5 and 4.1.1
+ *    draw correctly only that way round.
  *  - Source FIFO: table 3-4 calls source 2 the least significant word;
  *    section 4.2 and the header file call source 1 the right-hand word.
  *    Section 4.2's account is used, read together with the programming
@@ -497,18 +502,6 @@ void vme_sun3_color_device::rop_w(offs_t offset, u16 data, u16 mem_mask)
  * every chip the per-plane mask enables, a read comes from plane 0.  The
  * upper half of each chip's 4 KB loads the source registers as a pixel-mode
  * transfer would (the header file's "prime").
- *
- * What a prime write does to the FIFO is in no document; it is taken from
- * how SunOS 3.5's pixrect library uses it, always with the direction bit
- * set and a shift of zero, where the operand is source2:
- *  - cg2_put primes source2 with the colour and writes one pixel in
- *    SRWPIX, which loads the FIFO once more before the operand is taken,
- *    so the colour has to be in source1 as well;
- *  - cg2_rop's fill primes source1 with the colour and writes the words
- *    in modes that load no source, so it has to be in source2 as well;
- *  - the driver's probe primes source1 with zero before a write whose
- *    result it reads back.
- * So a prime write sets both halves.
  */
 
 u16 vme_sun3_color_device::ropc_r(offs_t offset)
@@ -519,8 +512,8 @@ u16 vme_sun3_color_device::ropc_r(offs_t offset)
 	switch (offset & 15)
 	{
 	case 0x0: return r.dest;
-	case 0x1: return r.source2;
-	case 0x2: return r.source1;
+	case 0x1: return r.source1;
+	case 0x2: return r.source2;
 	case 0x3: return r.pattern;
 	case 0x4: return r.mask1;
 	case 0x5: return r.mask2;
@@ -566,15 +559,8 @@ void vme_sun3_color_device::ropc_w(offs_t offset, u16 data, u16 mem_mask)
 			switch (offset & 15)
 			{
 			case 0x0: COMBINE_DATA(&r.dest); break;
-			case 0x1:
-			case 0x2:
-				// a prime write fills the whole FIFO, whichever of the
-				// two registers it is addressed to
-				if (prime || (offset & 15) == 0x1)
-					r.source2 = (r.source2 & ~src_mask) | (src & src_mask);
-				if (prime || (offset & 15) == 0x2)
-					r.source1 = (r.source1 & ~src_mask) | (src & src_mask);
-				break;
+			case 0x1: r.source1 = (r.source1 & ~src_mask) | (src & src_mask); break;
+			case 0x2: r.source2 = (r.source2 & ~src_mask) | (src & src_mask); break;
 			case 0x3: COMBINE_DATA(&r.pattern); break;
 			case 0x4: COMBINE_DATA(&r.mask1); break;
 			case 0x5: COMBINE_DATA(&r.mask2); break;
