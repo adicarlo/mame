@@ -1808,9 +1808,9 @@ ROM_END
 
 /* Driver */
 
-//    YEAR  NAME      PARENT    COMPAT  MACHINE   INPUT  CLASS       INIT        COMPANY             FULLNAME     FLAGS
-COMP( 1984, sun2_50,  0,        0,      sun2_50,  sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/50",  MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
-COMP( 1984, sun2_130, sun2_50,  0,      sun2_130, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/130", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
-COMP( 1984, sun2_160, sun2_50,  0,      sun2_160, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/160", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
-COMP( 1984, sun2_120, 0,        0,      sun2_120, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/120", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
-COMP( 1984, sun2_170, sun2_120, 0,      sun2_170, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/170", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
+//    YEAR   NAME      PARENT    COMPAT  MACHINE   INPUT  CLASS       INIT        COMPANY             FULLNAME     FLAGS
+COMP( 1984,  sun2_50,  0,        0,      sun2_50,  sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/50",  0)
+COMP( 1985?, sun2_130, sun2_50,  0,      sun2_130, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/130", 0)
+COMP( 1984,  sun2_160, sun2_50,  0,      sun2_160, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/160", 0)
+COMP( 1983,  sun2_120, 0,        0,      sun2_120, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/120", 0)
+COMP( 1983,  sun2_170, sun2_120, 0,      sun2_170, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/170", 0)
