@@ -35,6 +35,7 @@ public:
 
 protected:
 	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
+	virtual ioport_constructor device_input_ports() const override ATTR_COLD;
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
@@ -43,6 +44,7 @@ private:
 	void vblank_w(int state);
 
 	devcb_write_line m_irq_cb;
+	required_ioport m_sense;
 
 	std::unique_ptr<u16 []> m_vram;
 	u16 m_ctrl;

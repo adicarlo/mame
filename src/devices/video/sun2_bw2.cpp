@@ -17,6 +17,8 @@
     J1600, 6-1 copy base (A22-A17).  Bits 7 and 0 read as 0.  A sense bit
     reads 0 with its jumper fitted, and all four are fitted as shipped on
     the 2/50 (Engineering Manual 2.7.1), taken to be so on the video board.
+    On the VME CPU boards the one on sense bit 1 must be out if there is a
+    color board (Field Engineer Handbook 800-4006-04, CPU-26).
 
     Not modelled: the 1024x1024 option.
 */
@@ -32,9 +34,31 @@ DEFINE_DEVICE_TYPE(SUN2_BW2, sun2_bw2_device, "sun2_bw2", "Sun-2 monochrome fram
 sun2_bw2_device::sun2_bw2_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, SUN2_BW2, tag, owner, clock)
 	, m_irq_cb(*this)
+	, m_sense(*this, "J1600")
 	, m_ctrl(0)
 	, m_irq(false)
 {
+}
+
+static INPUT_PORTS_START( sun2_bw2 )
+	PORT_START("J1600")
+	PORT_CONFNAME(0x01, 0x00, "Video Sense Bit 0 (J1600 Pins 1-2)")
+	PORT_CONFSETTING(   0x00, "Fitted")
+	PORT_CONFSETTING(   0x01, "Out")
+	PORT_CONFNAME(0x02, 0x00, "Video Sense Bit 1, Out for a Color Board (J1600 Pins 3-4)")
+	PORT_CONFSETTING(   0x00, "Fitted")
+	PORT_CONFSETTING(   0x02, "Out")
+	PORT_CONFNAME(0x04, 0x00, "Video Sense Bit 2 (J1600 Pins 5-6)")
+	PORT_CONFSETTING(   0x00, "Fitted")
+	PORT_CONFSETTING(   0x04, "Out")
+	PORT_CONFNAME(0x08, 0x00, "Video Sense Bit 3 (J1600 Pins 7-8)")
+	PORT_CONFSETTING(   0x00, "Fitted")
+	PORT_CONFSETTING(   0x08, "Out")
+INPUT_PORTS_END
+
+ioport_constructor sun2_bw2_device::device_input_ports() const
+{
+	return INPUT_PORTS_NAME(sun2_bw2);
 }
 
 void sun2_bw2_device::device_add_mconfig(machine_config &config)
@@ -69,7 +93,7 @@ void sun2_bw2_device::init()
 
 u16 sun2_bw2_device::ctrl_r()
 {
-	return (m_ctrl & 0xe07e) | (m_irq ? 0x1000 : 0);
+	return (m_ctrl & 0xe07e) | (m_irq ? 0x1000 : 0) | (m_sense->read() & 0x0f) << 8;
 }
 
 void sun2_bw2_device::ctrl_w(offs_t offset, u16 data, u16 mem_mask)
