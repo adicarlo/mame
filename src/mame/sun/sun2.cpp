@@ -71,9 +71,12 @@
                         later 12-slot backplanes; SCSI passthrough is in
                         slot 6 instead of 7 as in later 12-slot
                         backplanes. Upgradeable to a 3/160 by replacing
-                        the CPU board. Sun's manuals list the same
-                        boards for both; the 2/130 is said to be the
-                        monochrome model and the 2/160 the color one.
+                        the CPU board. The 2/130 is the monochrome
+                        model and the 2/160 the color one; the boards
+                        are otherwise the same. (The setup.cards file
+                        of SunOS 3.2 and 3.5 gives only the 2/160 and
+                        the 3/160C, not the 2/130 or the 3/160M, the
+                        larger swap space.)
 
 
         25/08/2009 Skeleton driver.
