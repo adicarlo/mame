@@ -192,7 +192,9 @@ public:
 		m_devbus(*this, "devbus"),
 		m_vme(*this, "vme"),
 		m_diagsw(*this, "diagsw"),
-		m_leds(*this, "led%u", 0U)
+		m_leds(*this, "led%u", 0U),
+		m_timekpr(*this, TIMEKEEPER_TAG),
+		m_idprom(*this, "idprom")
 	{ }
 
 	void sun3_80(machine_config &config);
@@ -222,6 +224,10 @@ private:
 	optional_device<vme_bus_device> m_vme;
 	optional_ioport m_diagsw;
 	output_finder<8> m_leds;    // the CPU board's diagnostic LEDs, by register bit
+	optional_device<timekeeper_device> m_timekpr;
+	optional_memory_region m_idprom;
+
+	void idprom_mac();
 
 	uint32_t enable_r();
 	void enable_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
@@ -1537,6 +1543,49 @@ void sun3x_state::machine_reset()
 
 	if (m_edlc)
 		ie_ctrl_w(0);
+
+	idprom_mac();
+}
+
+// The PROM and the OS take the Ethernet address from the IDPROM (bytes 2-7,
+// with byte 15 the XOR checksum of bytes 0-14): on the 3/80 that is the
+// clock chip's RAM from 0x7d8, on the 3/4xx a PROM of its own.  As on the
+// Sun-3 (sun3.cpp), a "mac" in the machine's network configuration
+// replaces the IDPROM's, so several emulated machines can share a network
+// with the stock IDPROM.  The configuration is loaded before the first
+// reset; with none, the interface's address is still all zeros and the
+// IDPROM is left alone.  On the 3/80 the new address is kept in the clock
+// chip's RAM, as if set from the PROM monitor.  The 3/4xx's is a 32-bit
+// region, kept in host byte order.
+void sun3x_state::idprom_mac()
+{
+	device_network_interface *nic = nullptr;
+	if (m_lance.found())
+		nic = m_lance.target();
+	else if (m_edlc.found())
+		nic = m_edlc.target();
+	if (!nic || (!m_timekpr && !m_idprom))
+		return;
+
+	auto const &mac = nic->get_mac();
+	if (std::all_of(mac.begin(), mac.end(), [] (u8 b) { return b == 0; }))
+		return;
+
+	u8 id[16];
+	for (int i = 0; i < 16; i++)
+		id[i] = m_timekpr ? m_timekpr->read(0x7d8 + i) : m_idprom->base()[BYTE4_XOR_BE(i)];
+	std::copy(mac.begin(), mac.end(), &id[2]);
+	u8 sum = 0;
+	for (int i = 0; i < 15; i++)
+		sum ^= id[i];
+	id[15] = sum;
+	for (int i = 0; i < 16; i++)
+	{
+		if (m_timekpr)
+			m_timekpr->write(0x7d8 + i, id[i]);
+		else
+			m_idprom->base()[BYTE4_XOR_BE(i)] = id[i];
+	}
 }
 
 // the 32 MB 501-1254 doesn't work with the 3400 CPU (Field Engineer Handbook
