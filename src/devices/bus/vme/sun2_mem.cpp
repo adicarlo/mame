@@ -1,19 +1,19 @@
 // license:BSD-3-Clause
 // copyright-holders:Adam Di Carlo
 /*
- * Sun-2 memory expansion boards (Sun's "2051") for the Sun-2/50.  The CPU
- * board carries 1, 2 or 4 MB; one of these in the other slot adds up to
- * 4 MB more, 8 MB being all a Sun-2 addresses.  (Whether the 12-slot
- * 2/130 and 2/160 take the same boards hasn't been checked.)
+ * Sun-2 memory expansion boards (Sun's "2051") for the VME Sun-2s.  The
+ * CPU board carries 1, 2 or 4 MB; one of these in slot 2 adds up to 4 MB
+ * more, 8 MB being all a Sun-2 addresses.
  *
- *   501-1079  0 MB
- *   501-1020  1 MB
- *   501-1046  2 MB
- *   501-1067  3 MB
- *   501-1047  4 MB
+ *         2/50      2/130, 2/160
+ *   0 MB  501-1079
+ *   1 MB  501-1020  501-1070
+ *   2 MB  501-1046  501-1096
+ *   3 MB  501-1067  501-1071
+ *   4 MB  501-1047  501-1097
  *
  * (Cardcage Slot Assignments and Backplane Configuration Procedures,
- * revision A, 29 September 1988, table 4-1 and its notes.)
+ * revision A, 29 September 1988, tables 4-1 and 4-3 and their notes.)
  *
  * The board takes a VME slot, with connectors P1 (VME), P2 and P3, but its
  * memory is not on VME: the CPU board's memory bus runs across P2 and the
@@ -28,7 +28,9 @@
  * processor (370-1029).  The piggy-backed board is an ordinary VME device
  * using the memory board's P1 connector.  Sun sold the 0 MB board with
  * each already fitted (501-1147 with SCSI, 501-1148 with the Sky board),
- * and either goes on any of the others too.
+ * and either goes on any of the 2/50's others too.  The 2/130 and 2/160
+ * boards have no connectors for it (Field Engineer Handbook 800-4006-04,
+ * MEM-8); the machine takes its options away.
  *
  * Not modelled: the Sky board; the jumpers that say which megabytes the
  * board answers for (J2200, J2201; the machine places it after the CPU
@@ -129,7 +131,7 @@ public:
 
 DEFINE_DEVICE_TYPE(SUN2_PIGGYBACK_SLOT, sun2_piggyback_slot_device, "sun2_piggyback", "Sun-2 memory expansion board piggy-back position")
 DEFINE_DEVICE_TYPE_PRIVATE(VME_SUN2_MEM0, vme_sun2_mem_device_base, vme_sun2_mem0_device, "vme_sun2_mem0", "Sun-2 Memory Expansion, 0 MB (501-1079)")
-DEFINE_DEVICE_TYPE_PRIVATE(VME_SUN2_MEM1, vme_sun2_mem_device_base, vme_sun2_mem1_device, "vme_sun2_mem1", "Sun-2 Memory Expansion, 1 MB (501-1020)")
-DEFINE_DEVICE_TYPE_PRIVATE(VME_SUN2_MEM2, vme_sun2_mem_device_base, vme_sun2_mem2_device, "vme_sun2_mem2", "Sun-2 Memory Expansion, 2 MB (501-1046)")
-DEFINE_DEVICE_TYPE_PRIVATE(VME_SUN2_MEM3, vme_sun2_mem_device_base, vme_sun2_mem3_device, "vme_sun2_mem3", "Sun-2 Memory Expansion, 3 MB (501-1067)")
-DEFINE_DEVICE_TYPE_PRIVATE(VME_SUN2_MEM4, vme_sun2_mem_device_base, vme_sun2_mem4_device, "vme_sun2_mem4", "Sun-2 Memory Expansion, 4 MB (501-1047)")
+DEFINE_DEVICE_TYPE_PRIVATE(VME_SUN2_MEM1, vme_sun2_mem_device_base, vme_sun2_mem1_device, "vme_sun2_mem1", "Sun-2 Memory Expansion, 1 MB (501-1020, 501-1070)")
+DEFINE_DEVICE_TYPE_PRIVATE(VME_SUN2_MEM2, vme_sun2_mem_device_base, vme_sun2_mem2_device, "vme_sun2_mem2", "Sun-2 Memory Expansion, 2 MB (501-1046, 501-1096)")
+DEFINE_DEVICE_TYPE_PRIVATE(VME_SUN2_MEM3, vme_sun2_mem_device_base, vme_sun2_mem3_device, "vme_sun2_mem3", "Sun-2 Memory Expansion, 3 MB (501-1067, 501-1071)")
+DEFINE_DEVICE_TYPE_PRIVATE(VME_SUN2_MEM4, vme_sun2_mem_device_base, vme_sun2_mem4_device, "vme_sun2_mem4", "Sun-2 Memory Expansion, 4 MB (501-1047, 501-1097)")
