@@ -422,12 +422,10 @@ bool nscsi_full_device::scsi_command_done(uint8_t command, uint8_t length)
 	case 1: return length == 10;
 	case 2: return length == 10;
 	case 3: return true;
-	case 4: return true;
+	case 4: return length == 16; // opcodes 80-9f (SPC-3, SBC-2: READ CAPACITY (16), READ (16)...)
 	case 5: return length == 12;
 	case 6: return true;
 	case 7: return length == 32;
-	case 8: return length == 16;
-	case 9: return length == 16;
 	}
 	return true;
 }
