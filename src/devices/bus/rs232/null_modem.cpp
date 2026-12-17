@@ -20,7 +20,8 @@ null_modem_device::null_modem_device(const machine_config &mconfig, const char *
 	m_rts(0),
 	m_dtr(0),
 	m_xoff(0),
-	m_cr(false)
+	m_cr(false),
+	m_break(false)
 {
 }
 
@@ -56,6 +57,12 @@ static INPUT_PORTS_START(null_modem)
 	PORT_CONFSETTING(   0xa0, "160 ms")
 	PORT_CONFSETTING(   0xc0, "320 ms")
 	PORT_CONFSETTING(   0xe0, "640 ms")
+
+	// A terminal's BREAK key: while held, the line to the machine stays in the
+	// spacing (0) state, which the receiver sees as a break condition, and
+	// nothing queued is sent.
+	PORT_START("BREAK")
+	PORT_BIT(0x01, IP_ACTIVE_HIGH, IPT_OTHER) PORT_NAME("Send Break") PORT_CHANGED_MEMBER(DEVICE_SELF, FUNC(null_modem_device::break_changed), 0)
 INPUT_PORTS_END
 
 ioport_constructor null_modem_device::device_input_ports() const
@@ -66,6 +73,23 @@ ioport_constructor null_modem_device::device_input_ports() const
 void null_modem_device::device_start()
 {
 	m_timer_poll = timer_alloc(FUNC(null_modem_device::update_queue), this);
+
+	save_item(NAME(m_break));
+}
+
+INPUT_CHANGED_MEMBER(null_modem_device::break_changed)
+{
+	m_break = newval != 0;
+	if (m_break)
+		output_rxd(0);
+	else
+	{
+		// back to marking; a character cut off by the break is lost
+		output_rxd(1);
+		if (!is_transmit_register_empty())
+			return;
+		update_queue(0);
+	}
 }
 
 void null_modem_device::update_serial(int state)
@@ -83,7 +107,7 @@ void null_modem_device::update_serial(int state)
 	int rxbaud = convert_baud(m_rs232_rxbaud->read());
 	set_rcv_rate(rxbaud);
 
-	output_rxd(1);
+	output_rxd(m_break ? 0 : 1);
 
 	// TODO: make this configurable
 	output_dcd(0);
@@ -111,6 +135,13 @@ void null_modem_device::update_input_buffer()
 
 TIMER_CALLBACK_MEMBER(null_modem_device::update_queue)
 {
+	if (m_break)
+	{
+		// hold the queue until the break ends
+		m_timer_poll->adjust(attotime::from_hz(convert_baud(m_rs232_txbaud->read())));
+		return;
+	}
+
 	if (is_transmit_register_empty())
 	{
 		auto const fc = m_flow->read();
@@ -165,7 +196,8 @@ TIMER_CALLBACK_MEMBER(null_modem_device::update_queue)
 
 void null_modem_device::tra_callback()
 {
-	output_rxd(transmit_register_get_data_bit());
+	int const bit = transmit_register_get_data_bit();
+	output_rxd(m_break ? 0 : bit);
 }
 
 void null_modem_device::tra_complete()
