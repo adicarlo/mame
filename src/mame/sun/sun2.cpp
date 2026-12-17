@@ -230,6 +230,7 @@ private:
 	virtual void machine_reset() override ATTR_COLD;
 
 	void update_leds();
+	void idprom_mac();
 
 	uint16_t mmu_r(offs_t offset, uint16_t mem_mask = ~0);
 	void mmu_w(offs_t offset, uint16_t data, uint16_t mem_mask = ~0);
@@ -296,6 +297,8 @@ private:
 	uint16_t *m_rom_ptr, *m_ram_ptr;
 	offs_t m_rom_mask;          // the PROM pair's size in words, less one
 	uint8_t *m_idprom_ptr;
+	device_network_interface *m_nic;    // the Ethernet interface, if any
+	std::array<u8, 6> m_nic_default;    // its address before the configuration
 	uint16_t m_diagreg, m_sysenable, m_buserror;
 	uint16_t m_context;
 	uint8_t m_segmap[8][512];
@@ -1234,6 +1237,17 @@ void sun2_state::machine_start()
 	m_rom_ptr = (uint16_t *)m_rom->base();
 	m_rom_mask = (m_rom->bytes() >> 1) - 1;
 	m_idprom_ptr = (uint8_t *)m_idprom->base();
+	// The onboard Ethernet of the 2/50, 2/130 and 2/160, else a board's (the
+	// 2/120's and 2/170's 3Com).  All devices have started, and the network
+	// configuration is not loaded yet, so this is the device's own address.
+	m_nic = m_edlc.found() ? m_edlc.target() : nullptr;
+	if (!m_nic)
+	{
+		network_interface_enumerator nics(*this);
+		m_nic = nics.first();
+	}
+	if (m_nic)
+		m_nic_default = m_nic->get_mac();
 	// Main memory is the CPU board's plus, on the VME machines, that of a
 	// memory expansion board in the next slot.  The expansion board's is on
 	// the same private bus, placed straight after the CPU board's.
@@ -1407,6 +1421,31 @@ void sun2_state::machine_reset()
 	std::fill_n(m_parity_bad.get(), m_ram_size_words, 0);
 
 	reset_board();
+	idprom_mac();
+}
+
+// The PROM and the OS take the Ethernet address from the IDPROM (bytes 2-7,
+// with byte 15 the XOR checksum of bytes 0-14) and load it into the Ethernet
+// chip; on the 3Com board too, whose own address ROM goes unused (SunOS
+// 4.0.3 puts the IDPROM's in the board's address RAM).  A "mac" in the
+// machine's network configuration replaces the IDPROM's, so several emulated
+// machines can share a network with the stock IDPROM dump.  The
+// configuration is loaded before the first reset; an address still the
+// device's own means it gave none, and the IDPROM is left alone.
+void sun2_state::idprom_mac()
+{
+	if (!m_nic)
+		return;
+
+	auto const &mac = m_nic->get_mac();
+	if (mac == m_nic_default)
+		return;
+
+	std::copy(mac.begin(), mac.end(), &m_idprom_ptr[2]);
+	u8 sum = 0;
+	for (int i = 0; i < 15; i++)
+		sum ^= m_idprom_ptr[i];
+	m_idprom_ptr[15] = sum;
 }
 
 void sun2_state::reset_board()
