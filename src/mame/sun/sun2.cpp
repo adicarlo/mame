@@ -61,7 +61,8 @@
         CPU:            501-1144/1145/1146/1429/1430/1431
         Chassis type:   deskside
         Bus:            VME (12 slots)
-        Memory:         7M physical
+        Memory:         8M physical (1, 2 or 4M on the CPU board,
+                        up to 4M on a memory expansion board)
         Notes:          First machine in 12-slot deskside VME chassis.
                         Has four-fan cooling tray instead of six as in
                         later machines, which led to cooling problems
@@ -70,8 +71,9 @@
                         later 12-slot backplanes; SCSI passthrough is in
                         slot 6 instead of 7 as in later 12-slot
                         backplanes. Upgradeable to a 3/160 by replacing
-                        the CPU board. No information on the differences
-                        between the 2/130 and the 2/160.
+                        the CPU board. Sun's manuals list the same
+                        boards for both; the 2/130 is said to be the
+                        monochrome model and the 2/160 the color one.
 
 
         25/08/2009 Skeleton driver.
@@ -136,6 +138,10 @@ How the architecture works:
 #include "bus/sunmouse/sunmouse.h"
 #include "bus/vme/vme.h"
 #include "bus/vme/sun2_mem.h"
+#include "bus/vme/sun_cg.h"
+#include "bus/vme/sun_ie.h"
+#include "bus/vme/sun_sc.h"
+#include "bus/vme/xylogics451.h"
 #include "cpu/m68000/m68010.h"
 #include "machine/am9513.h"
 #include "machine/bankdev.h"
@@ -202,6 +208,8 @@ public:
 	void sun2_170(machine_config &config);
 	void sun2vme(machine_config &config);
 	void sun2_50(machine_config &config);
+	void sun2_130(machine_config &config);
+	void sun2_160(machine_config &config);
 
 private:
 	required_device<m68010_device> m_maincpu;
@@ -1562,6 +1570,72 @@ void sun2_state::sun2_50(machine_config &config)
 	VME_SLOT(config, "vme:slot2", sun2_50_slot2_cards, nullptr, false);
 }
 
+/*
+    2/130 and 2/160: the 2/50's CPU board (501-1144, -1145, -1146: 1, 2 or
+    4 MB) in a 12-slot cage.  The slot numbers are Sun's, with the CPU in
+    slot 1.  Slot 2 takes only memory; Sun puts the color board in slot 5
+    and the SCSI controller in slot 6, where the backplane has the SCSI
+    cable, and the other boards where there is room (Cardcage Slot
+    Assignments, Sep 88, table 4-3).  Slots 3 and 4 were for the graphics
+    processor and its buffer, which aren't emulated.
+
+    The color board here is the Sun-3 one (501-1116), which Sun lists for
+    these machines beside the Sun-2's own (501-1014, not emulated).
+
+    With a color board, jumper J1600 pins 3-4 on the CPU board must be out
+    (Field Engineer Handbook 800-4006-04, CPU-26), so it is on the 2/160.
+
+    No ID PROM or boot PROM dump is known to be from either; the 2/50's
+    stand in.  Both boot PROMs call the machine "Sun-2/50 or Sun-2/160".
+*/
+static void sun2_vme_mem_cards(device_slot_interface &device)
+{
+	device.option_add("mem1", VME_SUN2_MEM1);
+	device.option_add("mem2", VME_SUN2_MEM2);
+	device.option_add("mem3", VME_SUN2_MEM3);
+	device.option_add("mem4", VME_SUN2_MEM4);
+}
+
+static void sun2_vme_cards(device_slot_interface &device)
+{
+	device.option_add("sun_cg", VME_SUN3_COLOR);
+	device.option_add("sun_ie", VME_SUN_IE);
+	device.option_add("sun_sc", VME_SUN_SC);
+	device.option_add("xy451",  VME_XYLOGICS451);
+}
+
+static DEVICE_INPUT_DEFAULTS_START( color_board )
+	DEVICE_INPUT_DEFAULTS("J1600", 0x02, 0x02)
+DEVICE_INPUT_DEFAULTS_END
+
+void sun2_state::sun2_130(machine_config &config)
+{
+	sun2vme(config);
+	vme(config);
+
+	vme_slot_device &slot2(VME_SLOT(config, "vme:slot2", sun2_vme_mem_cards, nullptr, false));
+	for (char const *const board : { "mem1", "mem2", "mem3", "mem4" })
+	{
+		// these versions have no connectors for a piggy-backed board
+		slot2.set_option_machine_config(board,
+				[] (device_t *device)
+				{
+					sun2_piggyback_slot_device &piggy(*device->subdevice<sun2_piggyback_slot_device>("piggy"));
+					piggy.option_reset();
+					piggy.set_fixed(true);
+				});
+	}
+	for (unsigned i = 3; i <= 12; i++)
+		VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), sun2_vme_cards, nullptr, false);
+}
+
+void sun2_state::sun2_160(machine_config &config)
+{
+	sun2_130(config);
+	subdevice<vme_slot_device>("vme:slot5")->set_default_option("sun_cg");
+	m_bw2->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(color_board));
+}
+
 // what the 2/120 and 2/170 have in common
 void sun2_state::sun2mbus(machine_config &config)
 {
@@ -1722,6 +1796,10 @@ ROM_START( sun2_50 )
 	ROM_LOAD("sun250-idprom.bin", 0x000000, 0x000020, CRC(927744ab) SHA1(d29302b69128165e69dd3a79b8c8d45f2163b88a))
 ROM_END
 
+// the same CPU board; no dump from either is known
+#define rom_sun2_130 rom_sun2_50
+#define rom_sun2_160 rom_sun2_50
+
 } // anonymous namespace
 
 
@@ -1729,5 +1807,7 @@ ROM_END
 
 //    YEAR  NAME      PARENT    COMPAT  MACHINE   INPUT  CLASS       INIT        COMPANY             FULLNAME     FLAGS
 COMP( 1984, sun2_50,  0,        0,      sun2_50,  sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/50",  MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
+COMP( 1984, sun2_130, sun2_50,  0,      sun2_130, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/130", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
+COMP( 1984, sun2_160, sun2_50,  0,      sun2_160, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/160", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
 COMP( 1984, sun2_120, 0,        0,      sun2_120, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/120", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)
 COMP( 1984, sun2_170, sun2_120, 0,      sun2_170, sun2,  sun2_state, empty_init, "Sun Microsystems", "Sun 2/170", MACHINE_NOT_WORKING | MACHINE_NO_SOUND)

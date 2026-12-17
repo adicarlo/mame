@@ -90,6 +90,9 @@ disk, an unlit one a small dark ring.
 	<group name="cpu_sun2_50"><group ref="bit0first" /></group>
 	<group name="cpu_sun3_460"><group ref="bit0first" /></group>
 	<group name="cpu_sun2_120"><group ref="bit0first" /></group>
+	<group name="cpu_sun2_130"><group ref="bit0first" /></group>
+	<group name="cpu_sun2_160"><group ref="bit0first" /></group>
+	<group name="cpu_sun2_170"><group ref="bit0first" /></group>
 	<group name="cpu_sun3_50"><group ref="bit0first" /></group>
 	<group name="cpu_sun3_75"><group ref="bit0first" /></group>
 	<group name="cpu_sun3_110"><group ref="bit0first" /></group>
