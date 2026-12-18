@@ -1356,7 +1356,9 @@ void sun2_state::machine_start()
 
     The 68010's RESET instruction resets I/O devices that have a reset
     input and leaves the system enable and diagnostic registers alone.
-    Here that is the Ethernet interface and the cards on the bus: the
+    Here that is the Ethernet interface, the 2/50's video control register
+    (its clear is P2.INIT-, which the processor's reset drives: schematic
+    sheets 1 and 16) and the cards on the bus: the
     Multibus (Architecture Manual 8.8), or the VMEbus with the board as its
     reset master (2/50 Engineering Manual 2.5.5; the master setting is taken
     to be the usual one for the board in slot 1).
@@ -1368,6 +1370,8 @@ void sun2_state::cpu_reset_w(int state)
 	logerror("sun2: RESET instruction at %06x\n", m_maincpu->pc());
 	if (m_edlc.found())
 		ethernet_w(0);
+	if (m_bw2.found())
+		m_bw2->init();
 	reset_bus();
 }
 
