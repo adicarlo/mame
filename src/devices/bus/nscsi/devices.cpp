@@ -27,6 +27,7 @@
 #include "bus/nscsi/s1410.h"
 #include "bus/nscsi/sa1403d.h"
 #include "bus/nscsi/smoc501.h"
+#include "bus/nscsi/sunloop.h"
 #include "bus/nscsi/sysgen_sc4000.h"
 #include "bus/nscsi/tape.h"
 
@@ -76,5 +77,6 @@ void sun_scsi_devices(device_slot_interface &device)
 	device.option_add("tape", NSCSI_TAPE);
 	device.option_add("mt02", NSCSI_MT02);
 	device.option_add("sysgen", NSCSI_SYSGEN_SC4000);
+	device.option_add("loopback", NSCSI_SUN_LOOPBACK);
 	device.set_option_machine_config("cdrom", [] (device_t *device) { downcast<nscsi_cdrom_device &>(*device).set_block_size(512); });
 }
