@@ -93,7 +93,15 @@ protected:
 	// J2: the keyboard on IN15-8, the mouse on IN7-0, with pull-ups, so an
 	// empty plug reads ones (Sun-1 System Reference Manual 3.8); a pin
 	// grounded at the connector reads 0 whatever is plugged in
-	u16 parallel_r() { return m_j2conf->read() & ((u16(m_j2kbd->data_r()) << 8) | m_j2mouse->data_r()); }
+	// the configuration pins are wired in a plug fitted in place of the
+	// keyboard or mouse; each half reads the plug, or whatever is fitted
+	u16 parallel_r()
+	{
+		u16 const conf = m_j2conf->read();
+		u16 const kbd = m_j2kbd->get_card_device() ? u16(m_j2kbd->data_r()) << 8 : (conf & 0xff00);
+		u16 const mouse = m_j2mouse->get_card_device() ? m_j2mouse->data_r() : (conf & 0x00ff);
+		return kbd | mouse;
+	}
 
 	void watchdog_w(int state);
 	template <unsigned N> void irq_w(int state);
@@ -513,8 +521,10 @@ const tiny_rom_entry *multibus_sun1_device::device_rom_region() const
 // sheets 3 and 6).  The monitors read the port once at reset as their
 // configuration word (the Stanford monitor's ConfReg: host and console
 // speeds, use of the frame buffer, boot file), and the diagnostic PROM reads
-// IN15-13 as its test selection.  The default, IN15-13 grounded, is the value
-// MAME used before J2 was modelled.
+// IN15-13 as its test selection.  The pins are taken to be wired in a plug
+// fitted where no keyboard (IN15-8) or mouse (IN7-0) is, so a fitted device
+// overrides its half [inf].  The default, IN15-13 grounded, is the value MAME
+// used before J2 was modelled.
 static INPUT_PORTS_START(sun1)
 	PORT_START("J2CONF")
 	PORT_CONFNAME(0x8000, 0x0000, "J2 IN15")
