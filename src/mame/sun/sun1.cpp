@@ -68,6 +68,7 @@
 #include "bus/multibus/multibus.h"
 #include "bus/multibus/sun1.h"
 #include "bus/multibus/sun1_video.h"
+#include "bus/sunpar/sunpar.h"
 
 namespace {
 
@@ -81,6 +82,7 @@ public:
 	}
 
 	void sun1(machine_config &config);
+	void sun1_100(machine_config &config);
 
 private:
 	virtual void machine_start() override ATTR_COLD;
@@ -118,7 +120,29 @@ void sun1_state::sun1(machine_config &config)
 	MULTIBUS_SLOT(config, "slot7", m_bus, sun1_cards, nullptr, false); // graphics
 }
 
+// The Sun-1/100 workstation: the generic Sun-1 with the graphics board, and
+// the Sun-1 keyboard and mouse on the CPU board's J2.  The Rev D/E monitor
+// draws its console on the graphics board; it takes input from a keyboard
+// that sends an identity byte after its idle code (the VT100-layout one, not
+// emulated), so with the Micro Switch keyboard it reads RS232 A.
+void sun1_state::sun1_100(machine_config &config)
+{
+	sun1(config);
+
+	subdevice<multibus_slot_device>("slot3")->set_option_machine_config("processor",
+			[] (device_t *device)
+			{
+				device->set_default_bios_tag("de");
+				device->subdevice<sun_par_port_device>("j2kbd")->set_default_option("ms103sd30");
+				device->subdevice<sun_par_port_device>("j2mouse")->set_default_option("mouse");
+			});
+	subdevice<multibus_slot_device>("slot7")->set_default_option("graphics");
+}
+
 ROM_START(sun1)
+ROM_END
+
+ROM_START(sun1_100)
 ROM_END
 
 } // anonymous namespace
@@ -126,9 +150,9 @@ ROM_END
 //    YEAR  NAME  PARENT  COMPAT  MACHINE  INPUT  CLASS       INIT        COMPANY             FULLNAME  FLAGS
 COMP( 1982, sun1, 0,      0,      sun1,    0,     sun1_state, empty_init, "Sun Microsystems", "Sun-1",  MACHINE_NOT_WORKING | MACHINE_NO_SOUND )
 
-// Not yet split out of the generic sun1 above: the desktop Sun-1/100 and the
-// rackmount Sun-1/150 (15 Multibus slots).  Their upgrades with the Sun-2 CPU
-// and memory boards, the Sun-1/100U and 150U, are in sun2.cpp, which has that
-// CPU board.
-//COMP( 1983, sun1_100, sun1,   0,      sun1_100, 0,    sun1_state, empty_init, "Sun Microsystems", "Sun-1/100", MACHINE_NOT_WORKING | MACHINE_NO_SOUND )
+COMP( 1983, sun1_100, sun1, 0,      sun1_100, 0,     sun1_state, empty_init, "Sun Microsystems", "Sun-1/100", MACHINE_NOT_WORKING | MACHINE_NO_SOUND )
+
+// Not yet: the rackmount Sun-1/150 (15 Multibus slots).  The upgrades with the
+// Sun-2 CPU and memory boards, the Sun-1/100U and 150U, are in sun2.cpp, which
+// has that CPU board.
 //COMP( 1983, sun1_150, sun1,   0,      sun1_150, 0,    sun1_state, empty_init, "Sun Microsystems", "Sun-1/150", MACHINE_NOT_WORKING | MACHINE_NO_SOUND )
