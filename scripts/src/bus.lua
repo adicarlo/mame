@@ -6082,6 +6082,23 @@ end
 
 ---------------------------------------------------
 --
+--@src/devices/bus/sunpar/sunpar.h,BUSES["SUNPAR"] = true
+---------------------------------------------------
+
+if BUSES["SUNPAR"] then
+	files {
+		MAME_DIR .. "src/devices/bus/sunpar/kbd.cpp",
+		MAME_DIR .. "src/devices/bus/sunpar/kbd.h",
+		MAME_DIR .. "src/devices/bus/sunpar/mouse.cpp",
+		MAME_DIR .. "src/devices/bus/sunpar/mouse.h",
+		MAME_DIR .. "src/devices/bus/sunpar/sunpar.cpp",
+		MAME_DIR .. "src/devices/bus/sunpar/sunpar.h",
+	}
+end
+
+
+---------------------------------------------------
+--
 --@src/devices/bus/supracan/slot.h,BUSES["SUPRACAN"] = true
 ---------------------------------------------------
 
