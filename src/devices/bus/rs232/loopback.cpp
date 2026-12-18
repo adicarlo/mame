@@ -94,3 +94,71 @@ void dec_rs232_loopback_device::input_spds(int state)
 		output_rxc(state);
 	}
 }
+
+DEFINE_DEVICE_TYPE(RS232_LOOPBACK_CABLE, rs232_loopback_cable_device, "rs232_loopback_cable", "RS-232 Loopback Cable (port to port)")
+
+// A cable between two serial ports of the same machine, for diagnostics
+// that send on one port and receive on the other.  Wired as Sun's RS-232
+// Loopback Cable (Sundiag User's Guide, 800-3818-10, appendix A): pins 2
+// and 3, 4 and 5, 6 and 20 crossed.  Put it in exactly two ports; each end
+// finds the other when the machine starts.
+
+rs232_loopback_cable_device::rs232_loopback_cable_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
+	: device_t(mconfig, RS232_LOOPBACK_CABLE, tag, owner, clock)
+	, device_rs232_port_interface(mconfig, *this)
+	, m_peer(nullptr)
+	, m_txd(1)
+	, m_rts(1)
+	, m_dtr(1)
+{
+}
+
+void rs232_loopback_cable_device::device_start()
+{
+	for (rs232_loopback_cable_device &end : device_type_enumerator<rs232_loopback_cable_device>(machine().root_device()))
+	{
+		if (&end == this)
+			continue;
+		if (m_peer)
+			throw emu_fatalerror("%s: loopback cable has more than two ends\n", tag());
+		m_peer = &end;
+	}
+	if (!m_peer)
+		throw emu_fatalerror("%s: loopback cable has only one end\n", tag());
+
+	save_item(NAME(m_txd));
+	save_item(NAME(m_rts));
+	save_item(NAME(m_dtr));
+}
+
+void rs232_loopback_cable_device::device_reset()
+{
+	// the other end's port may have reset first: give it this end's lines
+	m_peer->output_rxd(m_txd);
+	m_peer->output_cts(m_rts);
+	m_peer->output_dsr(m_dtr);
+}
+
+void rs232_loopback_cable_device::input_txd(int state)
+{
+	// Pin 2 (Transmitted Data) to the other end's pin 3 (Received Data)
+	m_txd = state;
+	if (started() && m_peer->started())
+		m_peer->output_rxd(state);
+}
+
+void rs232_loopback_cable_device::input_rts(int state)
+{
+	// Pin 4 (Request to Send) to the other end's pin 5 (Clear to Send)
+	m_rts = state;
+	if (started() && m_peer->started())
+		m_peer->output_cts(state);
+}
+
+void rs232_loopback_cable_device::input_dtr(int state)
+{
+	// Pin 20 (Data Terminal Ready) to the other end's pin 6 (Data Set Ready)
+	m_dtr = state;
+	if (started() && m_peer->started())
+		m_peer->output_dsr(state);
+}
