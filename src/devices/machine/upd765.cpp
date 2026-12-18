@@ -242,6 +242,18 @@ void ps2_fdc_device::set_mode(mode_t _mode)
 	mode = _mode;
 }
 
+void upd765_family_device::device_pre_save()
+{
+	cur_live_fi = cur_live.fi ? cur_live.fi->id : -1;
+	checkpoint_live_fi = checkpoint_live.fi ? checkpoint_live.fi->id : -1;
+}
+
+void upd765_family_device::device_post_load()
+{
+	cur_live.fi = cur_live_fi >= 0 ? &flopi[cur_live_fi] : nullptr;
+	checkpoint_live.fi = checkpoint_live_fi >= 0 ? &flopi[checkpoint_live_fi] : nullptr;
+}
+
 void upd765_family_device::device_start()
 {
 	save_item(STRUCT_MEMBER(flopi, main_state));
@@ -255,30 +267,49 @@ void upd765_family_device::device_start()
 	save_item(STRUCT_MEMBER(flopi, live));
 	save_item(STRUCT_MEMBER(flopi, index));
 	save_item(STRUCT_MEMBER(flopi, ready));
-	//save_item(STRUCT_MEMBER(cur_live, tm));
-	//save_item(STRUCT_MEMBER(checkpoint_live, tm));
-	//save_item(STRUCT_MEMBER(cur_live, state));
-	//save_item(STRUCT_MEMBER(checkpoint_live, state));
-	//save_item(STRUCT_MEMBER(cur_live, next_state));
-	//save_item(STRUCT_MEMBER(checkpoint_live, next_state));
-	//save_item(STRUCT_MEMBER(cur_live, shift_reg));
-	//save_item(STRUCT_MEMBER(checkpoint_live, shift_reg));
-	//save_item(STRUCT_MEMBER(cur_live, crc));
-	//save_item(STRUCT_MEMBER(checkpoint_live, crc));
-	//save_item(STRUCT_MEMBER(cur_live, bit_counter));
-	//save_item(STRUCT_MEMBER(checkpoint_live, bit_counter));
-	//save_item(STRUCT_MEMBER(cur_live, byte_counter));
-	//save_item(STRUCT_MEMBER(checkpoint_live, byte_counter));
-	//save_item(STRUCT_MEMBER(cur_live, previous_type));
-	//save_item(STRUCT_MEMBER(checkpoint_live, previous_type));
-	//save_item(STRUCT_MEMBER(cur_live, data_separator_phase));
-	//save_item(STRUCT_MEMBER(checkpoint_live, data_separator_phase));
-	//save_item(STRUCT_MEMBER(cur_live, data_bit_context));
-	//save_item(STRUCT_MEMBER(checkpoint_live, data_bit_context));
-	//save_item(STRUCT_MEMBER(cur_live, data_reg));
-	//save_item(STRUCT_MEMBER(checkpoint_live, data_reg));
-	//save_item(STRUCT_MEMBER(cur_live, idbuf));
-	//save_item(STRUCT_MEMBER(checkpoint_live, idbuf));
+	// The live read and write state: without it, a state saved part way
+	// through a sector reloads with the controller lost in its bits (it
+	// asks for no more data, or the wrong byte).
+	save_item(NAME(cur_live.tm));
+	save_item(NAME(cur_live.state));
+	save_item(NAME(cur_live.next_state));
+	save_item(NAME(cur_live.shift_reg));
+	save_item(NAME(cur_live.crc));
+	save_item(NAME(cur_live.bit_counter));
+	save_item(NAME(cur_live.byte_counter));
+	save_item(NAME(cur_live.previous_type));
+	save_item(NAME(cur_live.data_separator_phase));
+	save_item(NAME(cur_live.data_bit_context));
+	save_item(NAME(cur_live.data_reg));
+	save_item(NAME(cur_live.idbuf));
+	save_item(NAME(cur_live.pll.ctime));
+	save_item(NAME(cur_live.pll.period));
+	save_item(NAME(cur_live.pll.min_period));
+	save_item(NAME(cur_live.pll.max_period));
+	save_item(NAME(cur_live.pll.period_adjust_base));
+	save_item(NAME(cur_live.pll.phase_adjust));
+	save_item(NAME(cur_live.pll.freq_hist));
+	save_item(NAME(checkpoint_live.tm));
+	save_item(NAME(checkpoint_live.state));
+	save_item(NAME(checkpoint_live.next_state));
+	save_item(NAME(checkpoint_live.shift_reg));
+	save_item(NAME(checkpoint_live.crc));
+	save_item(NAME(checkpoint_live.bit_counter));
+	save_item(NAME(checkpoint_live.byte_counter));
+	save_item(NAME(checkpoint_live.previous_type));
+	save_item(NAME(checkpoint_live.data_separator_phase));
+	save_item(NAME(checkpoint_live.data_bit_context));
+	save_item(NAME(checkpoint_live.data_reg));
+	save_item(NAME(checkpoint_live.idbuf));
+	save_item(NAME(checkpoint_live.pll.ctime));
+	save_item(NAME(checkpoint_live.pll.period));
+	save_item(NAME(checkpoint_live.pll.min_period));
+	save_item(NAME(checkpoint_live.pll.max_period));
+	save_item(NAME(checkpoint_live.pll.period_adjust_base));
+	save_item(NAME(checkpoint_live.pll.phase_adjust));
+	save_item(NAME(checkpoint_live.pll.freq_hist));
+	save_item(NAME(cur_live_fi));
+	save_item(NAME(checkpoint_live_fi));
 	save_item(NAME(external_ready));
 	//save_item(NAME(mode));
 	save_item(NAME(main_phase));

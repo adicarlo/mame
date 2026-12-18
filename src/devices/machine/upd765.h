@@ -66,6 +66,8 @@ protected:
 
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
+	virtual void device_pre_save() override;
+	virtual void device_post_load() override;
 
 	TIMER_CALLBACK_MEMBER(update_floppy);
 
@@ -241,6 +243,8 @@ protected:
 	int main_phase;
 
 	live_info cur_live, checkpoint_live;
+	// the drives cur_live and checkpoint_live are on, by number (-1: none), for save states
+	int cur_live_fi, checkpoint_live_fi;
 	devcb_write_line intrq_cb, drq_cb, hdl_cb, mtr0_cb, idx_cb;
 	devcb_read_line ts_cb;
 	devcb_write8 us_cb;
