@@ -146,9 +146,11 @@ device_sun_mouse_port_interface::~device_sun_mouse_port_interface()
 
 
 #include "hlemouse.h"
+#include "loopback.h"
 
 void default_sun_mouse_devices(device_slot_interface &device)
 {
 	device.option_add("hle1200", SUN_1200BAUD_HLE_MOUSE);
 	device.option_add("hle4800", SUN_4800BAUD_HLE_MOUSE);
+	device.option_add("loopback", SUN_MOUSE_LOOPBACK);
 }

@@ -6068,6 +6068,8 @@ if BUSES["SUNKBD"] then
 	files {
 		MAME_DIR .. "src/devices/bus/sunkbd/hlekbd.cpp",
 		MAME_DIR .. "src/devices/bus/sunkbd/hlekbd.h",
+		MAME_DIR .. "src/devices/bus/sunkbd/loopback.cpp",
+		MAME_DIR .. "src/devices/bus/sunkbd/loopback.h",
 		MAME_DIR .. "src/devices/bus/sunkbd/sunkbd.cpp",
 		MAME_DIR .. "src/devices/bus/sunkbd/sunkbd.h",
 	}
@@ -6082,6 +6084,8 @@ if BUSES["SUNMOUSE"] then
 	files {
 		MAME_DIR .. "src/devices/bus/sunmouse/hlemouse.cpp",
 		MAME_DIR .. "src/devices/bus/sunmouse/hlemouse.h",
+		MAME_DIR .. "src/devices/bus/sunmouse/loopback.cpp",
+		MAME_DIR .. "src/devices/bus/sunmouse/loopback.h",
 		MAME_DIR .. "src/devices/bus/sunmouse/sunmouse.cpp",
 		MAME_DIR .. "src/devices/bus/sunmouse/sunmouse.h",
 	}
