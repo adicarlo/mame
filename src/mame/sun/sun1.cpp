@@ -67,7 +67,10 @@
 
 #include "bus/multibus/multibus.h"
 #include "bus/multibus/sun1.h"
+#include "bus/multibus/3c400.h"
 #include "bus/multibus/sun1_video.h"
+#include "bus/multibus/tapemaster.h"
+#include "bus/multibus/xylogics.h"
 #include "bus/sunpar/sunpar.h"
 
 namespace {
@@ -103,6 +106,11 @@ static void sun1_cards(device_slot_interface &device)
 {
 	device.option_add("processor", MULTIBUS_SUN1);
 	device.option_add("graphics", MULTIBUS_SUN1_VIDEO);
+	device.option_add("3c400", MULTIBUS_3C400);
+	device.option_add("tapemaster", MULTIBUS_TAPEMASTER);
+	device.option_add("xy450", MULTIBUS_XYLOGICS450);
+	device.option_add("xy451", MULTIBUS_XYLOGICS451);
+	device.option_add("xt472", MULTIBUS_XYLOGICS472);
 }
 
 void sun1_state::sun1(machine_config &config)
@@ -122,9 +130,8 @@ void sun1_state::sun1(machine_config &config)
 
 // The Sun-1/100 workstation: the generic Sun-1 with the graphics board, and
 // the Sun-1 keyboard and mouse on the CPU board's J2.  The Rev D/E monitor
-// draws its console on the graphics board; it takes input from a keyboard
-// that sends an identity byte after its idle code (the VT100-layout one, not
-// emulated), so with the Micro Switch keyboard it reads RS232 A.
+// draws its console on the graphics board and reads the VT100-layout
+// keyboard, the Key Tronic.
 void sun1_state::sun1_100(machine_config &config)
 {
 	sun1(config);
@@ -133,7 +140,7 @@ void sun1_state::sun1_100(machine_config &config)
 			[] (device_t *device)
 			{
 				device->set_default_bios_tag("de");
-				device->subdevice<sun_par_port_device>("j2kbd")->set_default_option("ms103sd30");
+				device->subdevice<sun_par_port_device>("j2kbd")->set_default_option("p2441");
 				device->subdevice<sun_par_port_device>("j2mouse")->set_default_option("mouse");
 			});
 	subdevice<multibus_slot_device>("slot7")->set_default_option("graphics");
