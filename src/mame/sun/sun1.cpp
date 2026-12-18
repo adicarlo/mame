@@ -125,3 +125,10 @@ ROM_END
 
 //    YEAR  NAME  PARENT  COMPAT  MACHINE  INPUT  CLASS       INIT        COMPANY             FULLNAME  FLAGS
 COMP( 1982, sun1, 0,      0,      sun1,    0,     sun1_state, empty_init, "Sun Microsystems", "Sun-1",  MACHINE_NOT_WORKING | MACHINE_NO_SOUND )
+
+// Not yet split out of the generic sun1 above: the desktop Sun-1/100 and the
+// rackmount Sun-1/150 (15 Multibus slots).  Their upgrades with the Sun-2 CPU
+// and memory boards, the Sun-1/100U and 150U, are in sun2.cpp, which has that
+// CPU board.
+//COMP( 1983, sun1_100, sun1,   0,      sun1_100, 0,    sun1_state, empty_init, "Sun Microsystems", "Sun-1/100", MACHINE_NOT_WORKING | MACHINE_NO_SOUND )
+//COMP( 1983, sun1_150, sun1,   0,      sun1_150, 0,    sun1_state, empty_init, "Sun Microsystems", "Sun-1/150", MACHINE_NOT_WORKING | MACHINE_NO_SOUND )
