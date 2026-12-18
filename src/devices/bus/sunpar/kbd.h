@@ -9,5 +9,6 @@
 
 
 DECLARE_DEVICE_TYPE(SUN1_KEYBOARD_MS103SD30, device_sun_par_interface)
+DECLARE_DEVICE_TYPE(SUN1_KEYBOARD_P2441, device_sun_par_interface)
 
 #endif // MAME_BUS_SUNPAR_KBD_H

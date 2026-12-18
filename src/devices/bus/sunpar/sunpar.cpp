@@ -57,6 +57,7 @@ device_sun_par_interface::device_sun_par_interface(machine_config const &mconfig
 void sun_par_keyboards(device_slot_interface &device)
 {
 	device.option_add("ms103sd30", SUN1_KEYBOARD_MS103SD30);
+	device.option_add("p2441", SUN1_KEYBOARD_P2441);
 }
 
 void sun_par_mice(device_slot_interface &device)
