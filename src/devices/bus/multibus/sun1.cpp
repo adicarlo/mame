@@ -91,8 +91,8 @@ protected:
 
 	void prom0_w(u16 data);
 	// J2: the keyboard on IN15-8, the mouse on IN7-0, with pull-ups, so an
-	// empty plug reads ones (Sun-1 System Reference Manual 3.8); a jumper
-	// holds its line low whatever is plugged in
+	// empty plug reads ones (Sun-1 System Reference Manual 3.8); a pin
+	// grounded at the connector reads 0 whatever is plugged in
 	u16 parallel_r() { return m_j2conf->read() & ((u16(m_j2kbd->data_r()) << 8) | m_j2mouse->data_r()); }
 
 	void watchdog_w(int state);
@@ -207,6 +207,11 @@ void multibus_sun1_device::device_add_mconfig(machine_config &config)
 	m_cpu->set_addrmap(AS_PROGRAM, &multibus_sun1_device::cpu_mem);
 
 	// route multibus interrupts 1..4 to cpu
+	// TODO: on the Rev D board the J902 jumper block picks which interrupt
+	// sources reach the 68000's priority encoder; its table names INT7
+	// refresh, INT6 timer 2 and INT5 UART, with INT4-0 unused, so a stock
+	// board may not take Multibus interrupts at all (Rev D Documentation
+	// Package p16, the prewiring unclear in the scan)
 	int_callback<1>().set(FUNC(multibus_sun1_device::irq_w<M68K_IRQ_1>)).invert();
 	int_callback<2>().set(FUNC(multibus_sun1_device::irq_w<M68K_IRQ_2>)).invert();
 	int_callback<3>().set(FUNC(multibus_sun1_device::irq_w<M68K_IRQ_3>)).invert();
@@ -486,62 +491,63 @@ const tiny_rom_entry *multibus_sun1_device::device_rom_region() const
 	return ROM_NAME(sun1);
 }
 
-// Configuration jumpers on J2's input lines.  The monitors read the port once
-// at reset as their configuration word (the Stanford monitor's ConfReg: host
-// and console speeds, use of the frame buffer, boot file), and the
-// diagnostic PROM reads IN15-13 as its test selection; a line floats high
-// unless a jumper pulls it low [inferred: the board manual lists no other
-// configuration jumpers].  The default, IN15-13 jumpered, is the value MAME
-// used before J2 was modelled.
+// Configuration bits on J2's input lines.  The board has no jumpers for them:
+// each line has a 4.7K pull-up and reads 1 when open, so a 0 means the pin is
+// grounded at the connector (SUN 68000 Board Rev D Documentation Package,
+// sheets 3 and 6).  The monitors read the port once at reset as their
+// configuration word (the Stanford monitor's ConfReg: host and console
+// speeds, use of the frame buffer, boot file), and the diagnostic PROM reads
+// IN15-13 as its test selection.  The default, IN15-13 grounded, is the value
+// MAME used before J2 was modelled.
 static INPUT_PORTS_START(sun1)
 	PORT_START("J2CONF")
 	PORT_CONFNAME(0x8000, 0x0000, "J2 IN15")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x8000, "Open")
 	PORT_CONFNAME(0x4000, 0x0000, "J2 IN14")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x4000, "Open")
 	PORT_CONFNAME(0x2000, 0x0000, "J2 IN13")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x2000, "Open")
 	PORT_CONFNAME(0x1000, 0x1000, "J2 IN12")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x1000, "Open")
 	PORT_CONFNAME(0x0800, 0x0800, "J2 IN11")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0800, "Open")
 	PORT_CONFNAME(0x0400, 0x0400, "J2 IN10")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0400, "Open")
 	PORT_CONFNAME(0x0200, 0x0200, "J2 IN9")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0200, "Open")
 	PORT_CONFNAME(0x0100, 0x0100, "J2 IN8")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0100, "Open")
 	PORT_CONFNAME(0x0080, 0x0080, "J2 IN7")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0080, "Open")
 	PORT_CONFNAME(0x0040, 0x0040, "J2 IN6")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0040, "Open")
 	PORT_CONFNAME(0x0020, 0x0020, "J2 IN5")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0020, "Open")
 	PORT_CONFNAME(0x0010, 0x0010, "J2 IN4")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0010, "Open")
 	PORT_CONFNAME(0x0008, 0x0008, "J2 IN3")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0008, "Open")
 	PORT_CONFNAME(0x0004, 0x0004, "J2 IN2")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0004, "Open")
 	PORT_CONFNAME(0x0002, 0x0002, "J2 IN1")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0002, "Open")
 	PORT_CONFNAME(0x0001, 0x0001, "J2 IN0")
-	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0000, "Grounded")
 	PORT_CONFSETTING(0x0001, "Open")
 INPUT_PORTS_END
 
