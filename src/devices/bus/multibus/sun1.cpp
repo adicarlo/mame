@@ -175,6 +175,10 @@ void multibus_sun1_device::device_reset()
 		m_watchdog = true;
 		m_aj = true;
 		break;
+	case 8:
+		oscillator = 20_MHz_XTAL;
+		m_watchdog = true;
+		break;
 	}
 
 	// the fixed uart clock only runs on the "aj" board
@@ -403,6 +407,7 @@ ROM_START(sun1)
 	ROM_SYSTEM_BIOS(4, "fti10_10", "Sun Monitor, Version 1.0 (FTI10)")                          // osc=19.6, div=8
 	ROM_SYSTEM_BIOS(5, "smi10", "Sun Monitor, Version 1.1 (SMI10)")                             // osc=19.6, div=4, watchdog=1
 	ROM_SYSTEM_BIOS(6, "aj", "Sun-1 Workstation Monitor; PROM 1&3: Rev AJ; PROM 2&4: Rev AJ")   // osc=20, div=4, watchdog=1
+	ROM_SYSTEM_BIOS(7, "de", "Sun Workstation Monitor; PROM 1&3: 525-0510 Rev D; PROM 2&4: Rev E")  // osc=20, div=4, watchdog=1
 
 	/*
 	 * The prom0 region at 0x02'0000 holds the primary firmware, and is also
@@ -466,6 +471,14 @@ ROM_START(sun1)
 	ROMX_LOAD("sun1c_1h.u103", 0x0000, 0x2000, CRC(4c58de6c) SHA1(f417a0a013d4ca3aaf565b0e7a88dcf3da1347c1), ROM_SKIP(1) | ROM_BIOS(6))
 	ROMX_LOAD("sun1c_1l.u101", 0x0001, 0x2000, CRC(41c47355) SHA1(a38df286ab8ba9a462862ab1cc9fa28b79fb9949), ROM_SKIP(1) | ROM_BIOS(6))
 
+	// PROM 1&3: 525-0510 Rev D; PROM 2&4: Rev E (bitsavers sun1_roms_rD_rE)
+	// stc @ 5MHz (20MHz / 4), standard counter use: counter 1 watchdog
+	// (mode 0601 load=7450), counter 3 refresh (mode 0622 load=5000), 4 and 5
+	// uart clocks.  Screen and keyboard console: at reset it waits 40ms for
+	// the keyboard's idle code and an identity byte, else uses RS232 A.
+	ROMX_LOAD("s1.103", 0x0000, 0x2000, CRC(9f01718a) SHA1(2fed6d48c97feb27b4b81aec7d4bbb06e7a26d48), ROM_SKIP(1) | ROM_BIOS(7))
+	ROMX_LOAD("s1.101", 0x0001, 0x2000, CRC(091338d8) SHA1(16729e1a21f53c69d7896d66820468566ca77a81), ROM_SKIP(1) | ROM_BIOS(7))
+
 	/*
 	 * The prom1 region at 0x04'0000 holds secondary/optional diagnostic or
 	 * boot firmware.
@@ -479,6 +492,9 @@ ROM_START(sun1)
 	// PROM 2&4: Rev AJ
 	ROMX_LOAD("sun1c_2h.u104", 0x0000, 0x2000, CRC(b5cbcb2b) SHA1(8f906dbdc9b2af90bc8f942eebe7006be0ff4e86), ROM_SKIP(1) | ROM_BIOS(6))
 	ROMX_LOAD("sun1c_2l.u102", 0x0001, 0x2000, CRC(dc82578b) SHA1(65bf18a8a40171ec08137a0c446da3b272b9ccbc), ROM_SKIP(1) | ROM_BIOS(6))
+
+	ROMX_LOAD("s1.104", 0x0000, 0x2000, CRC(41a7bf62) SHA1(f52eef88079600d6398afd2006765a46c8b1b249), ROM_SKIP(1) | ROM_BIOS(7))
+	ROMX_LOAD("s1.102", 0x0001, 0x2000, CRC(5b5a8ea8) SHA1(22c1d6e388143406a3fefc10f2cfc1f55c028d41), ROM_SKIP(1) | ROM_BIOS(7))
 
 	ROM_REGION(0x10000, "cpu", ROMREGION_ERASEFF)
 	ROM_LOAD("cpuu503.p2.bin", 0x0000, 0x0200, CRC(12d9a6be) SHA1(fca99f9c5afc630ac67cbd4e5ba4e5242b826848))
