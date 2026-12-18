@@ -70,6 +70,7 @@ protected:
 		, m_mmu(*this, "mmu")
 		, m_duart(*this, "duart")
 		, m_stc(*this, "stc")
+		, m_uart_clock(*this, "uart_clock")
 		, m_boot(*this, "boot")
 	{
 	}
@@ -108,6 +109,7 @@ protected:
 	required_device<sun1_mmu_device> m_mmu;
 	required_device<upd7201_device> m_duart;
 	required_device<am9513_device> m_stc;
+	required_device<clock_device> m_uart_clock;
 
 	memory_view m_boot;
 
@@ -117,6 +119,7 @@ protected:
 	u8 m_irq;
 	bool m_watchdog;
 	bool m_parity;
+	bool m_aj;
 };
 
 void multibus_sun1_device::device_start()
@@ -138,6 +141,7 @@ void multibus_sun1_device::device_reset()
 	XTAL oscillator = 16_MHz_XTAL;
 	unsigned divisor = 4;
 	m_watchdog = false;
+	m_aj = false;
 
 	switch (system_bios())
 	{
@@ -159,8 +163,12 @@ void multibus_sun1_device::device_reset()
 	case 7:
 		oscillator = 20_MHz_XTAL;
 		m_watchdog = true;
+		m_aj = true;
 		break;
 	}
+
+	// the fixed uart clock only runs on the "aj" board
+	m_uart_clock->set_clock_scale(m_aj ? 1.0 : 0.0);
 
 	// configure cpu, stc and duart clocks
 	m_cpu->set_clock(oscillator / 2);
@@ -214,34 +222,49 @@ void multibus_sun1_device::device_add_mconfig(machine_config &config)
 				m_cpu->trigger_bus_error();
 		});
 
-	// default configuration (1=watchdog, 2=user, 3=refresh, 4=uarta, 5=uartb)
+	// default configuration (1=watchdog, 2=user, 3=refresh, 4=uarta, 5=uartb);
+	// the "aj" board instead has refresh on counter 5 and drives both uart
+	// channels from a fixed clock, so counters 3-5 are routed at run time
 	AM9513(config, m_stc);
 	m_stc->set_fout_gate(1);
 	m_stc->out1_cb().set(FUNC(multibus_sun1_device::watchdog_w));
 	m_stc->out2_cb().set(FUNC(multibus_sun1_device::irq_w<M68K_IRQ_6>));
-	m_stc->out3_cb().set(FUNC(multibus_sun1_device::irq_w<M68K_IRQ_7>));
-	m_stc->out4_cb().set(m_duart, FUNC(upd7201_device::rxca_w));
-	m_stc->out4_cb().append(m_duart, FUNC(upd7201_device::txca_w));
-	m_stc->out5_cb().set(m_duart, FUNC(upd7201_device::rxcb_w));
-	m_stc->out5_cb().append(m_duart, FUNC(upd7201_device::txcb_w));
-
-	if (false)
-	{
-		// TODO: "aj" firmware has refresh on counter 5, and fixed-speed uarts
-		m_stc->out3_cb().set_nop();
-		m_stc->out4_cb().set_nop();
-		m_stc->out5_cb().set(FUNC(multibus_sun1_device::irq_w<M68K_IRQ_7>));
-
-		// assume duart rxc/txc driven at 9600baud (x16 clock)
-		CLOCK(config, "duart_clock", 9600 * 16).signal_handler().set(
-			[this](int state)
+	m_stc->out3_cb().set(
+		[this](int state)
+		{
+			if (!m_aj)
+				irq_w<M68K_IRQ_7>(state);
+		});
+	m_stc->out4_cb().set(
+		[this](int state)
+		{
+			if (!m_aj)
 			{
-				m_duart->txca_w(state);
 				m_duart->rxca_w(state);
-				m_duart->txcb_w(state);
+				m_duart->txca_w(state);
+			}
+		});
+	m_stc->out5_cb().set(
+		[this](int state)
+		{
+			if (m_aj)
+				irq_w<M68K_IRQ_7>(state);
+			else
+			{
 				m_duart->rxcb_w(state);
-			});
-	}
+				m_duart->txcb_w(state);
+			}
+		});
+
+	// "aj" uart clock: assume both channels at 9600 baud (x16 clock)
+	CLOCK(config, m_uart_clock, 9600 * 16).signal_handler().set(
+		[this](int state)
+		{
+			m_duart->txca_w(state);
+			m_duart->rxca_w(state);
+			m_duart->txcb_w(state);
+			m_duart->rxcb_w(state);
+		});
 
 	// port A: txd, rxd, rts, cts, dsr, dtr
 	// port B: txd, rxd
