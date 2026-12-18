@@ -4044,6 +4044,8 @@ if BUSES["MULTIBUS"] then
 		MAME_DIR .. "src/devices/bus/multibus/isbc202.h",
 		MAME_DIR .. "src/devices/bus/multibus/isbc8024.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/isbc8024.h",
+		MAME_DIR .. "src/devices/bus/multibus/ci8086.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/ci8086.h",
 		MAME_DIR .. "src/devices/bus/multibus/cpuap.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/cpuap.h",
 		MAME_DIR .. "src/devices/bus/multibus/serad.cpp",
