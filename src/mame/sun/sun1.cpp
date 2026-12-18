@@ -67,6 +67,7 @@
 
 #include "bus/multibus/multibus.h"
 #include "bus/multibus/sun1.h"
+#include "bus/multibus/sun1_video.h"
 
 namespace {
 
@@ -99,6 +100,7 @@ void sun1_state::machine_reset()
 static void sun1_cards(device_slot_interface &device)
 {
 	device.option_add("processor", MULTIBUS_SUN1);
+	device.option_add("graphics", MULTIBUS_SUN1_VIDEO);
 }
 
 void sun1_state::sun1(machine_config &config)
