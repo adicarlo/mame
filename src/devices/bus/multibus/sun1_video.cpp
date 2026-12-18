@@ -27,20 +27,28 @@
     Source is left-justified (D15 is the pixel at X); Mask is aligned to
     X mod 16, so it repeats as a pattern.  A 1 pixel is white.
 
-    Control: D15-13 interrupt level, D10 LED off, D9 video enable, D8
-    interrupt enable; cleared by INIT.  With interrupts enabled the board
-    interrupts at each vertical retrace, until Interrupt Clear is accessed.
+    Control: D15-13 interrupt level, D9 video enable, D8 interrupt enable
+    (D12-10 are not connected: the manual's LED bit has no hardware); only
+    Control is cleared by INIT.  Level L drives Multibus INT(7-L).  With
+    interrupts enabled the board interrupts once a field, until Interrupt
+    Clear is accessed.
 
-    Reads never update.  The board fetches the 16 pixels at X,Y (into
-    Source for operation 2, Mask for operation 3) and returns them on the
-    following read: read data runs one access behind (5.5.5).
+    Reads never update.  Every read runs a memory cycle at X,Y: operation 2
+    loads Source with the pixels there, operation 3 loads Mask with the
+    word there.  The bus gets Source, through a latch loaded by the read
+    before, so read data runs one access behind (5.5.5).  A run of pixels
+    past the end of a line wraps within the line.
 
-    Inferred: what a read returns for operations 0 and 1 (taken to be the
-    pixels as well); that a run of pixels past X 1023 wraps; the video
-    timing (no document held gives it, 60 Hz assumed); the reset state of
-    registers other than Control (taken as zero).  The PROMs (edge masks,
-    sequencer and video timing, going by their contents) are kept but not
-    used.
+    From the SUN Graphics Board Rev C Documentation Package (VLSI Systems,
+    Feb 1982; sheets G1-G7, PROM sources): a 31.25 MHz pixel clock, 81
+    words a line (the g0 PROM as dumped, a later revision than the printed
+    source), 2:1 interlace.  Inferred: the field rate, about 57 Hz (the
+    vertical total sits behind a jumper); that a read with operation 1
+    loads nothing (the package suggests it may load the register from
+    memory); the reset state of registers other than Control, which the
+    hardware leaves undefined (zero here).  The PROMs (video timing g0/g1,
+    CAS enables g20/g21, rotate g4, memory sequencer g60/g61) are kept but
+    not used.
 */
 
 #include "emu.h"
@@ -147,7 +155,9 @@ ioport_constructor multibus_sun1_video_device::device_input_ports() const
 void multibus_sun1_video_device::device_add_mconfig(machine_config &config)
 {
 	SCREEN(config, m_screen);
-	m_screen->set_refresh_hz(60);
+	// 2:1 interlaced at about 57 fields a second; drawn here as one
+	// progressive frame per field, which is when the board interrupts
+	m_screen->set_refresh_hz(57);
 	m_screen->set_vblank_time(ATTOSECONDS_IN_USEC(1000));
 	m_screen->set_size(1024, 800);
 	m_screen->set_visarea_full();
@@ -201,7 +211,8 @@ void multibus_sun1_video_device::device_reset()
 
 void multibus_sun1_video_device::set_irq(bool state)
 {
-	unsigned const level = BIT(m_control, 13, 3);
+	// level L drives Multibus INT(7-L)\, through a 74LS145
+	unsigned const level = 7 - BIT(m_control, 13, 3);
 	if (m_irq && (!state || level != m_level))
 		int_w(m_level, 1);
 	m_irq = state;
@@ -304,12 +315,15 @@ u16 multibus_sun1_video_device::gx_r(offs_t offset)
 		m_source = pixels;
 		break;
 	case 3:
-		m_mask = pixels;
+		// the mask is aligned to the word, not to X
+		m_mask = m_fb[(m_y[pair] & 1023) * 64 + ((m_x[pair] >> 4) & 63)];
 		break;
 	}
 
+	// the bus gets the Source register, through a latch loaded by the
+	// previous read
 	u16 const data = m_read;
-	m_read = pixels;
+	m_read = m_source;
 	return data;
 }
 
