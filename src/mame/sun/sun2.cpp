@@ -214,6 +214,7 @@ public:
 
 	void sun2_120(machine_config &config);
 	void sun2_170(machine_config &config);
+	void sun1_100u(machine_config &config);
 	void sun2vme(machine_config &config);
 	void sun2_50(machine_config &config);
 	void sun2_130(machine_config &config);
@@ -1802,6 +1803,23 @@ DEVICE_INPUT_DEFAULTS_END
     the console is the screen and keyboard, as on the 2/120.  The slot
     numbers are Sun's.
 */
+// The Sun-1/100U and 150U: Sun-1s upgraded with the Sun-2 Multibus CPU and
+// memory boards, keeping the Sun-1 graphics board and the Sun-1 keyboard
+// and mouse on J2.  The PROMs say which keyboard they expect.
+void sun2_state::sun1_100u(machine_config &config)
+{
+	sun2mbus(config);
+
+	m_j2kbd->set_default_option("ms103sd30");
+	m_j2mouse->set_default_option("mouse");
+
+	MULTIBUS_SLOT(config, "slot1", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot2", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot3", m_multibus, sun2_multibus_cards, nullptr, false);
+	MULTIBUS_SLOT(config, "slot4", m_multibus, sun2_multibus_cards, "sun1_video", false);
+	MULTIBUS_SLOT(config, m_video_slot, m_multibus, sun2_video_cards, nullptr, false);
+}
+
 void sun2_state::sun2_170(machine_config &config)
 {
 	sun2mbus(config);
@@ -1862,6 +1880,25 @@ ROM_END
 // stands in.
 #define rom_sun2_170 rom_sun2_120
 
+ROM_START( sun1_100u )
+	// Rev N for the 100U and 150U, in two versions: NK for the two-tone
+	// (Micro Switch) keyboard and NV for the VT100-style (Key Tronic) one
+	ROM_REGION16_BE(0x10000, "bootprom", ROMREGION_ERASEFF)
+	ROM_SYSTEM_BIOS(0, "revnk", "Bootrom Rev N, two-tone keyboard")
+	ROMX_LOAD("revnk.b11", 0x0000, 0x4000, CRC(1f2dc473) SHA1(eb30f979b528f15c5139d604e0a99b393582920e), ROM_SKIP(1) | ROM_BIOS(0))
+	ROM_RELOAD(0x8000, 0x4000)
+	ROMX_LOAD("revnk.b10", 0x0001, 0x4000, CRC(c79b439f) SHA1(6cf0a41834a4189b20778a88b3badb600e4c5674), ROM_SKIP(1) | ROM_BIOS(0))
+	ROM_RELOAD(0x8001, 0x4000)
+	ROM_SYSTEM_BIOS(1, "revnv", "Bootrom Rev N, VT100 keyboard")
+	ROMX_LOAD("revnv.b11", 0x0000, 0x4000, CRC(9aa30312) SHA1(4d977d1d99e92bf6d8c74fad6d7e29c432e71412), ROM_SKIP(1) | ROM_BIOS(1))
+	ROM_RELOAD(0x8000, 0x4000)
+	ROMX_LOAD("revnv.b10", 0x0001, 0x4000, CRC(878c7f51) SHA1(f8530dac49440ce9c7818466f5b507c06db42d1d), ROM_SKIP(1) | ROM_BIOS(1))
+	ROM_RELOAD(0x8001, 0x4000)
+
+	ROM_REGION(0x20, "idprom", ROMREGION_ERASEFF)
+	ROM_LOAD("sun2120-idprom.bin", 0x000000, 0x000020, CRC(eec8cd1d) SHA1(6a78dc0ea6f9cc7687cffea754d65864fb751ebf))
+ROM_END
+
 ROM_START( sun2_50 )
 	// J600 is set to 1-2 and 5-6 for 27128 EPROMs, 3-4 and 5-6 for 27256s and 3-4 and 7-8 for 27512s
 	ROM_REGION16_BE(0x10000, "bootprom", ROMREGION_ERASEFF)
@@ -1888,9 +1925,10 @@ ROM_END
 
 /* Driver */
 
-//    YEAR   NAME      PARENT    COMPAT  MACHINE   INPUT     CLASS       INIT        COMPANY             FULLNAME     FLAGS
-COMP( 1983,  sun2_120, 0,        0,      sun2_120, sun2mbus, sun2_state, empty_init, "Sun Microsystems", "Sun 2/120", MACHINE_SUPPORTS_SAVE)
-COMP( 1983,  sun2_170, sun2_120, 0,      sun2_170, sun2mbus, sun2_state, empty_init, "Sun Microsystems", "Sun 2/170", MACHINE_SUPPORTS_SAVE)
-COMP( 1984,  sun2_50,  0,        0,      sun2_50,  sun2,     sun2_state, empty_init, "Sun Microsystems", "Sun 2/50",  MACHINE_SUPPORTS_SAVE)
-COMP( 1985?, sun2_130, sun2_50,  0,      sun2_130, sun2,     sun2_state, empty_init, "Sun Microsystems", "Sun 2/130", MACHINE_SUPPORTS_SAVE)
-COMP( 1984,  sun2_160, sun2_50,  0,      sun2_160, sun2,     sun2_state, empty_init, "Sun Microsystems", "Sun 2/160", MACHINE_SUPPORTS_SAVE)
+//    YEAR   NAME       PARENT    COMPAT  MACHINE   INPUT     CLASS       INIT        COMPANY             FULLNAME     FLAGS
+COMP( 1983,  sun2_120,  0,        0,      sun2_120, sun2mbus, sun2_state, empty_init, "Sun Microsystems", "Sun 2/120", MACHINE_SUPPORTS_SAVE)
+COMP( 1983,  sun2_170,  sun2_120, 0,      sun2_170, sun2mbus, sun2_state, empty_init, "Sun Microsystems", "Sun 2/170", MACHINE_SUPPORTS_SAVE)
+COMP( 1984,  sun1_100u, sun2_120, 0,     sun1_100u, sun2mbus, sun2_state, empty_init, "Sun Microsystems", "Sun-1/100U", MACHINE_SUPPORTS_SAVE | MACHINE_NO_SOUND_HW)
+COMP( 1984,  sun2_50,   0,        0,      sun2_50,  sun2,     sun2_state, empty_init, "Sun Microsystems", "Sun 2/50",  MACHINE_SUPPORTS_SAVE)
+COMP( 1985?, sun2_130,  sun2_50,  0,      sun2_130, sun2,     sun2_state, empty_init, "Sun Microsystems", "Sun 2/130", MACHINE_SUPPORTS_SAVE)
+COMP( 1984,  sun2_160,  sun2_50,  0,      sun2_160, sun2,     sun2_state, empty_init, "Sun Microsystems", "Sun 2/160", MACHINE_SUPPORTS_SAVE)
