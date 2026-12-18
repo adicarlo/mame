@@ -4048,6 +4048,8 @@ if BUSES["MULTIBUS"] then
 		MAME_DIR .. "src/devices/bus/multibus/cpuap.h",
 		MAME_DIR .. "src/devices/bus/multibus/serad.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/serad.h",
+		MAME_DIR .. "src/devices/bus/multibus/smd2180.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/smd2180.h",
 		MAME_DIR .. "src/devices/bus/multibus/labtam_3232.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/labtam_3232.h",
 		MAME_DIR .. "src/devices/bus/multibus/labtam_vducom.cpp",
