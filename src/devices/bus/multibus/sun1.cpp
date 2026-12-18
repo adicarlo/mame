@@ -32,6 +32,7 @@
 #include "sun1.h"
 
 #include "bus/rs232/rs232.h"
+#include "bus/sunpar/sunpar.h"
 #include "cpu/m68000/m68000.h"
 #include "machine/am9513.h"
 #include "machine/clock.h"
@@ -71,6 +72,9 @@ protected:
 		, m_duart(*this, "duart")
 		, m_stc(*this, "stc")
 		, m_uart_clock(*this, "uart_clock")
+		, m_j2kbd(*this, "j2kbd")
+		, m_j2mouse(*this, "j2mouse")
+		, m_j2conf(*this, "J2CONF")
 		, m_boot(*this, "boot")
 	{
 	}
@@ -86,7 +90,10 @@ protected:
 	void cpu_mem(address_map &map);
 
 	void prom0_w(u16 data);
-	u16 parallel_r() { return 0x1fff; }
+	// J2: the keyboard on IN15-8, the mouse on IN7-0, with pull-ups, so an
+	// empty plug reads ones (Sun-1 System Reference Manual 3.8); a jumper
+	// holds its line low whatever is plugged in
+	u16 parallel_r() { return m_j2conf->read() & ((u16(m_j2kbd->data_r()) << 8) | m_j2mouse->data_r()); }
 
 	void watchdog_w(int state);
 	template <unsigned N> void irq_w(int state);
@@ -110,6 +117,9 @@ protected:
 	required_device<upd7201_device> m_duart;
 	required_device<am9513_device> m_stc;
 	required_device<clock_device> m_uart_clock;
+	required_device<sun_par_port_device> m_j2kbd;
+	required_device<sun_par_port_device> m_j2mouse;
+	required_ioport m_j2conf;
 
 	memory_view m_boot;
 
@@ -282,6 +292,9 @@ void multibus_sun1_device::device_add_mconfig(machine_config &config)
 
 	rs232_port_device &rs232b(RS232_PORT(config, "rs232b", default_rs232_devices, nullptr));
 	rs232b.rxd_handler().set(m_duart, FUNC(upd7201_device::rxb_w));
+
+	SUN_PAR_PORT(config, m_j2kbd, sun_par_keyboards, nullptr);
+	SUN_PAR_PORT(config, m_j2mouse, sun_par_mice, nullptr);
 }
 
 void multibus_sun1_device::device_config_complete()
@@ -473,7 +486,63 @@ const tiny_rom_entry *multibus_sun1_device::device_rom_region() const
 	return ROM_NAME(sun1);
 }
 
+// Configuration jumpers on J2's input lines.  The monitors read the port once
+// at reset as their configuration word (the Stanford monitor's ConfReg: host
+// and console speeds, use of the frame buffer, boot file), and the
+// diagnostic PROM reads IN15-13 as its test selection; a line floats high
+// unless a jumper pulls it low [inferred: the board manual lists no other
+// configuration jumpers].  The default, IN15-13 jumpered, is the value MAME
+// used before J2 was modelled.
 static INPUT_PORTS_START(sun1)
+	PORT_START("J2CONF")
+	PORT_CONFNAME(0x8000, 0x0000, "J2 IN15")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x8000, "Open")
+	PORT_CONFNAME(0x4000, 0x0000, "J2 IN14")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x4000, "Open")
+	PORT_CONFNAME(0x2000, 0x0000, "J2 IN13")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x2000, "Open")
+	PORT_CONFNAME(0x1000, 0x1000, "J2 IN12")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x1000, "Open")
+	PORT_CONFNAME(0x0800, 0x0800, "J2 IN11")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0800, "Open")
+	PORT_CONFNAME(0x0400, 0x0400, "J2 IN10")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0400, "Open")
+	PORT_CONFNAME(0x0200, 0x0200, "J2 IN9")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0200, "Open")
+	PORT_CONFNAME(0x0100, 0x0100, "J2 IN8")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0100, "Open")
+	PORT_CONFNAME(0x0080, 0x0080, "J2 IN7")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0080, "Open")
+	PORT_CONFNAME(0x0040, 0x0040, "J2 IN6")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0040, "Open")
+	PORT_CONFNAME(0x0020, 0x0020, "J2 IN5")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0020, "Open")
+	PORT_CONFNAME(0x0010, 0x0010, "J2 IN4")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0010, "Open")
+	PORT_CONFNAME(0x0008, 0x0008, "J2 IN3")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0008, "Open")
+	PORT_CONFNAME(0x0004, 0x0004, "J2 IN2")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0004, "Open")
+	PORT_CONFNAME(0x0002, 0x0002, "J2 IN1")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0002, "Open")
+	PORT_CONFNAME(0x0001, 0x0001, "J2 IN0")
+	PORT_CONFSETTING(0x0000, "Jumper")
+	PORT_CONFSETTING(0x0001, "Open")
 INPUT_PORTS_END
 
 ioport_constructor multibus_sun1_device::device_input_ports() const
@@ -532,6 +601,7 @@ const tiny_rom_entry *multibus_sgi_pm1_device::device_rom_region() const
 }
 
 static INPUT_PORTS_START(sgi_pm1)
+	PORT_INCLUDE(sun1)
 INPUT_PORTS_END
 
 ioport_constructor multibus_sgi_pm1_device::device_input_ports() const
