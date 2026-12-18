@@ -120,7 +120,9 @@ u32 sun2_bw2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, 
 {
 	if (!BIT(m_ctrl, 15))
 	{
-		bitmap.fill(0, cliprect); // the beam is off
+		// display enable off holds the video shifter from loading, so every
+		// pixel is black (2/50 schematic sheets 16 and 18)
+		bitmap.fill(0, cliprect);
 		return 0;
 	}
 
