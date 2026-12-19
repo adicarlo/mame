@@ -107,6 +107,7 @@ void sun1_state::machine_reset()
 static void sun1_cards(device_slot_interface &device)
 {
 	device.option_add("processor", MULTIBUS_SUN1);
+	device.option_add("processor68010", MULTIBUS_SUN1_68010);
 	device.option_add("graphics", MULTIBUS_SUN1_VIDEO);
 	device.option_add("3c400", MULTIBUS_3C400);
 	device.option_add("ci8086_128k", MULTIBUS_CI8086_128K);
