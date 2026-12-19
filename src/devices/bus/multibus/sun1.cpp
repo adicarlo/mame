@@ -5,7 +5,7 @@
  * This device emulates the Multibus Sun-1 CPU board, which consists of the
  * following key components:
  *
- *  - 68000 CPU @ 8/10MHz
+ *  - 68000 CPU @ 8/10MHz (or a 68010, a separate device here)
  *  - Sun-1 memory management unit
  *  - 256KiB RAM + up to 32KiB EPROM
  *  - Am9513 system timing controller
@@ -34,6 +34,7 @@
 #include "bus/rs232/rs232.h"
 #include "bus/sunpar/sunpar.h"
 #include "cpu/m68000/m68000.h"
+#include "cpu/m68000/m68010.h"
 #include "machine/am9513.h"
 #include "machine/clock.h"
 #include "machine/sun1_mmu.h"
@@ -75,6 +76,7 @@ protected:
 		, m_j2kbd(*this, "j2kbd")
 		, m_j2mouse(*this, "j2mouse")
 		, m_j2conf(*this, "J2CONF")
+		, m_memexp(*this, "MEMEXP")
 		, m_boot(*this, "boot")
 	{
 	}
@@ -88,6 +90,16 @@ protected:
 	virtual void device_reset() override ATTR_COLD;
 
 	void cpu_mem(address_map &map);
+
+	// the processor and how it reaches the MMU differ between the 68000 and
+	// 68010 boards
+	virtual void add_cpu(machine_config &config);
+	virtual address_space &physical() { return m_cpu->space(AS_PROGRAM); }
+	virtual void mmu_enable(bool enable)
+	{
+		downcast<m68000_device &>(*m_cpu).set_current_mmu(enable ? static_cast<m68000_device::mmu *>(m_mmu.target()) : this);
+	}
+	virtual void mmu_error(int state);
 
 	void prom0_w(u16 data);
 	// J2: the keyboard on IN15-8, the mouse on IN7-0, with pull-ups, so an
@@ -120,7 +132,7 @@ protected:
 
 	bool boot() const { return m_boot.entry().has_value(); }
 
-	required_device<m68000_device> m_cpu;
+	required_device<m68000_base_device> m_cpu;
 	required_device<sun1_mmu_device> m_mmu;
 	required_device<upd7201_device> m_duart;
 	required_device<am9513_device> m_stc;
@@ -128,6 +140,7 @@ protected:
 	required_device<sun_par_port_device> m_j2kbd;
 	required_device<sun_par_port_device> m_j2mouse;
 	required_ioport m_j2conf;
+	required_ioport m_memexp;
 
 	memory_view m_boot;
 
@@ -138,6 +151,9 @@ protected:
 	bool m_watchdog;
 	bool m_parity;
 	bool m_aj;
+
+	std::unique_ptr<u16[]> m_expansion;    // the memory expansion boards
+	bool m_expansion_installed;
 };
 
 void multibus_sun1_device::device_start()
@@ -146,8 +162,13 @@ void multibus_sun1_device::device_start()
 	save_item(NAME(m_watchdog));
 	save_item(NAME(m_parity));
 
-	m_cpu->space(AS_PROGRAM).specific(m_cpu_mem);
-	m_cpu->space(m68000_device::AS_CPU_SPACE).specific(m_cpu_spc);
+	physical().specific(m_cpu_mem);
+	m_cpu->space(m68000_base_device::AS_CPU_SPACE).specific(m_cpu_spc);
+
+	// room for two memory expansion boards, 768K each
+	m_expansion = std::make_unique<u16[]>(0x180000 / 2);
+	save_pointer(NAME(m_expansion), 0x180000 / 2);
+	m_expansion_installed = false;
 
 	m_irq = 0;
 }
@@ -199,9 +220,22 @@ void multibus_sun1_device::device_reset()
 
 	m_parity = false;
 
+	// the memory expansion boards, on P2: the first from 256K, the second
+	// from 1M, adding to on-board memory (Sun-1 System Reference Manual
+	// 800-0345, 2.4)
+	if (!m_expansion_installed)
+	{
+		unsigned const boards = m_memexp->read();
+		if (boards >= 1)
+			physical().install_ram(0x04'0000, 0x0f'ffff, &m_expansion[0]);
+		if (boards >= 2)
+			physical().install_ram(0x10'0000, 0x1b'ffff, &m_expansion[0xc0000 / 2]);
+		m_expansion_installed = true;
+	}
+
 	if (!boot())
 	{
-		m_cpu->set_current_mmu(this);
+		mmu_enable(false);
 
 		// disable interrupts
 		for (unsigned i = 0; i < 7; i++)
@@ -214,9 +248,7 @@ void multibus_sun1_device::device_reset()
 
 void multibus_sun1_device::device_add_mconfig(machine_config &config)
 {
-	M68000(config, m_cpu, 0);
-	m_cpu->set_current_mmu(this);
-	m_cpu->set_addrmap(AS_PROGRAM, &multibus_sun1_device::cpu_mem);
+	add_cpu(config);
 
 	// route multibus interrupts 1..4 to cpu
 	// TODO: on the Rev D board the J902 jumper block picks which interrupt
@@ -230,24 +262,7 @@ void multibus_sun1_device::device_add_mconfig(machine_config &config)
 	int_callback<4>().set(FUNC(multibus_sun1_device::irq_w<M68K_IRQ_4>)).invert();
 
 	SUN1_MMU(config, m_mmu);
-	m_mmu->error().set(
-		[this](int state)
-		{
-			// check multibus access pending
-			if (state == sun1_mmu_device::MMU_DEFER)
-			{
-				if (!m_watchdog || (m_irq & WATCHDOG))
-				{
-					LOGMASKED(LOG_DOG, "watchdog bus error\n");
-					m_cpu->trigger_bus_error();
-					m_mmu->reset();
-				}
-				else
-					m_cpu->defer_access();
-			}
-			else
-				m_cpu->trigger_bus_error();
-		});
+	m_mmu->error().set([this](int state) { mmu_error(state); });
 
 	// default configuration (1=watchdog, 2=user, 3=refresh, 4=uarta, 5=uartb);
 	// the "aj" board instead has refresh on counter 5 and drives both uart
@@ -314,10 +329,36 @@ void multibus_sun1_device::device_add_mconfig(machine_config &config)
 	SUN_PAR_PORT(config, m_j2mouse, sun_par_mice, nullptr);
 }
 
+void multibus_sun1_device::add_cpu(machine_config &config)
+{
+	M68000(config, m_cpu, 0).set_current_mmu(this);
+	m_cpu->set_addrmap(AS_PROGRAM, &multibus_sun1_device::cpu_mem);
+}
+
+void multibus_sun1_device::mmu_error(int state)
+{
+	m68000_device &cpu = downcast<m68000_device &>(*m_cpu);
+
+	// check multibus access pending
+	if (state == sun1_mmu_device::MMU_DEFER)
+	{
+		if (!m_watchdog || (m_irq & WATCHDOG))
+		{
+			LOGMASKED(LOG_DOG, "watchdog bus error\n");
+			cpu.trigger_bus_error();
+			m_mmu->reset();
+		}
+		else
+			cpu.defer_access();
+	}
+	else
+		cpu.trigger_bus_error();
+}
+
 void multibus_sun1_device::device_config_complete()
 {
 	m_mmu.lookup()->set_space<0>(m_cpu, AS_PROGRAM);
-	m_mmu.lookup()->set_space<1>(m_cpu, m68000_device::AS_CPU_SPACE);
+	m_mmu.lookup()->set_space<1>(m_cpu, m68000_base_device::AS_CPU_SPACE);
 	m_mmu.lookup()->set_space<2>(m_bus, AS_PROGRAM);
 	m_mmu.lookup()->set_space<3>(m_bus, AS_IO);
 }
@@ -375,7 +416,7 @@ void multibus_sun1_device::prom0_w(u16 data)
 	{
 		LOG("boot mode disabled (%s)\n", machine().describe_context());
 
-		m_cpu->set_current_mmu(m_mmu);
+		mmu_enable(true);
 
 		// enable interrupts
 		for (unsigned i = 0; i < 7; i++)
@@ -526,6 +567,12 @@ const tiny_rom_entry *multibus_sun1_device::device_rom_region() const
 // overrides its half [inf].  The default, IN15-13 grounded, is the value MAME
 // used before J2 was modelled.
 static INPUT_PORTS_START(sun1)
+	PORT_START("MEMEXP")
+	PORT_CONFNAME(0x03, 0x00, "Memory expansion boards (P2)")
+	PORT_CONFSETTING(0x00, "None (256K)")
+	PORT_CONFSETTING(0x01, "One (1M)")
+	PORT_CONFSETTING(0x02, "Two (1.75M)")
+
 	PORT_START("J2CONF")
 	PORT_CONFNAME(0x8000, 0x0000, "J2 IN15")
 	PORT_CONFSETTING(0x0000, "Grounded")
@@ -580,6 +627,140 @@ INPUT_PORTS_END
 ioport_constructor multibus_sun1_device::device_input_ports() const
 {
 	return INPUT_PORTS_NAME(sun1);
+}
+
+/*
+ * The board with a 68010, which the board was designed to take (SUN
+ * Workstation Architecture, CSL-TR-82-229, "designed to use the virtual
+ * memory version of the 68000, the 68010, without modifications"; Sun-1
+ * System Reference Manual 4.1).  SunOS 0.4 needs it: its kernel uses rtd.
+ *
+ * The 68010 core has no hooks for an external MMU in the access path, so
+ * the whole processor address space goes to handlers that apply the boot
+ * state or the Sun-1 MMU translation, and the board's own decode (on-board
+ * memory, PROMs, UART, timer, MMU registers) moves to a separate physical
+ * space.  An access the MMU refuses takes a bus error with the fault
+ * details, and the instruction can be rerun.  A Multibus access with no
+ * responder bus errors at once instead of after the watchdog's timeout.
+ */
+class multibus_sun1_68010_device
+	: public multibus_sun1_device
+	, public device_memory_interface
+{
+public:
+	multibus_sun1_68010_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock)
+		: multibus_sun1_device(mconfig, MULTIBUS_SUN1_68010, tag, owner, clock)
+		, device_memory_interface(mconfig, *this)
+		, m_physical_config("physical", ENDIANNESS_BIG, 16, 24, 0, address_map_constructor(FUNC(multibus_sun1_68010_device::cpu_mem), this))
+		, m_fault_addr(0)
+		, m_fault_read(0)
+		, m_fault_fc(0)
+	{
+	}
+
+	// the same PROMs as the 68000 board
+	static auto parent_rom_device_type() { return &MULTIBUS_SUN1; }
+
+protected:
+	// device_t implementation
+	virtual void device_config_complete() override ATTR_COLD;
+	virtual void device_start() override ATTR_COLD;
+
+	// device_memory_interface implementation
+	virtual space_config_vector memory_space_config() const override
+	{
+		return space_config_vector{ std::make_pair(0, &m_physical_config) };
+	}
+
+	// multibus_sun1_device implementation
+	virtual void add_cpu(machine_config &config) override;
+	virtual address_space &physical() override { return space(0); }
+	virtual void mmu_enable(bool enable) override {}
+	virtual void mmu_error(int state) override;
+
+	void cpu_map(address_map &map) ATTR_COLD;
+	u16 cpu_r(offs_t offset, u16 mem_mask);
+	void cpu_w(offs_t offset, u16 data, u16 mem_mask);
+
+private:
+	address_space_config const m_physical_config;
+	memory_access<24, 1, 0, ENDIANNESS_BIG>::specific m_physical;
+
+	// the access in progress, for the bus error frame
+	offs_t m_fault_addr;
+	u8 m_fault_read;
+	u8 m_fault_fc;
+};
+
+void multibus_sun1_68010_device::device_config_complete()
+{
+	multibus_sun1_device::device_config_complete();
+
+	// the MMU's on-board space is the physical space, not the processor's
+	m_mmu.lookup()->set_space<0>(*this, DEVICE_SELF, 0);
+}
+
+void multibus_sun1_68010_device::device_start()
+{
+	multibus_sun1_device::device_start();
+
+	space(0).specific(m_physical);
+}
+
+void multibus_sun1_68010_device::add_cpu(machine_config &config)
+{
+	M68010(config, m_cpu, 0);
+	m_cpu->set_addrmap(AS_PROGRAM, &multibus_sun1_68010_device::cpu_map);
+}
+
+void multibus_sun1_68010_device::cpu_map(address_map &map)
+{
+	map(0x00'0000, 0xff'ffff).rw(FUNC(multibus_sun1_68010_device::cpu_r), FUNC(multibus_sun1_68010_device::cpu_w));
+}
+
+u16 multibus_sun1_68010_device::cpu_r(offs_t offset, u16 mem_mask)
+{
+	offs_t const logical = offset << 1;
+
+	if (boot())
+		return m_physical.read_word(logical, mem_mask);
+
+	u8 const fc = downcast<m68010_device &>(*m_cpu).get_fc();
+	m_fault_addr = logical;
+	m_fault_read = 1;
+	m_fault_fc = fc;
+
+	return m_mmu->cpu_read(fc, logical, mem_mask);
+}
+
+void multibus_sun1_68010_device::cpu_w(offs_t offset, u16 data, u16 mem_mask)
+{
+	offs_t const logical = offset << 1;
+
+	if (boot())
+	{
+		m_physical.write_word(logical, data, mem_mask);
+		return;
+	}
+
+	u8 const fc = downcast<m68010_device &>(*m_cpu).get_fc();
+	m_fault_addr = logical;
+	m_fault_read = 0;
+	m_fault_fc = fc;
+
+	m_mmu->cpu_write(fc, logical, data, mem_mask);
+}
+
+void multibus_sun1_68010_device::mmu_error(int state)
+{
+	if (machine().side_effects_disabled())
+		return;
+
+	downcast<m68010_device &>(*m_cpu).set_buserror_details(m_fault_addr, m_fault_read, m_fault_fc, true);
+
+	// a Multibus access with no responder leaves the MMU stalled
+	if (state == sun1_mmu_device::MMU_DEFER)
+		m_mmu->reset();
 }
 
 class multibus_sgi_pm1_device : public multibus_sun1_device
@@ -645,4 +826,5 @@ ioport_constructor multibus_sgi_pm1_device::device_input_ports() const
 
 
 DEFINE_DEVICE_TYPE_PRIVATE(MULTIBUS_SUN1,    device_multibus_interface, multibus_sun1_device,    "sun1_cpu", "Sun Microsystems Sun-1 CPU board")
+DEFINE_DEVICE_TYPE_PRIVATE(MULTIBUS_SUN1_68010, device_multibus_interface, multibus_sun1_68010_device, "sun1_cpu_68010", "Sun Microsystems Sun-1 CPU board (68010)")
 DEFINE_DEVICE_TYPE_PRIVATE(MULTIBUS_SGI_PM1, device_multibus_interface, multibus_sgi_pm1_device, "sgi_pm1",  "Silicon Graphics PM1")
