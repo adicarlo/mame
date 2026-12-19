@@ -247,8 +247,8 @@ private:
 	void memrerraddr_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t fdc_control_r();
 	void fdc_control_w(uint32_t data);
-	uint32_t cause_buserr_r();
-	void cause_buserr_w(uint32_t data);
+	uint32_t cause_buserr_r(offs_t offset);
+	void cause_buserr_w(offs_t offset, uint32_t data);
 	uint32_t *ram_word(offs_t offset);
 	uint32_t ram_r(offs_t offset);
 	void ramwrite_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
@@ -319,7 +319,7 @@ private:
 	void vme_dvma_w(offs_t offset, uint32_t data, uint32_t mem_mask);
 	template <unsigned L> void vme_irq_w(int state);
 	uint8_t vme_iack_r(offs_t offset);
-	void bus_error(uint32_t cause);
+	void bus_error(uint32_t cause, offs_t addr, bool write);
 	void cpu_reset_w(int state);
 	void set_irq(unsigned level, bool state);
 
@@ -459,7 +459,9 @@ void sun3x_state::sun3_460_devices(address_map &map)
 // Sun-3's device space; there's no answer from a board that isn't there
 void sun3x_state::sun3_460_ecc_regs(address_map &map)
 {
-	map(0x00000000, 0x00ffffff).rw(FUNC(sun3x_state::cause_buserr_r), FUNC(sun3x_state::cause_buserr_w));
+	map(0x00000000, 0x00ffffff).lrw32(
+			NAME([this] (offs_t offset) { return cause_buserr_r(0x6a000000 / 4 + offset); }),
+			NAME([this] (offs_t offset, uint32_t data) { cause_buserr_w(0x6a000000 / 4 + offset, data); }));
 }
 
 void  sun3x_state::fdc_control_w(uint32_t data)
@@ -795,9 +797,17 @@ void sun3x_state::esp_reset_w(int state)
 		m_esp->reset();
 }
 
-void sun3x_state::bus_error(uint32_t cause)
+// ADDR is the physical address of the access.  The 68030's bus error frame
+// holds the logical one, which the CPU core supplies while its MMU is on; a
+// bus error during the MMU's own table search ends the search with the B bit
+// set in its status instead of taking the exception (MC68030 User's Manual,
+// 9.5.1 and 8.1).
+void sun3x_state::bus_error(uint32_t cause, offs_t addr, bool write)
 {
 	m_buserr |= cause;
+	if (m_maincpu->m68851_buserror(addr))
+		return;
+	m_maincpu->set_buserror_details(addr, write ? 0 : 1, m_maincpu->get_fc());
 	m_maincpu->set_input_line(M68K_LINE_BUSERROR, ASSERT_LINE);
 	m_maincpu->set_input_line(M68K_LINE_BUSERROR, CLEAR_LINE);
 }
@@ -805,20 +815,20 @@ void sun3x_state::bus_error(uint32_t cause)
 uint32_t sun3x_state::fpa_r()
 {
 	if (!machine().side_effects_disabled())
-		bus_error(0x04000000);
+		bus_error(0x04000000, 0x5c000f14, false);
 	return 0xffffffff;
 }
 
-uint32_t sun3x_state::cause_buserr_r()
+uint32_t sun3x_state::cause_buserr_r(offs_t offset)
 {
 	if (!machine().side_effects_disabled())
-		bus_error(0x20000000);
+		bus_error(0x20000000, offset << 2, false);
 	return 0xffffffff;
 }
 
-void sun3x_state::cause_buserr_w(uint32_t data)
+void sun3x_state::cause_buserr_w(offs_t offset, uint32_t data)
 {
-	bus_error(0x20000000);
+	bus_error(0x20000000, offset << 2, true);
 }
 
 void sun3x_state::set_irq(unsigned level, bool state)
@@ -1005,7 +1015,7 @@ uint32_t sun3x_state::cpu_r(offs_t offset, uint32_t mem_mask)
 		data = 0xffffffff;
 
 	if (m_mem_timeout)
-		bus_error(0x20000000);
+		bus_error(0x20000000, addr, false);
 	return data;
 }
 
@@ -1044,7 +1054,7 @@ void sun3x_state::cpu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	}
 
 	if (m_mem_timeout)
-		bus_error(0x20000000);
+		bus_error(0x20000000, addr, true);
 }
 
 // The PROM's reset code reads tags here to write the lines back, then clears
@@ -1336,10 +1346,11 @@ uint32_t sun3x_state::vme_master(unsigned window, offs_t addr, bool write, uint3
 		m_vme_cycle = false;
 	}
 
+	offs_t const cpu_addr = ((window < 4) ? 0x7c000000 + (window << 24) : 0x80000000) + addr;
 	if (m_vme_bto)
-		bus_error(0x20000000);
+		bus_error(0x20000000, cpu_addr, write);
 	else if (m_vme_berr)
-		bus_error(0x10000000);
+		bus_error(0x10000000, cpu_addr, write);
 	return data;
 }
 
@@ -1687,7 +1698,8 @@ void sun3x_state::sun3_80(machine_config &config)
 	// Vol 1, VID/GRA-34 to 39).
 	sun3e_pbus_slot_device &p4(SUN3E_PBUS_SLOT(config, "p4", 0, m_maincpu, AS_PROGRAM, sun3_p4_cards, "bwtwo"));
 	p4.set_video_base(0x50000000);
-	p4.buserr().set([this] (int state) { if (state) cause_buserr_r(); });
+	// the slot passes no address; with the MMU on, the CPU reports the logical one
+	p4.buserr().set([this] (int state) { if (state && !machine().side_effects_disabled()) bus_error(0x20000000, 0x50000000, false); });
 	p4.vint().set([this] (int state) { m_video_irq = state; update_irq4(); });
 	config.set_default_layout(layout_sunleds);
 }
@@ -1765,7 +1777,8 @@ void sun3x_state::sun3_460(machine_config &config)
 
 	sun3e_pbus_slot_device &p4(SUN3E_PBUS_SLOT(config, "p4", 0, m_devbus, AS_PROGRAM, sun3_p4_cards, "bwtwo"));
 	p4.set_video_base(0x50000000);
-	p4.buserr().set([this] (int state) { if (state) cause_buserr_r(); });
+	// the slot passes no address; with the MMU on, the CPU reports the logical one
+	p4.buserr().set([this] (int state) { if (state && !machine().side_effects_disabled()) bus_error(0x20000000, 0x50000000, false); });
 	p4.vint().set([this] (int state) { m_video_irq = state; update_irq4(); });
 	config.set_default_layout(layout_sunleds);
 }
