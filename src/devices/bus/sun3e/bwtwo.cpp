@@ -25,7 +25,8 @@
 
 #include "screen.h"
 
-#include "endianness.h"
+#include <algorithm>
+#include <array>
 
 namespace {
 
@@ -62,6 +63,11 @@ protected:
 
 	virtual void device_start() override ATTR_COLD
 	{
+		// eight pixels for each byte of frame buffer, the high bit leftmost
+		for (unsigned b = 0; b < 256; b++)
+			for (unsigned i = 0; i < 8; i++)
+				m_expand[b][i] = BIT(b, 7 - i) ? rgb_t::black() : rgb_t::white();
+
 		m_vram = make_unique_clear<u32[]>(VRAM_WORDS);
 		save_pointer(NAME(m_vram), VRAM_WORDS);
 		m_p4reg.save(*this);
@@ -108,13 +114,21 @@ private:
 			return 0;
 		}
 
-		// a set bit is black: Sun monochrome is black ink on a white page
-		auto const vram = util::big_endian_cast<u8 const>(m_vram.get());
+		// a set bit is black: Sun monochrome is black ink on a white page.
+		// Each 32-bit word is 32 pixels, its most significant bit leftmost.
+		unsigned const words = m_width / 32;
 		for (int y = cliprect.top(); y <= cliprect.bottom(); y++)
 		{
+			u32 const *src = &m_vram[y * words];
 			u32 *pix = &bitmap.pix(y);
-			for (unsigned x = 0; x < m_width; x++)
-				pix[x] = BIT(vram[y * (m_width / 8) + (x >> 3)], 7 - (x & 7)) ? rgb_t::black() : rgb_t::white();
+			for (unsigned x = 0; x < words; x++, pix += 32)
+			{
+				u32 const w = src[x];
+				std::copy_n(m_expand[w >> 24].begin(), 8, pix);
+				std::copy_n(m_expand[(w >> 16) & 0xff].begin(), 8, pix + 8);
+				std::copy_n(m_expand[(w >> 8) & 0xff].begin(), 8, pix + 16);
+				std::copy_n(m_expand[w & 0xff].begin(), 8, pix + 24);
+			}
 		}
 		return 0;
 	}
@@ -126,6 +140,7 @@ private:
 	sun3_p4_register m_p4reg;
 
 	std::unique_ptr<u32[]> m_vram;
+	std::array<std::array<u32, 8>, 256> m_expand;
 };
 
 class sun3_p4_bwtwo_device : public sun3e_bwtwo_device
