@@ -5271,6 +5271,8 @@ end
 
 if (BUSES["QIC02"]~=null) then
 	files {
+		MAME_DIR .. "src/devices/bus/qic02/archive.cpp",
+		MAME_DIR .. "src/devices/bus/qic02/archive.h",
 		MAME_DIR .. "src/devices/bus/qic02/qic02.cpp",
 		MAME_DIR .. "src/devices/bus/qic02/qic02.h",
 	}
