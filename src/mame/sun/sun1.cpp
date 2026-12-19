@@ -88,6 +88,7 @@ public:
 
 	void sun1(machine_config &config);
 	void sun1_100(machine_config &config);
+	void sun1_150(machine_config &config);
 
 private:
 	virtual void machine_start() override ATTR_COLD;
@@ -152,10 +153,37 @@ void sun1_state::sun1_100(machine_config &config)
 	subdevice<multibus_slot_device>("slot7")->set_default_option("graphics");
 }
 
+// The Sun-1/150: the same boards in the rackmount fifteen-slot cardcage.  No
+// Sun-1/150 document survives; this follows the Sun-1/150U's factory layout
+// (System Manager's Manual 800-1085-01, 8.2): CPU in slot 1, its memory
+// expansion boards beside it on the first P2 bus (slots 1-7, the CPU card's
+// memory expansion setting here), bus masters from slot 8, the monochrome
+// display board in slot 15.  The 150U has parallel bus arbitration, slot 1
+// highest; the Multibus here doesn't model arbitration.
+void sun1_state::sun1_150(machine_config &config)
+{
+	MULTIBUS(config, m_bus, 19.6608_MHz_XTAL / 2);
+
+	MULTIBUS_SLOT(config, "slot1", m_bus, sun1_cards, "processor", false);
+	for (unsigned i = 2; i <= 15; i++)
+		MULTIBUS_SLOT(config, util::string_format("slot%u", i).c_str(), m_bus, sun1_cards, (i == 15) ? "graphics" : nullptr, false);
+
+	subdevice<multibus_slot_device>("slot1")->set_option_machine_config("processor",
+			[] (device_t *device)
+			{
+				device->set_default_bios_tag("de");
+				device->subdevice<sun_par_port_device>("j2kbd")->set_default_option("p2441");
+				device->subdevice<sun_par_port_device>("j2mouse")->set_default_option("mouse");
+			});
+}
+
 ROM_START(sun1)
 ROM_END
 
 ROM_START(sun1_100)
+ROM_END
+
+ROM_START(sun1_150)
 ROM_END
 
 } // anonymous namespace
@@ -165,7 +193,6 @@ COMP( 1982, sun1, 0,      0,      sun1,    0,     sun1_state, empty_init, "Sun M
 
 COMP( 1983, sun1_100, sun1, 0,      sun1_100, 0,     sun1_state, empty_init, "Sun Microsystems", "Sun-1/100", MACHINE_NOT_WORKING | MACHINE_NO_SOUND )
 
-// Not yet: the rackmount Sun-1/150 (15 Multibus slots).  The upgrades with the
-// Sun-2 CPU and memory boards, the Sun-1/100U and 150U, are in sun2.cpp, which
-// has that CPU board.
-//COMP( 1983, sun1_150, sun1,   0,      sun1_150, 0,    sun1_state, empty_init, "Sun Microsystems", "Sun-1/150", MACHINE_NOT_WORKING | MACHINE_NO_SOUND )
+// The upgrades with the Sun-2 CPU and memory boards, the Sun-1/100U and 150U,
+// are in sun2.cpp, which has that CPU board.
+COMP( 1983, sun1_150, sun1, 0,      sun1_150, 0,     sun1_state, empty_init, "Sun Microsystems", "Sun-1/150", MACHINE_NOT_WORKING | MACHINE_NO_SOUND )
