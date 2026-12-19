@@ -71,6 +71,7 @@
 #include "bus/multibus/ci8086.h"
 #include "bus/multibus/sun1_video.h"
 #include "bus/multibus/smd2180.h"
+#include "bus/multibus/cdoctal.h"
 #include "bus/multibus/sun3mb.h"
 #include "bus/multibus/sun_ar.h"
 #include "bus/multibus/tapemaster.h"
@@ -115,6 +116,7 @@ static void sun1_cards(device_slot_interface &device)
 	device.option_add("3c400", MULTIBUS_3C400);
 	device.option_add("sun3mb", MULTIBUS_SUN3MB);
 	device.option_add("sun_ar", MULTIBUS_SUN_AR);
+	device.option_add("cdoctal", MULTIBUS_CDOCTAL);
 	device.option_add("ci8086_128k", MULTIBUS_CI8086_128K);
 	device.option_add("ci8086_512k", MULTIBUS_CI8086_512K);
 	device.option_add("smd2180", MULTIBUS_SMD2180);

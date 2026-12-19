@@ -135,6 +135,7 @@ How the architecture works:
 #include "bus/multibus/multibus.h"
 #include "bus/multibus/sun2_video.h"
 #include "bus/multibus/sun_sc.h"
+#include "bus/multibus/cdoctal.h"
 #include "bus/multibus/sun3mb.h"
 #include "bus/multibus/sun_ar.h"
 #include "bus/multibus/tapemaster.h"
@@ -1205,11 +1206,17 @@ void sun2_state::mbustype3space_map(address_map &map)
 	map(0x000000, 0xffffff).rw(FUNC(sun2_state::mbus_io_r), FUNC(sun2_state::mbus_io_w));
 }
 
+// SunOS configures the octal serial board at priority 4, which is INT4 here
+static DEVICE_INPUT_DEFAULTS_START(sun2_cdoctal)
+	DEVICE_INPUT_DEFAULTS("CONFIG", 0xf0, 0x40)
+DEVICE_INPUT_DEFAULTS_END
+
 static void sun2_multibus_cards(device_slot_interface &device)
 {
 	device.option_add("3c400", MULTIBUS_3C400);
 	device.option_add("sun3mb", MULTIBUS_SUN3MB);
 	device.option_add("sun_ar", MULTIBUS_SUN_AR);
+	device.option_add("cdoctal", MULTIBUS_CDOCTAL).input_device_defaults(DEVICE_INPUT_DEFAULTS_NAME(sun2_cdoctal));
 	device.option_add("sun_sc", MULTIBUS_SUN_SC);
 	device.option_add("sun1_video", MULTIBUS_SUN1_VIDEO);
 	device.option_add("tapemaster", MULTIBUS_TAPEMASTER);
