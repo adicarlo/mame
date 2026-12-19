@@ -217,6 +217,7 @@ public:
 	void sun2_120(machine_config &config);
 	void sun2_170(machine_config &config);
 	void sun1_100u(machine_config &config);
+	void sun1_150u(machine_config &config);
 	void sun2vme(machine_config &config);
 	void sun2_50(machine_config &config);
 	void sun2_130(machine_config &config);
@@ -1824,6 +1825,23 @@ void sun2_state::sun1_100u(machine_config &config)
 	MULTIBUS_SLOT(config, m_video_slot, m_multibus, sun2_video_cards, nullptr, false);
 }
 
+// The 150U: the same in the Sun-1/150's fifteen-slot rackmount cardcage.
+// The factory layout (System Manager's Manual 800-1085-01, 8.2): the CPU in
+// slot 1 and memory in 2 and 3, here on the board; 3Com Ethernet in 8, the
+// half-inch tape controller in 9, the Xylogics 450 in 11, the color board
+// in 13 and the monochrome one in 15.  Only the monochrome board is
+// fitted by default, as on the 100U.
+void sun2_state::sun1_150u(machine_config &config)
+{
+	sun2mbus(config);
+
+	m_j2kbd->set_default_option("ms103sd30");
+	m_j2mouse->set_default_option("mouse");
+
+	for (unsigned i = 4; i <= 15; i++)
+		MULTIBUS_SLOT(config, util::string_format("slot%u", i).c_str(), m_multibus, sun2_multibus_cards, (i == 15) ? "sun1_video" : nullptr, false);
+}
+
 void sun2_state::sun2_170(machine_config &config)
 {
 	sun2mbus(config);
@@ -1883,6 +1901,7 @@ ROM_END
 // Handbook 800-4006-04).  No dump from a 2/170 is known, so the 2/120 one
 // stands in.
 #define rom_sun2_170 rom_sun2_120
+#define rom_sun1_150u rom_sun1_100u
 
 ROM_START( sun1_100u )
 	// Rev N for the 100U and 150U, in two versions: NK for the two-tone
@@ -1933,6 +1952,7 @@ ROM_END
 COMP( 1983,  sun2_120,  0,        0,      sun2_120, sun2mbus, sun2_state, empty_init, "Sun Microsystems", "Sun 2/120", MACHINE_SUPPORTS_SAVE)
 COMP( 1983,  sun2_170,  sun2_120, 0,      sun2_170, sun2mbus, sun2_state, empty_init, "Sun Microsystems", "Sun 2/170", MACHINE_SUPPORTS_SAVE)
 COMP( 1984,  sun1_100u, sun2_120, 0,     sun1_100u, sun2mbus, sun2_state, empty_init, "Sun Microsystems", "Sun-1/100U", MACHINE_SUPPORTS_SAVE | MACHINE_NO_SOUND_HW)
+COMP( 1984,  sun1_150u, sun2_120, 0,     sun1_150u, sun2mbus, sun2_state, empty_init, "Sun Microsystems", "Sun-1/150U", MACHINE_SUPPORTS_SAVE | MACHINE_NO_SOUND_HW)
 COMP( 1984,  sun2_50,   0,        0,      sun2_50,  sun2,     sun2_state, empty_init, "Sun Microsystems", "Sun 2/50",  MACHINE_SUPPORTS_SAVE)
 COMP( 1985?, sun2_130,  sun2_50,  0,      sun2_130, sun2,     sun2_state, empty_init, "Sun Microsystems", "Sun 2/130", MACHINE_SUPPORTS_SAVE)
 COMP( 1984,  sun2_160,  sun2_50,  0,      sun2_160, sun2,     sun2_state, empty_init, "Sun Microsystems", "Sun 2/160", MACHINE_SUPPORTS_SAVE)
