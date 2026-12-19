@@ -471,8 +471,6 @@ u8 multibus_smd2180_device::transfer(unsigned unit, u32 &usec)
 		return ERR_NOMARK;
 	if (sect >= info.sectors)
 		return ERR_SECTOR;
-	if (write && disk.is_readonly())
-		return ERR_PROTECT;
 
 	std::vector<u8> buf(bytes, 0);
 	for (;;)
@@ -489,8 +487,10 @@ u8 multibus_smd2180_device::transfer(unsigned unit, u32 &usec)
 				buf[i] = data;
 			}
 		}
-		if (write)
-			disk.write(lba, buf.data());
+		// the drive is write protected if the image can't be written; a
+		// read-only CHD with a diff file can be
+		if (write && !disk.write(lba, buf.data()))
+			return ERR_PROTECT;
 		else
 		{
 			disk.read(lba, buf.data());
@@ -541,13 +541,11 @@ u8 multibus_smd2180_device::format(unsigned unit, u32 &usec)
 		return ERR_TRACK;
 	if (info.sectorbytes != sector_bytes())
 		return ERR_NOMARK;
-	if (disk.is_readonly())
-		return ERR_PROTECT;
-
 	// the fill byte is where the buffer address's low byte would be
 	std::vector<u8> const buf(info.sectorbytes, m_iopb[9]);
 	for (unsigned sect = 0; sect < info.sectors; sect++)
-		disk.write((cyl * info.heads + head) * info.sectors + sect, buf.data());
+		if (!disk.write((cyl * info.heads + head) * info.sectors + sect, buf.data()))
+			return ERR_PROTECT;
 	usec += 2 * 16667;
 
 	return ERR_NONE;
