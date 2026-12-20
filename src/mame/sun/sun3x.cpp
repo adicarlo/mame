@@ -1846,6 +1846,6 @@ ROM_END
 
 /* Driver */
 
-//    YEAR  NAME      PARENT  COMPAT  MACHINE   INPUT  CLASS        INIT        COMPANY             FULLNAME             FLAGS
-COMP( 1989, sun3_80,  0,      0,      sun3_80,  sun3x, sun3x_state, empty_init, "Sun Microsystems", "Sun 3/80",          MACHINE_SUPPORTS_SAVE ) // Hydra
+//    YEAR  NAME      PARENT  COMPAT  MACHINE   INPUT     CLASS        INIT        COMPANY             FULLNAME             FLAGS
+COMP( 1989, sun3_80,  0,      0,      sun3_80,  sun3x,    sun3x_state, empty_init, "Sun Microsystems", "Sun 3/80",          MACHINE_SUPPORTS_SAVE ) // Hydra
 COMP( 1989, sun3_460, 0,      0,      sun3_460, sun3_460, sun3x_state, empty_init, "Sun Microsystems", "Sun 3/460/470/480", MACHINE_SUPPORTS_SAVE ) // Pegasus
