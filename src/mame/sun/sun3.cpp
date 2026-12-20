@@ -746,21 +746,7 @@ void sun3_state::tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 			case 7: // diagnostic reg
 				m_diag = data >> 24;
 				update_leds();
-				#if 0
-				osd_printf_info("sun3: CPU LEDs to %02x (PC=%x) => ", ((data>>24) & 0xff) ^ 0xff, m_maincpu->pc());
-				for (int i = 0; i < 8; i++)
-				{
-					if (m_diag & (1<<i))
-					{
-						osd_printf_info(".");
-					}
-					else
-					{
-						osd_printf_info("*");
-					}
-				}
-				osd_printf_info("\n");
-				#endif
+				LOG("sun3: CPU LEDs to %02x (PC=%x)\n", m_diag ^ 0xff, m_maincpu->pc());
 				return;
 
 			case 8: // cache tags
