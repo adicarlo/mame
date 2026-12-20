@@ -2679,8 +2679,11 @@ ROM_END
 
 ROM_START( sun3_e )
 	ROM_REGION32_BE( 0x10000, "user1", ROMREGION_ERASEFF )
-	ROM_SYSTEM_BIOS(0, "rev28", "Rev 3.2")
+	// the file name is old: the PROM says "Rev 2.30" (and "Rev 2.30-SFD")
+	ROM_SYSTEM_BIOS(0, "rev23", "Rev 2.3")
 	ROMX_LOAD( "sun3_e.32", 0x0000, 0x10000, CRC(acedde7e) SHA1(1ab6ec28f4365a613a5e326c34cb37585c3f0ecc), ROM_BIOS(0))
+	ROM_SYSTEM_BIOS(1, "rev22b", "Rev 2.2 Beta")
+	ROMX_LOAD( "sun3_e_v2.2beta", 0x0000, 0x10000, CRC(7997bae4) SHA1(d245015dc8199183378a99b49c9064ac1eb2eeef), ROM_BIOS(1))
 
 	ROM_REGION( 0x20, "idprom", ROMREGION_ERASEFF)
 	ROM_LOAD( "sun3-e-idprom.bin", 0x000000, 0x000020, CRC(d1a92116) SHA1(4836f3188f2c3dd5ba49ab66e0b55caa6b1b1791) )
