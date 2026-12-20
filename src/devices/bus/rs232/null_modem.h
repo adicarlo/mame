@@ -21,6 +21,7 @@ public:
 	virtual void input_dtr(int state) override { m_dtr = state; }
 
 	void update_serial(int state);
+	DECLARE_INPUT_CHANGED_MEMBER(break_changed);
 
 protected:
 	virtual ioport_constructor device_input_ports() const override ATTR_COLD;
@@ -53,6 +54,7 @@ private:
 	int m_dtr;
 	int m_xoff;
 	bool m_cr;
+	bool m_break;   // the Break input: the line to the machine held spacing
 };
 
 DECLARE_DEVICE_TYPE(NULL_MODEM, null_modem_device)

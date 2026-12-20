@@ -55,7 +55,9 @@ typedef enum
 mm58167_device::mm58167_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
 	: device_t(mconfig, MM58167, tag, owner, clock),
 		device_rtc_interface(mconfig, *this),
-		m_irq_w(*this)
+		device_nvram_interface(mconfig, *this),
+		m_irq_w(*this),
+		m_keep_time(false)
 {
 }
 
@@ -83,7 +85,7 @@ void mm58167_device::device_start()
 
 void mm58167_device::device_reset()
 {
-	m_regs[R_CTL_STATUS] = 0;   // not busy
+	m_regs[R_CTL_STATUS] = 0;   // no rollover seen
 	m_regs[R_CTL_IRQSTATUS] = 0;
 	m_regs[R_CTL_IRQCONTROL] = 0;
 	m_milliseconds = 0;
@@ -161,6 +163,67 @@ void mm58167_device::rtc_clock_updated(int year, int month, int day, int day_of_
 	m_regs[R_CNT_MONTH] = time_helper::make_bcd(month);              // month (BCD)
 }
 
+//-------------------------------------------------
+//  nvram - the counters and RAM kept on the
+//  battery, for set_keep_time
+//-------------------------------------------------
+
+void mm58167_device::nvram_default()
+{
+	if (m_keep_time)
+	{
+		system_time systime;
+		machine().base_datetime(systime);
+		set_current_time(systime);
+	}
+}
+
+bool mm58167_device::nvram_read(util::read_stream &file)
+{
+	// the 16 counter and RAM registers, then the host's time when they were saved
+	u8 buf[16 + 8];
+	auto const [err, actual] = util::read(file, buf, sizeof(buf));
+	if (err || (actual != sizeof(buf)))
+		return false;
+	if (!m_keep_time)
+		return true;
+
+	system_time systime;
+	machine().base_datetime(systime);
+	set_current_time(systime); // for the year, which the chip does not have
+	for (int i = 0; i < 16; i++)
+		m_regs[i] = buf[i];
+	update_rtc();
+
+	// the chip went on counting while the machine was off
+	s64 saved = 0;
+	for (int i = 0; i < 8; i++)
+		saved = (saved << 8) | buf[16 + i];
+	s64 elapsed = s64(systime.time) - saved;
+	if (elapsed > 0)
+	{
+		for (s64 days = elapsed / 86400; days > 0; days--)
+			advance_days();
+		for (elapsed %= 86400; elapsed > 0; elapsed--)
+			advance_seconds();
+	}
+	return true;
+}
+
+bool mm58167_device::nvram_write(util::write_stream &file)
+{
+	system_time systime;
+	machine().current_datetime(systime);
+
+	u8 buf[16 + 8];
+	for (int i = 0; i < 16; i++)
+		buf[i] = m_regs[i];
+	for (int i = 0; i < 8; i++)
+		buf[16 + i] = u8(u64(systime.time) >> (56 - 8 * i));
+	auto const [err, actual] = util::write(file, buf, sizeof(buf));
+	return !err;
+}
+
 void mm58167_device::set_irq(int bit)
 {
 	m_regs[R_CTL_IRQSTATUS] |= (1 << bit);
@@ -181,6 +244,22 @@ void mm58167_device::update_rtc()
 uint8_t mm58167_device::read(offs_t offset)
 {
 //  printf("read reg %x = %02x\n", offset, m_regs[offset]);
+
+	if (offset <= R_CNT_MONTH && !machine().side_effects_disabled())
+	{
+		// The counters ripple for up to 150 us after each 1 kHz tick; a
+		// counter read in that window sets the rollover status bit, telling
+		// the software to read the counters again (AN-353).
+		if (m_clock_timer->elapsed() < attotime::from_usec(150))
+			m_regs[R_CTL_STATUS] = 1;
+	}
+	else if (offset == R_CTL_STATUS && !machine().side_effects_disabled())
+	{
+		// the status bit reads on D0 and the read clears it
+		uint8_t data = m_regs[R_CTL_STATUS];
+		m_regs[R_CTL_STATUS] = 0;
+		return data;
+	}
 
 	if (offset == R_CTL_IRQSTATUS && !machine().side_effects_disabled())
 	{

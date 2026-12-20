@@ -242,6 +242,18 @@ void ps2_fdc_device::set_mode(mode_t _mode)
 	mode = _mode;
 }
 
+void upd765_family_device::device_pre_save()
+{
+	cur_live_fi = cur_live.fi ? cur_live.fi->id : -1;
+	checkpoint_live_fi = checkpoint_live.fi ? checkpoint_live.fi->id : -1;
+}
+
+void upd765_family_device::device_post_load()
+{
+	cur_live.fi = cur_live_fi >= 0 ? &flopi[cur_live_fi] : nullptr;
+	checkpoint_live.fi = checkpoint_live_fi >= 0 ? &flopi[checkpoint_live_fi] : nullptr;
+}
+
 void upd765_family_device::device_start()
 {
 	save_item(STRUCT_MEMBER(flopi, main_state));
@@ -255,30 +267,49 @@ void upd765_family_device::device_start()
 	save_item(STRUCT_MEMBER(flopi, live));
 	save_item(STRUCT_MEMBER(flopi, index));
 	save_item(STRUCT_MEMBER(flopi, ready));
-	//save_item(STRUCT_MEMBER(cur_live, tm));
-	//save_item(STRUCT_MEMBER(checkpoint_live, tm));
-	//save_item(STRUCT_MEMBER(cur_live, state));
-	//save_item(STRUCT_MEMBER(checkpoint_live, state));
-	//save_item(STRUCT_MEMBER(cur_live, next_state));
-	//save_item(STRUCT_MEMBER(checkpoint_live, next_state));
-	//save_item(STRUCT_MEMBER(cur_live, shift_reg));
-	//save_item(STRUCT_MEMBER(checkpoint_live, shift_reg));
-	//save_item(STRUCT_MEMBER(cur_live, crc));
-	//save_item(STRUCT_MEMBER(checkpoint_live, crc));
-	//save_item(STRUCT_MEMBER(cur_live, bit_counter));
-	//save_item(STRUCT_MEMBER(checkpoint_live, bit_counter));
-	//save_item(STRUCT_MEMBER(cur_live, byte_counter));
-	//save_item(STRUCT_MEMBER(checkpoint_live, byte_counter));
-	//save_item(STRUCT_MEMBER(cur_live, previous_type));
-	//save_item(STRUCT_MEMBER(checkpoint_live, previous_type));
-	//save_item(STRUCT_MEMBER(cur_live, data_separator_phase));
-	//save_item(STRUCT_MEMBER(checkpoint_live, data_separator_phase));
-	//save_item(STRUCT_MEMBER(cur_live, data_bit_context));
-	//save_item(STRUCT_MEMBER(checkpoint_live, data_bit_context));
-	//save_item(STRUCT_MEMBER(cur_live, data_reg));
-	//save_item(STRUCT_MEMBER(checkpoint_live, data_reg));
-	//save_item(STRUCT_MEMBER(cur_live, idbuf));
-	//save_item(STRUCT_MEMBER(checkpoint_live, idbuf));
+	// The live read and write state: without it, a state saved part way
+	// through a sector reloads with the controller lost in its bits (it
+	// asks for no more data, or the wrong byte).
+	save_item(NAME(cur_live.tm));
+	save_item(NAME(cur_live.state));
+	save_item(NAME(cur_live.next_state));
+	save_item(NAME(cur_live.shift_reg));
+	save_item(NAME(cur_live.crc));
+	save_item(NAME(cur_live.bit_counter));
+	save_item(NAME(cur_live.byte_counter));
+	save_item(NAME(cur_live.previous_type));
+	save_item(NAME(cur_live.data_separator_phase));
+	save_item(NAME(cur_live.data_bit_context));
+	save_item(NAME(cur_live.data_reg));
+	save_item(NAME(cur_live.idbuf));
+	save_item(NAME(cur_live.pll.ctime));
+	save_item(NAME(cur_live.pll.period));
+	save_item(NAME(cur_live.pll.min_period));
+	save_item(NAME(cur_live.pll.max_period));
+	save_item(NAME(cur_live.pll.period_adjust_base));
+	save_item(NAME(cur_live.pll.phase_adjust));
+	save_item(NAME(cur_live.pll.freq_hist));
+	save_item(NAME(checkpoint_live.tm));
+	save_item(NAME(checkpoint_live.state));
+	save_item(NAME(checkpoint_live.next_state));
+	save_item(NAME(checkpoint_live.shift_reg));
+	save_item(NAME(checkpoint_live.crc));
+	save_item(NAME(checkpoint_live.bit_counter));
+	save_item(NAME(checkpoint_live.byte_counter));
+	save_item(NAME(checkpoint_live.previous_type));
+	save_item(NAME(checkpoint_live.data_separator_phase));
+	save_item(NAME(checkpoint_live.data_bit_context));
+	save_item(NAME(checkpoint_live.data_reg));
+	save_item(NAME(checkpoint_live.idbuf));
+	save_item(NAME(checkpoint_live.pll.ctime));
+	save_item(NAME(checkpoint_live.pll.period));
+	save_item(NAME(checkpoint_live.pll.min_period));
+	save_item(NAME(checkpoint_live.pll.max_period));
+	save_item(NAME(checkpoint_live.pll.period_adjust_base));
+	save_item(NAME(checkpoint_live.pll.phase_adjust));
+	save_item(NAME(checkpoint_live.pll.freq_hist));
+	save_item(NAME(cur_live_fi));
+	save_item(NAME(checkpoint_live_fi));
 	save_item(NAME(external_ready));
 	//save_item(NAME(mode));
 	save_item(NAME(main_phase));
@@ -441,6 +472,12 @@ void upd765_family_device::tc_w(bool _tc)
 		tc_done = true;
 		if(fifo_write)
 			disable_transfer();
+		else if((spec & SPEC_ND) && !(fifocfg & FIF_DIS)) {
+			// the controller stops sending data on terminal count, so what it
+			// read ahead into the FIFO never reaches the host
+			fifo_pos = 0;
+			disable_transfer();
+		}
 		tc = _tc;
 		if(cur_live.fi)
 			general_continue(*cur_live.fi);
@@ -1321,8 +1358,9 @@ void upd765_family_device::live_run(attotime limit)
 
 		case WRITE_TRACK_SECTOR:
 			if(!cur_live.byte_counter) {
-				command[3]--;
-				fifo_expect(4, true);
+				// ask for the next sector's ID, unless this is the last one
+				if(--command[3])
+					fifo_expect(4, true);
 			}
 			if(mfm) {
 				if(cur_live.byte_counter < 12)
@@ -1982,6 +2020,59 @@ void upd765_family_device::scan_start(floppy_info &fi)
 	read_data_continue(fi);
 }
 
+// Implied seek (CONFIGURE EIS): before a read or write command looks for
+// its sector, step the head to the command's cylinder C.  The 82077 data
+// sheet applies it to every command that takes C, writes included.
+// Runs one step of the seek; true when the caller must wait for a timer.
+bool upd765_family_device::implied_seek_continue(floppy_info &fi)
+{
+	switch(fi.sub_state) {
+	case HEAD_LOAD_DONE:
+		LOGSTATE("HEAD_LOAD_DONE\n");
+		if(fi.pcn == command[2] || !(fifocfg & FIF_EIS)) {
+			fi.sub_state = SEEK_DONE;
+			return false;
+		}
+		fi.st0 |= ST0_SE;
+		if(fi.dev) {
+			fi.dev->dir_w(fi.pcn > command[2] ? 1 : 0);
+			fi.dev->stp_w(0);
+		}
+		fi.sub_state = SEEK_WAIT_STEP_SIGNAL_TIME;
+		fi.tm->adjust(attotime::from_nsec(2500), fi.id);
+		return true;
+
+	case SEEK_WAIT_STEP_SIGNAL_TIME:
+		LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME\n");
+		return true;
+
+	case SEEK_WAIT_STEP_SIGNAL_TIME_DONE:
+		LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME_DONE\n");
+		if(fi.dev)
+			fi.dev->stp_w(1);
+
+		fi.sub_state = SEEK_WAIT_STEP_TIME;
+		delay_cycles(fi, 500*(16-(spec >> 12)));
+		return true;
+
+	case SEEK_WAIT_STEP_TIME:
+		LOGSTATE("SEEK_WAIT_STEP_TIME\n");
+		return true;
+
+	case SEEK_WAIT_STEP_TIME_DONE:
+		LOGSTATE("SEEK_WAIT_STEP_TIME_DONE\n");
+		if(fi.pcn > command[2])
+			fi.pcn--;
+		else
+			fi.pcn++;
+		fi.sub_state = HEAD_LOAD_DONE;
+		return false;
+
+	default:
+		return false;
+	}
+}
+
 void upd765_family_device::read_data_continue(floppy_info &fi)
 {
 	for(;;) {
@@ -1992,44 +2083,12 @@ void upd765_family_device::read_data_continue(floppy_info &fi)
 			fi.sub_state = HEAD_LOAD_DONE;
 			break;
 		case HEAD_LOAD_DONE:
-			LOGSTATE("HEAD_LOAD_DONE\n");
-			if(fi.pcn == command[2] || !(fifocfg & FIF_EIS)) {
-				fi.sub_state = SEEK_DONE;
-				break;
-			}
-			fi.st0 |= ST0_SE;
-			if(fi.dev) {
-				fi.dev->dir_w(fi.pcn > command[2] ? 1 : 0);
-				fi.dev->stp_w(0);
-			}
-			fi.sub_state = SEEK_WAIT_STEP_SIGNAL_TIME;
-			fi.tm->adjust(attotime::from_nsec(2500), fi.id);
-			return;
-
 		case SEEK_WAIT_STEP_SIGNAL_TIME:
-			LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME\n");
-			return;
-
 		case SEEK_WAIT_STEP_SIGNAL_TIME_DONE:
-			LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME_DONE\n");
-			if(fi.dev)
-				fi.dev->stp_w(1);
-
-			fi.sub_state = SEEK_WAIT_STEP_TIME;
-			delay_cycles(fi, 500*(16-(spec >> 12)));
-			return;
-
 		case SEEK_WAIT_STEP_TIME:
-			LOGSTATE("SEEK_WAIT_STEP_TIME\n");
-			return;
-
 		case SEEK_WAIT_STEP_TIME_DONE:
-			LOGSTATE("SEEK_WAIT_STEP_TIME_DONE\n");
-			if(fi.pcn > command[2])
-				fi.pcn--;
-			else
-				fi.pcn++;
-			fi.sub_state = HEAD_LOAD_DONE;
+			if(implied_seek_continue(fi))
+				return;
 			break;
 
 		case SEEK_DONE:
@@ -2230,7 +2289,16 @@ void upd765_family_device::write_data_continue(floppy_info &fi)
 			fi.sub_state = HEAD_LOAD_DONE;
 			break;
 		case HEAD_LOAD_DONE:
-			LOGSTATE("HEAD_LOAD_DONE\n");
+		case SEEK_WAIT_STEP_SIGNAL_TIME:
+		case SEEK_WAIT_STEP_SIGNAL_TIME_DONE:
+		case SEEK_WAIT_STEP_TIME:
+		case SEEK_WAIT_STEP_TIME_DONE:
+			if(implied_seek_continue(fi))
+				return;
+			break;
+
+		case SEEK_DONE:
+			LOGSTATE("SEEK_DONE\n");
 			fi.counter = 0;
 			fi.sub_state = SCAN_ID;
 			LOGSTATE("SEARCH_ADDRESS_MARK_HEADER\n");
@@ -2378,44 +2446,12 @@ void upd765_family_device::read_track_continue(floppy_info &fi)
 			fi.sub_state = HEAD_LOAD_DONE;
 			break;
 		case HEAD_LOAD_DONE:
-			LOGSTATE("HEAD_LOAD_DONE\n");
-			if(fi.pcn == command[2] || !(fifocfg & FIF_EIS)) {
-				fi.sub_state = SEEK_DONE;
-				break;
-			}
-			fi.st0 |= ST0_SE;
-			if(fi.dev) {
-				fi.dev->dir_w(fi.pcn > command[2] ? 1 : 0);
-				fi.dev->stp_w(0);
-			}
-			fi.sub_state = SEEK_WAIT_STEP_SIGNAL_TIME;
-			fi.tm->adjust(attotime::from_nsec(2500), fi.id);
-			return;
-
 		case SEEK_WAIT_STEP_SIGNAL_TIME:
-			LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME\n");
-			return;
-
 		case SEEK_WAIT_STEP_SIGNAL_TIME_DONE:
-			LOGSTATE("SEEK_WAIT_STEP_SIGNAL_TIME_DONE\n");
-			if(fi.dev)
-				fi.dev->stp_w(1);
-
-			fi.sub_state = SEEK_WAIT_STEP_TIME;
-			delay_cycles(fi, 500*(16-(spec >> 12)));
-			return;
-
 		case SEEK_WAIT_STEP_TIME:
-			LOGSTATE("SEEK_WAIT_STEP_TIME\n");
-			return;
-
 		case SEEK_WAIT_STEP_TIME_DONE:
-			LOGSTATE("SEEK_WAIT_STEP_TIME_DONE\n");
-			if(fi.pcn > command[2])
-				fi.pcn--;
-			else
-				fi.pcn++;
-			fi.sub_state = HEAD_LOAD_DONE;
+			if(implied_seek_continue(fi))
+				return;
 			break;
 
 		case SEEK_DONE:
@@ -3026,6 +3062,9 @@ void i82072_device::device_start()
 void i82072_device::soft_reset()
 {
 	motorcfg = 0x60;
+	motor_off_counter = 0;
+	motor_on_counter = 0;
+	delayed_command = 0;
 
 	upd765_family_device::soft_reset();
 }

@@ -189,6 +189,7 @@ void default_rs232_devices(device_slot_interface &device)
 	device.option_add("ie15",          SERIAL_TERMINAL_IE15);
 	device.option_add("keyboard",      SERIAL_KEYBOARD);
 	device.option_add("loopback",      RS232_LOOPBACK);
+	device.option_add("loopback_cable",RS232_LOOPBACK_CABLE);
 	device.option_add("mockingboard",  SERIAL_MOCKINGBOARD_D);
 	device.option_add("msystems_mouse",MSYSTEMS_HLE_SERIAL_MOUSE);
 	device.option_add("nss_tvi",       NSS_TVINTERFACE);

@@ -58,6 +58,11 @@ i8089_channel_device::i8089_channel_device(const machine_config &mconfig, const 
 	m_dma_value(0),
 	m_dma_state(DMA_IDLE),
 	m_drq(0),
+	m_ext(false),
+	m_store_hi(false),
+	m_load_hi(false),
+	m_single(false),
+	m_match(false),
 	m_prio(PRIO_IDLE)
 {
 }
@@ -76,6 +81,11 @@ void i8089_channel_device::device_start()
 	save_item(NAME(m_dma_value));
 	save_item(NAME(m_dma_state));
 	save_item(NAME(m_drq));
+	save_item(NAME(m_ext));
+	save_item(NAME(m_store_hi));
+	save_item(NAME(m_load_hi));
+	save_item(NAME(m_single));
+	save_item(NAME(m_match));
 	save_item(NAME(m_prio));
 
 	save_item(STRUCT_MEMBER(m_r, w));
@@ -97,8 +107,11 @@ void i8089_channel_device::device_reset()
 		elem.t = 0;
 	}
 	m_prio = PRIO_IDLE;
+	m_dma_state = DMA_IDLE;
 	m_load_hi = false;
 	m_store_hi = false;
+	m_single = false;
+	m_match = false;
 }
 
 
@@ -205,6 +218,21 @@ void i8089_channel_device::terminate_dma(int offset)
 	m_dma_state = DMA_IDLE;
 }
 
+// the EXT line ends the transfer; a byte waiting for the other half of its
+// word is stored on its own
+void i8089_channel_device::terminate_dma_ext()
+{
+	if (m_load_hi)
+	{
+		m_iop->write_byte(m_r[GB - CC_SOURCE].t, m_r[GB - CC_SOURCE].w, m_dma_value & 0xff);
+		if (CC_FUNC & 2)
+			m_r[GB - CC_SOURCE].w = (m_r[GB - CC_SOURCE].w + 1) & 0xfffff;
+		m_load_hi = false;
+	}
+
+	terminate_dma((CC_TX - 1) * 4);
+}
+
 int i8089_channel_device::execute_run()
 {
 	m_icount = 0;
@@ -224,8 +252,11 @@ int i8089_channel_device::execute_run()
 			// we are no longer executing task blocks
 			m_r[PSW].w &= ~(1 << 2);
 			m_xfer_pending = false;
+			m_dma_state = DMA_IDLE;
 			m_load_hi = false;
 			m_store_hi = false;
+			m_single = false;
+			m_match = false;
 
 			if (VERBOSE)
 			{
@@ -241,6 +272,15 @@ int i8089_channel_device::execute_run()
 			if (VERBOSE_DMA)
 				logerror("%s('%s'): entering state: DMA_IDLE (bc = %04x)\n", shortname(), tag(), m_r[BC].w);
 
+			// EXT is a level: it may have been active before the transfer
+			// started.  On a synchronized transfer it counts only while DRQ
+			// is inactive, which the wait states below check.
+			if (m_ext && CC_TX && CC_SYNC == 0)
+			{
+				terminate_dma_ext();
+				break;
+			}
+
 			// synchronize on source?
 			if (CC_SYNC == 0x01)
 				m_dma_state = DMA_WAIT_FOR_SOURCE_DRQ;
@@ -251,14 +291,19 @@ int i8089_channel_device::execute_run()
 		case DMA_WAIT_FOR_SOURCE_DRQ:
 			if (m_drq)
 				m_dma_state = DMA_FETCH;
+			else if (m_ext && CC_TX)
+				terminate_dma_ext();
 			break;
 
 		case DMA_FETCH:
 			if (VERBOSE_DMA)
 				logerror("%s('%s'): entering state: DMA_FETCH\n", shortname(), tag());
 
-			// source is 16-bit?
-			if (BIT(m_r[PSW].w, 1))
+			if (!m_load_hi)
+				m_single = false;
+
+			// source is 16-bit?  The last byte of an odd count goes alone.
+			if (BIT(m_r[PSW].w, 1) && !(CC_TBC && m_r[BC].w == 1))
 			{
 				m_dma_value = m_iop->read_word(m_r[GA + CC_SOURCE].t, m_r[GA + CC_SOURCE].w);
 				if(CC_FUNC & 1)
@@ -273,6 +318,8 @@ int i8089_channel_device::execute_run()
 					m_r[GA + CC_SOURCE].w++;
 				if(--m_r[BC].w)
 					m_load_hi = true;
+				else
+					m_single = true;
 			}
 			// destination is 16-bit, high byte
 			else if (BIT(m_r[PSW].w, 0) && m_load_hi)
@@ -290,6 +337,7 @@ int i8089_channel_device::execute_run()
 				if(CC_FUNC & 1)
 					m_r[GA + CC_SOURCE].w++;
 				m_r[BC].w--;
+				m_single = true;
 			}
 
 			m_r[BC].w &= 0xffff;
@@ -298,8 +346,9 @@ int i8089_channel_device::execute_run()
 			if (VERBOSE_DMA)
 				logerror("[ %04x ]\n", m_dma_value);
 
+			// each byte of a word put together here has its own request
 			if (BIT(m_r[PSW].w, 0) && m_load_hi)
-				m_dma_state = DMA_FETCH;
+				m_dma_state = (CC_SYNC == 0x01) ? DMA_WAIT_FOR_SOURCE_DRQ : DMA_FETCH;
 			else if (CC_TRANS)
 				m_dma_state = DMA_TRANSLATE;
 			else if (CC_SYNC == 0x02)
@@ -310,7 +359,14 @@ int i8089_channel_device::execute_run()
 			break;
 
 		case DMA_TRANSLATE:
-			fatalerror("%s('%s'): dma translate requested\n", shortname(), tag());
+			// byte transfers only: GC points to the table
+			m_dma_value = m_iop->read_byte(m_r[GC].t, (m_r[GC].w + (m_dma_value & 0xff)) & 0xfffff);
+
+			if (CC_SYNC == 0x02)
+				m_dma_state = DMA_WAIT_FOR_DEST_DRQ;
+			else
+				m_dma_state = DMA_STORE;
+			break;
 
 		case DMA_WAIT_FOR_DEST_DRQ:
 			if (m_drq)
@@ -320,6 +376,8 @@ int i8089_channel_device::execute_run()
 				else
 					m_dma_state = DMA_STORE;
 			}
+			else if (m_ext && CC_TX)
+				terminate_dma_ext();
 			break;
 
 		case DMA_STORE:
@@ -327,7 +385,7 @@ int i8089_channel_device::execute_run()
 				logerror("%s('%s'): entering state: DMA_STORE", shortname(), tag());
 
 			// destination is 16-bit?
-			if (BIT(m_r[PSW].w, 0))
+			if (BIT(m_r[PSW].w, 0) && !m_single)
 			{
 				m_iop->write_word(m_r[GB - CC_SOURCE].t, m_r[GB - CC_SOURCE].w, m_dma_value);
 				if(CC_FUNC & 2)
@@ -357,14 +415,19 @@ int i8089_channel_device::execute_run()
 			break;
 
 		case DMA_COMPARE:
-			fatalerror("%s('%s'): dma compare requested\n", shortname(), tag());
+			// the byte stored against the low half of MC, under the mask in the high half
+			m_match = !((m_dma_value ^ m_r[MC].w) & (m_r[MC].w >> 8) & 0xff);
+			if (BIT(CC_TMC, 2))
+				m_match = !m_match;
+			m_dma_state = DMA_TERMINATE;
+			break;
 
 		case DMA_TERMINATE:
 			if (VERBOSE_DMA)
 				logerror("%s('%s'): entering state: DMA_TERMINATE\n", shortname(), tag());
 
-			// do we need to read another byte?
-			if (BIT(m_r[PSW].w, 1) && !BIT(m_r[PSW].w, 0) && !m_store_hi)
+			// do we need to store another byte?
+			if (BIT(m_r[PSW].w, 1) && !BIT(m_r[PSW].w, 0) && !m_single && !m_store_hi && !m_match)
 			{
 				m_store_hi = true;
 
@@ -373,23 +436,26 @@ int i8089_channel_device::execute_run()
 				else
 					m_dma_state = DMA_STORE_BYTE_HIGH;
 			}
-
-			// terminate on masked compare?
-			else if (CC_TMC & 0x03)
-				fatalerror("%s('%s'): terminate on masked compare not supported\n", shortname(), tag());
-
-			// terminate on byte count?
-			else if (CC_TBC && m_r[BC].w == 0)
-				terminate_dma((CC_TBC - 1) * 4);
-
-			// terminate on single transfer
-			else if (CC_TS)
-				fatalerror("%s('%s'): terminate on single transfer not supported\n", shortname(), tag());
-
 			else
 			{
+				// with more than one reason to stop, the largest offset wins
+				int offset = -1;
+				if (CC_TS)
+					offset = 0;
+				else
+				{
+					if (m_match)
+						offset = ((CC_TMC & 0x03) - 1) * 4;
+					if (CC_TBC && m_r[BC].w == 0)
+						offset = std::max<int>(offset, (CC_TBC - 1) * 4);
+				}
+
 				m_store_hi = false;
-				m_dma_state = DMA_IDLE;
+				m_match = false;
+				if (offset >= 0)
+					terminate_dma(offset);
+				else
+					m_dma_state = DMA_IDLE;
 			}
 
 			break;
@@ -849,8 +915,10 @@ void i8089_channel_device::ext_w(int state)
 	if (VERBOSE)
 		logerror("%s('%s'): ext_w: %d\n", shortname(), tag(), state);
 
-	if (transferring() && state)
-		terminate_dma((CC_TX - 1) * 4);
+	m_ext = state;
+
+	if (transferring() && !executing() && m_ext && CC_TX && (CC_SYNC == 0 || !m_drq))
+		terminate_dma_ext();
 }
 
 void i8089_channel_device::drq_w(int state)

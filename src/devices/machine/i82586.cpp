@@ -183,6 +183,7 @@ void i82586_base_device::device_start()
 	save_item(NAME(m_scb_cs));
 	save_item(NAME(m_cba));
 	save_item(NAME(m_rfd));
+	save_item(NAME(m_ru_start));
 
 	save_item(NAME(m_mac_multi));
 }
@@ -196,6 +197,7 @@ void i82586_base_device::device_reset()
 	m_cna = false;
 	m_rnr = false;
 	m_initialised = false;
+	m_ru_start = false;
 
 	m_cu_state = CU_IDLE;
 	m_ru_state = RU_IDLE;
@@ -246,17 +248,13 @@ int i82586_base_device::recv_start_cb(u8 *buf, int length)
 
 	switch (m_ru_state)
 	{
-	case RU_IDLE:
-	case RU_SUSPENDED:
-		// discard all frames
-		break;
-
 	case RU_READY:
 		return recv_start(buf, length);
 
 	default:
-		// no resources
-		// TODO: accumulate statistics
+		// idle, suspended or no resources: the frame is discarded, but
+		// still counted in the SCB error counters
+		ru_discard(buf, length);
 		break;
 	}
 
@@ -331,21 +329,33 @@ void i82586_base_device::process_scb()
 		m_cu_timer->adjust(attotime::zero);
 		break;
 
+	// As for the receive unit below: CNA means the command unit left the
+	// Ready (active) state, Resume is ignored unless the unit is
+	// Suspended and Suspend unless it is Ready (reference manual 210891,
+	// p. 8, and p. 19: "CU not ready interrupts are due to the CU leaving
+	// the READY state").
 	case CUC_RESUME:
-		m_cu_state = CU_ACTIVE;
-		m_cu_timer->adjust(attotime::zero);
+		if (m_cu_state == CU_SUSPENDED)
+		{
+			m_cu_state = CU_ACTIVE;
+			m_cu_timer->adjust(attotime::zero);
+		}
 		break;
 
 	case CUC_SUSPEND:
-		m_cu_state = CU_SUSPENDED;
-		m_cu_timer->reset();
-		m_cna = true;
+		if (m_cu_state == CU_ACTIVE)
+		{
+			m_cu_state = CU_SUSPENDED;
+			m_cu_timer->reset();
+			m_cna = true;
+		}
 		break;
 
 	case CUC_ABORT:
+		if (m_cu_state == CU_ACTIVE)
+			m_cna = true;
 		m_cu_state = CU_IDLE;
 		m_cu_timer->reset();
-		m_cna = true;
 		break;
 
 	case CUC_THROTTLE_D:
@@ -364,20 +374,41 @@ void i82586_base_device::process_scb()
 		LOG("process_scb ruc start receive frame descriptor address 0x%08x\n", m_rfd);
 
 		m_ru_state = RU_READY;
+		m_ru_start = true;
+
+		// "If a Start is requested, the unit enters its READY state and
+		// CB or RFD setup follows" (reference manual 210891, p. 8)
+		ru_setup();
 		break;
 
+	// RNR means "the receive unit left the Ready state" (82586 data sheet,
+	// SCB status word), so Suspend and Abort raise it only when the unit
+	// was Ready.  Raising it from Idle or No Resources makes a driver that
+	// answers RNR with Abort then Start (Linux sun3_82586, ni52) loop on
+	// the interrupt forever.
 	case RUC_RESUME:
-		m_ru_state = RU_READY;
+		// Resume continues a suspended unit; it has no effect in other
+		// states.  The rfd it resumes into is set up ("NEXT CB or NEXT
+		// RFD are set up", p. 8).
+		if (m_ru_state == RU_SUSPENDED)
+		{
+			m_ru_state = RU_READY;
+			ru_setup();
+		}
 		break;
 
 	case RUC_SUSPEND:
-		m_ru_state = RU_SUSPENDED;
-		m_rnr = true;
+		if (m_ru_state == RU_READY)
+		{
+			m_ru_state = RU_SUSPENDED;
+			m_rnr = true;
+		}
 		break;
 
 	case RUC_ABORT:
+		if (m_ru_state == RU_READY)
+			m_rnr = true;
 		m_ru_state = RU_IDLE;
-		m_rnr = true;
 		break;
 	}
 
@@ -498,8 +529,11 @@ void i82586_base_device::cu_complete(const u16 status)
 		m_cna = true;
 	}
 
-	// suspend on completion
-	if (cb_cs & CB_S)
+	// suspend on completion; the end of the list takes precedence ("If
+	// 'EL' is set ... The CU becomes IDLE or the RU enters its No
+	// Resources state, regardless of any other factor", reference manual
+	// p. 8, and Table 2.1)
+	if ((cb_cs & CB_S) && !(cb_cs & CB_EL))
 	{
 		m_cu_state = CU_SUSPENDED;
 		m_cu_timer->reset();
@@ -509,8 +543,12 @@ void i82586_base_device::cu_complete(const u16 status)
 	static const char *const CU_STATE_NAME[] = { "IDLE", "SUSPENDED", "ACTIVE" };
 	LOG("cu_execute complete state %s\n", CU_STATE_NAME[m_cu_state]);
 
-	// set command executed status
-	m_cx = (cb_cs & CB_I) && (status & CB_OK);
+	// set command executed status: any completed command with the I bit,
+	// whether it succeeded or not ("After a CB with 'I' bit set is
+	// completed, CX interrupt is generated", Table 2.1 note).  The flag is
+	// latched until the host acknowledges it.
+	if (cb_cs & CB_I)
+		m_cx = true;
 
 	update_scb();
 }
@@ -760,6 +798,7 @@ void i82586_device::device_start()
 	i82586_base_device::device_start();
 
 	save_item(NAME(m_rbd_offset));
+	save_item(NAME(m_rbd_frame));
 	save_item(NAME(m_cfg_bytes));
 }
 
@@ -769,6 +808,9 @@ void i82586_device::device_reset()
 
 	// configure parameter defaults
 	memcpy(m_cfg_bytes, CFG_DEFAULTS, CFG_SIZE);
+
+	m_rbd_offset = RBD_EMPTY;
+	m_rbd_frame = RBD_EMPTY;
 }
 
 void i82586_device::initialise()
@@ -1007,7 +1049,10 @@ bool i82586_device::cu_transmit(u32 command)
 		if (VERBOSE & LOG_FRAMES)
 			log_bytes(buf, length);
 
-		return send(buf, length, 4) == length;
+		// send() always schedules send_complete_cb(), which completes the
+		// command, so it must not be completed here as well when it fails
+		send(buf, length, 4);
+		return true;
 	}
 }
 
@@ -1015,7 +1060,13 @@ void i82586_base_device::send_complete_cb(int result)
 {
 	// always turn on the heartbeat indicator status after a successful transmit; not
 	// strictly correct, but allows one InterPro 2000 diagnostic to pass
-	cu_complete(result ? (CB_OK | CB_S6) : CB_S9);
+	//
+	// A failed send (no network attached) is reported as lost carrier sense:
+	// with Transmit On No Carrier Sense disabled (Ethernet mode), status bit
+	// 10 "also indicates unsuccessful transmission" (82586 Reference Manual,
+	// p. 37; 82596 data sheet, p. 45). Bit 9, lost CTS, is for a CTS input
+	// that goes inactive during transmission.
+	cu_complete(result ? (CB_OK | CB_S6) : CB_S10);
 }
 
 bool i82586_device::cu_tdreflect()
@@ -1072,8 +1123,9 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 	// current buffer position and bytes remaining (excluding fcs)
 	int position = 0, remaining = length - 4;
 
-	// set busy status
-	m_space->write_dword(m_rfd, rfd_cs | RFD_B);
+	// set busy status: the whole status word is written, so completion and
+	// error bits left from an earlier use of this rfd are cleared
+	m_space->write_dword(m_rfd, (rfd_cs & ~0xffffU) | RFD_B);
 
 	LOG("ru_execute receiving %d bytes into rfd 0x%08x\n", length, m_rfd);
 
@@ -1087,8 +1139,7 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 		LOGMASKED(LOG_FRAMES, "ru_execute crc error computed 0x%08x stored 0x%08x\n",
 			compute_crc(buf, length - 4, cfg_crc16()), get_u32le(&buf[length - 4]));
 
-		// increment crc error count
-		m_space->write_word(m_scb_address + 8, m_space->read_word(m_scb_address + 8) + 1);
+		count_error(8);
 
 		status |= RFD_S_CRC;
 	}
@@ -1096,8 +1147,22 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 	// TODO: alignment error (crc in misaligned frame), status bit 10
 	// TODO: increment alignment error counter
 
-	// fetch initial rbd offset from rfd
-	m_rbd_offset = m_space->read_word(m_rfd + 6);
+	// The free buffer list comes from the first rfd after a start; from
+	// then on the receive unit follows its own pointer, and the later rfds'
+	// buffer descriptor fields are written by the chip, not read: the host
+	// leaves them at ffff (82586 reference manual, 2.5.2).
+	if (m_ru_start)
+	{
+		m_rbd_offset = m_space->read_word(m_rfd + 6);
+		m_ru_start = false;
+	}
+	else
+		// record the first free buffer in the rfd now that a frame is
+		// being received into it; not when the previous rfd completes,
+		// because after a suspend that next rfd may still hold a frame
+		// the host hasn't taken
+		m_space->write_word(m_rfd + 6, m_rbd_offset);
+	m_rbd_frame = m_rbd_offset;
 
 	if (!cfg_no_src_add_ins())
 	{
@@ -1147,11 +1212,18 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 
 	if (remaining)
 	{
+		// the free buffer list is exhausted: the receive unit enters the
+		// no resources state and tells the host (reference manual, 2.5)
+		if (m_ru_state == RU_READY)
+		{
+			m_ru_state = RU_NR;
+			m_rnr = true;
+		}
+
 		// set buffer exhausted status
 		status |= RFD_S_BUFFER;
 
-		// increment resource error count
-		m_space->write_word(m_scb_address + 12, m_space->read_word(m_scb_address + 12) + 1);
+		count_error(12);
 	}
 	else
 		// set frame received status
@@ -1162,6 +1234,45 @@ u16 i82586_device::ru_execute(u8 *buf, int length)
 		status |= RFD_OK;
 
 	return status;
+}
+
+// The SCB error counters (reference manual 210891, pp. 5-6, 2.3.1):
+// CRCERRS (+8) and ALNERRS (+10) count bad frames in every RU state,
+// RSCERRS (+12) good frames lost for want of resources, OVRNERRS (+14)
+// frames lost to a busy system bus.  Each counts only frames addressed to
+// this station, and sticks at ffff ("the counters do not wrap around to
+// zero").  Alignment errors and overruns can't happen here: frames arrive
+// whole and DMA never waits.
+void i82586_device::count_error(int offset)
+{
+	u16 const n = m_space->read_word(m_scb_address + offset);
+	if (n != 0xffff)
+		m_space->write_word(m_scb_address + offset, n + 1);
+}
+
+// A frame arrived while the receive unit was not ready.  A bad CRC counts
+// in any state; a good frame counts as a resource error only in No
+// Resources ("This counter is updated only if the RU is in the No
+// Resources state"); in Idle and Suspended it is dropped uncounted.
+void i82586_device::ru_discard(u8 *buf, int length)
+{
+	if (!address_filter(buf))
+		return;
+
+	if (~compute_crc(buf, length, cfg_crc16()) != FCS_RESIDUE)
+		count_error(8);
+	else if (m_ru_state == RU_NR)
+		count_error(12);
+}
+
+// Set up the current rfd for reception: busy set, completion and error
+// bits cleared, in one write.  Done when the receive unit moves to an rfd
+// (after a frame, if still ready), at RU Start and at RU Resume.  Writing
+// the whole status word, not just B and C, is inferred from "The C and B
+// bits are set in one operation" (reference manual p. 17).
+void i82586_device::ru_setup()
+{
+	m_space->write_word(m_rfd, RFD_B);
 }
 
 void i82586_device::ru_complete(const u16 status)
@@ -1182,10 +1293,6 @@ void i82586_device::ru_complete(const u16 status)
 		{
 			// advance to next rfd
 			m_rfd = m_scb_base + m_space->read_word(m_rfd + 4);
-
-			// store next free rbd address into rfd
-			if (m_rbd_offset != RBD_EMPTY)
-				m_space->write_word(m_rfd + 6, m_rbd_offset);
 		}
 		else
 		{
@@ -1196,18 +1303,36 @@ void i82586_device::ru_complete(const u16 status)
 		// set frame received status
 		m_fr = true;
 
-		// suspend on completion
-		if (rfd_cs & RFD_S)
+		// suspend on completion, unless this was the last rfd: then the
+		// unit stays in No Resources (Table 2.2)
+		if ((rfd_cs & RFD_S) && !(rfd_cs & RFD_EL))
 		{
 			m_ru_state = RU_SUSPENDED;
 			m_rnr = true;
 		}
 
+		// if still ready, set up the next rfd for reception: busy set,
+		// completion and error bits cleared in one write ("The C and B
+		// bits are set in one operation", "SET UP RFD means: Prepare the
+		// next RFD for frame reception", 82586 reference manual pp. 17,
+		// 19).  Not after the last rfd, an S bit or a Suspend command that
+		// took effect at the end of this frame: Table 2.2 sets up only with
+		// no request or a Start pending.  A driver that polls C without
+		// clearing it (Sun boot.sun3) stops here instead of taking stale
+		// frames again.
+		if (m_ru_state == RU_READY)
+			ru_setup();
+
 		static const char *const RU_STATE_NAME[] = { "IDLE", "SUSPENDED", "NO RESOURCES", nullptr, "READY" };
 		LOG("ru_complete complete state %s\n", RU_STATE_NAME[m_ru_state]);
 	}
 	else
+	{
+		// the rfd and its buffers are reused for the next frame
+		m_rbd_offset = m_rbd_frame;
+
 		LOG("ru_complete discarded frame with errors status 0x%04x\n", status);
+	}
 }
 
 u32 i82586_device::address(u32 base, int offset, int address, u16 empty)
@@ -1670,7 +1795,10 @@ bool i82596_device::cu_transmit(u32 command)
 		if (VERBOSE & LOG_FRAMES)
 			log_bytes(buf, length);
 
-		return send(buf, length) == length;
+		// send() always schedules send_complete_cb(), which completes the
+		// command, so it must not be completed here as well when it fails
+		send(buf, length);
+		return true;
 	}
 }
 

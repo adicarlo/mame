@@ -468,6 +468,36 @@ inline void m68ki_write_16(u32 address, u32 value)     { m68ki_write_16_fc(addre
 inline void m68ki_write_32(u32 address, u32 value)     { m68ki_write_32_fc(address, m_s_flag | FUNCTION_CODE_USER_DATA, value); }
 inline void m68ki_write_32_pd(u32 address, u32 value)  { m68ki_write_32_pd_fc(address, m_s_flag | FUNCTION_CODE_USER_DATA, value); }
 
+/* The part of a bit field that lies in its first four bytes, left justified.
+ * The field has "bits" bits counted from the top of the first byte.  Only
+ * the bytes that hold some of the field are accessed, as on the processor:
+ * a field that ends at the last byte of a page must not fault on the next. */
+inline u32 m68ki_read_bf(u32 address, u32 bits)
+{
+	if(bits <= 8)
+		return m68ki_read_8(address) << 24;
+	else if(bits <= 16)
+		return m68ki_read_16(address) << 16;
+	else if(bits <= 24)
+		return (m68ki_read_16(address) << 16) | (m68ki_read_8(address + 2) << 8);
+	else
+		return m68ki_read_32(address);
+}
+inline void m68ki_write_bf(u32 address, u32 bits, u32 value)
+{
+	if(bits <= 8)
+		m68ki_write_8(address, value >> 24);
+	else if(bits <= 16)
+		m68ki_write_16(address, value >> 16);
+	else if(bits <= 24)
+	{
+		m68ki_write_16(address, value >> 16);
+		m68ki_write_8(address + 2, (value >> 8) & 0xff);
+	}
+	else
+		m68ki_write_32(address, value);
+}
+
 /* map read immediate 8 to read immediate 16 */
 inline u32 m68ki_read_imm_8()         { return MASK_OUT_ABOVE_8(m68ki_read_imm_16()); }
 
@@ -511,11 +541,15 @@ static const u8    m68ki_ea_idx_cycle_table[64];
 
 inline unsigned int m68k_read_pcrelative_8(unsigned int address)
 {
+	if (m68ki_emmu_fault_pending())
+		return 0xff;
 	return ((m_readimm16(address&~1)>>(8*(1-(address & 1))))&0xff);
 }
 
 inline unsigned int m68k_read_pcrelative_16(unsigned int address)
 {
+	if (m68ki_emmu_fault_pending())
+		return 0xffff;
 	if (!WORD_ALIGNED(address))
 		return
 			(m_readimm16(address-1) << 8) |
@@ -528,6 +562,8 @@ inline unsigned int m68k_read_pcrelative_16(unsigned int address)
 
 inline unsigned int m68k_read_pcrelative_32(unsigned int address)
 {
+	if (m68ki_emmu_fault_pending())
+		return 0xffffffff;
 	if (!WORD_ALIGNED(address))
 		return
 			(m_readimm16(address-1) << 24) |
@@ -564,10 +600,25 @@ inline void m68ki_ic_clear()
 	}
 }
 
+// An external MMU has reported a bus error for this instruction
+// (set_buserror_details with rerun).  The real processor abandons the
+// instruction at the first bus error, so its remaining accesses must not
+// reach the bus: reads return all ones, writes are dropped, until the
+// execute loop takes the exception.  Restart requests (restart_this_instruction)
+// set the same latch but keep running, and the internal PMMU wrappers
+// already check it themselves.
+inline bool m68ki_emmu_fault_pending()
+{
+	return m_emmu_enabled && !m_pmmu_enabled && m_mmu_tmp_buserror_occurred && !m_restart_instruction;
+}
+
 // read immediate word using the instruction cache
 
 inline u32 m68ki_ic_readimm16(u32 address)
 {
+	if (m68ki_emmu_fault_pending())
+		return 0xffff;
+
 	if (m_cacr & M68K_CACR_EI)
 	{
 		// 68020 series I-cache (MC68020 User's Manual, Section 4 - On-Chip Cache Memory)
@@ -736,6 +787,8 @@ inline bool m68ki_rerun_match(u32 address, u32 size, u32 write, u32 &data)
 inline u32 m68ki_read_8_fc(u32 address, u32 fc)
 {
 	u32 supplied;
+	if (m68ki_emmu_fault_pending())
+		return 0xff;
 	if (m68ki_rerun_match(address, 1, 0, supplied))
 		return supplied;
 	m_mmu_tmp_fc = fc;
@@ -756,6 +809,8 @@ inline u32 m68ki_read_8_fc(u32 address, u32 fc)
 inline u32 m68ki_read_16_fc(u32 address, u32 fc)
 {
 	u32 supplied;
+	if (m68ki_emmu_fault_pending())
+		return 0xffff;
 	if (m68ki_rerun_match(address, 2, 0, supplied))
 		return supplied;
 	if (CPU_TYPE_IS_010_LESS())
@@ -776,6 +831,8 @@ inline u32 m68ki_read_16_fc(u32 address, u32 fc)
 }
 inline u32 m68ki_read_32_fc(u32 address, u32 fc)
 {
+	if (m68ki_emmu_fault_pending())
+		return 0xffffffff;
 	if (CPU_TYPE_IS_010_LESS())
 	{
 		m68ki_check_address_error(address, MODE_READ, fc);
@@ -795,6 +852,8 @@ inline u32 m68ki_read_32_fc(u32 address, u32 fc)
 
 inline void m68ki_write_8_fc(u32 address, u32 fc, u32 value)
 {
+	if (m68ki_emmu_fault_pending())
+		return;
 	m_mmu_tmp_fc = fc;
 	m_mmu_tmp_rw = 0;
 	m_mmu_tmp_sz = M68K_SZ_BYTE;
@@ -810,6 +869,8 @@ inline void m68ki_write_8_fc(u32 address, u32 fc, u32 value)
 }
 inline void m68ki_write_16_fc(u32 address, u32 fc, u32 value)
 {
+	if (m68ki_emmu_fault_pending())
+		return;
 	if (CPU_TYPE_IS_010_LESS())
 	{
 		m68ki_check_address_error(address, MODE_WRITE, fc);
@@ -829,6 +890,8 @@ inline void m68ki_write_16_fc(u32 address, u32 fc, u32 value)
 }
 inline void m68ki_write_32_fc(u32 address, u32 fc, u32 value)
 {
+	if (m68ki_emmu_fault_pending())
+		return;
 	if (CPU_TYPE_IS_010_LESS())
 	{
 		m68ki_check_address_error(address, MODE_WRITE, fc);
@@ -854,6 +917,8 @@ inline void m68ki_write_32_fc(u32 address, u32 fc, u32 value)
  */
 inline void m68ki_write_32_pd_fc(u32 address, u32 fc, u32 value)
 {
+	if (m68ki_emmu_fault_pending())
+		return;
 	if (CPU_TYPE_IS_010_LESS())
 	{
 		m68ki_check_address_error(address, MODE_WRITE, fc);
@@ -1379,15 +1444,16 @@ inline void m68ki_stack_frame_1000(u32 pc, u32 sr, u32 vector, u32 fault_address
 
 	/* SPECIAL STATUS WORD
 	 * 68010: RR=15, IF=13, DF=12, RM=11, HB=10, BY=9, RW=8, FC=2..0.
-	 * RR stays 0 so RTE reruns the cycle. Program FC 2/6 => IF, else DF.
+	 * RR stays 0 so RTE reruns the cycle.  IF and DF mark a faulted fetch
+	 * into the instruction or data input buffer, so a read: program FC 2/6
+	 * => IF, else DF.  A faulted write sets neither (NetBSD/sun2 tells a
+	 * write fault by IF = DF = RW = 0).
 	 */
 	{
 		u16 ssw = u16(orig_fc & 7) | u16(orig_rw << 8);
 		u16 const fcl = u16(orig_fc & 7);
-		if (fcl == 2 || fcl == 6)
-			ssw |= 0x2000;
-		else
-			ssw |= 0x1000;
+		if (orig_rw)
+			ssw |= (fcl == 2 || fcl == 6) ? 0x2000 : 0x1000;
 		if (m_mmu_tmp_buserror_sz == M68K_SZ_BYTE)
 		{
 			ssw |= 0x0200; // BY
@@ -1774,6 +1840,7 @@ inline void m68ki_exception_address_error()
 	{
 		m_read8(0x00ffff01);
 		m_stopped = STOP_LEVEL_HALT;
+		m_halt_cb(ASSERT_LINE);
 		return;
 	}
 

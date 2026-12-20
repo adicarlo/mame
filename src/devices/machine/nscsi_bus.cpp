@@ -27,7 +27,7 @@ nscsi_bus_device::nscsi_bus_device(const machine_config &mconfig, const char *ta
 	m_ctrl(0)
 {
 	m_devcnt = 0;
-	std::fill(std::begin(m_dev), std::end(m_dev), dev_t{ nullptr, 0, 0, 0 });
+	std::fill(std::begin(m_dev), std::end(m_dev), dev_t{ nullptr, 0, 0, 0, 0 });
 }
 
 void nscsi_bus_device::device_start()
@@ -40,6 +40,7 @@ void nscsi_bus_device::device_start()
 		save_item(NAME(m_dev[i].m_data), i);
 		save_item(NAME(m_dev[i].m_ctrl), i);
 		save_item(NAME(m_dev[i].m_wait_ctrl), i);
+		save_item(NAME(m_dev[i].m_wait_data), i);
 	}
 }
 
@@ -47,11 +48,18 @@ void nscsi_bus_device::device_reset()
 {
 }
 
-void nscsi_bus_device::regen_data()
+void nscsi_bus_device::regen_data(int refid)
 {
+	uint32_t odata = m_data;
 	m_data = 0;
 	for(int i=0; i<m_devcnt; i++)
 		m_data |= m_dev[i].m_data;
+
+	odata ^= m_data;
+	if(odata)
+		for(int i=0; i<m_devcnt; i++)
+			if(i != refid && (m_dev[i].m_wait_data & odata))
+				m_dev[i].m_dev->scsi_data_changed();
 }
 
 void nscsi_bus_device::regen_ctrl(int refid)
@@ -114,6 +122,24 @@ uint32_t nscsi_bus_device::ctrl_r() const
 	return m_ctrl;
 }
 
+uint32_t nscsi_bus_device::ctrl_others_r(int refid) const
+{
+	uint32_t lines = 0;
+	for(int i=0; i<m_devcnt; i++)
+		if(i != refid)
+			lines |= m_dev[i].m_ctrl;
+	return lines;
+}
+
+uint32_t nscsi_bus_device::data_others_r(int refid) const
+{
+	uint32_t lines = 0;
+	for(int i=0; i<m_devcnt; i++)
+		if(i != refid)
+			lines |= m_dev[i].m_data;
+	return lines;
+}
+
 void nscsi_bus_device::ctrl_w(int refid, uint32_t lines, uint32_t mask)
 {
 	uint32_t c = m_dev[refid].m_ctrl;
@@ -124,13 +150,18 @@ void nscsi_bus_device::ctrl_w(int refid, uint32_t lines, uint32_t mask)
 void nscsi_bus_device::data_w(int refid, uint32_t lines)
 {
 	m_dev[refid].m_data = lines;
-	regen_data();
+	regen_data(refid);
 }
 
 void nscsi_bus_device::ctrl_wait(int refid, uint32_t lines, uint32_t mask)
 {
 	uint32_t w = m_dev[refid].m_wait_ctrl;
 	m_dev[refid].m_wait_ctrl = (w & ~mask) | (lines & mask);
+}
+
+void nscsi_bus_device::data_wait(int refid, uint32_t lines)
+{
+	m_dev[refid].m_wait_data = lines;
 }
 
 void nscsi_bus_device::device_resolve_objects()
@@ -196,6 +227,10 @@ void nscsi_device_interface::connect_to_bus(nscsi_bus_device *bus, int refid, in
 }
 
 void nscsi_device_interface::scsi_ctrl_changed()
+{
+}
+
+void nscsi_device_interface::scsi_data_changed()
 {
 }
 

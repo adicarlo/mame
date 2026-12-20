@@ -299,6 +299,7 @@ u8 cio_base_device::read_register(offs_t offset)
 		data = m_output[PORT_A];
 		if (m_register[PORT_A_DATA_DIRECTION] != 0)
 			data = (data & ~m_register[PORT_A_DATA_DIRECTION]) | (m_read_pa() & m_register[PORT_A_DATA_DIRECTION]);
+		data = (data & ~catchers(PORT_A)) | (m_catch[PORT_A] & catchers(PORT_A));
 		break;
 
 	case PORT_B_DATA:
@@ -306,11 +307,17 @@ u8 cio_base_device::read_register(offs_t offset)
 		data = m_output[PORT_B];
 		if (m_register[PORT_B_DATA_DIRECTION] != 0)
 			data = (data & ~m_register[PORT_B_DATA_DIRECTION]) | (m_read_pb() & m_register[PORT_B_DATA_DIRECTION]);
+		data = (data & ~catchers(PORT_B)) | (m_catch[PORT_B] & catchers(PORT_B));
 		break;
 
 	case PORT_C_DATA:
 		// TODO: take data path polarity into account
-		data = 0xf0 | (m_read_pc() & 0x0f);
+		// a read returns the pins, so output bits read back as driven
+		// (Zilog 1985 Data Book, Z8036 Z-CIO, p. 678)
+		{
+		u8 const ddr = m_register[PORT_C_DATA_DIRECTION];
+		data = 0xf0 | (((m_output[PORT_C] & ~ddr) | (m_read_pc() & ddr)) & 0x0f);
+		}
 		break;
 
 	case COUNTER_TIMER_1_CURRENT_COUNT_MS_BYTE:
@@ -565,6 +572,7 @@ void cio_base_device::write_register(offs_t offset, u8 data)
 
 	case PORT_A_DATA:
 		m_output[PORT_A] = data;
+		clear_catchers(PORT_A, data);
 		m_write_pa(data ^ m_register[PORT_A_DATA_PATH_POLARITY]);
 		match_pattern(PORT_A);
 		check_interrupt();
@@ -572,6 +580,7 @@ void cio_base_device::write_register(offs_t offset, u8 data)
 
 	case PORT_B_DATA:
 		m_output[PORT_B] = data;
+		clear_catchers(PORT_B, data);
 		output_port_b();
 		match_pattern(PORT_B);
 		check_interrupt();
@@ -681,6 +690,7 @@ void cio_base_device::write_register(offs_t offset, u8 data)
 	case PORT_B_SPECIAL_IO_CONTROL:
 		LOG("%s CIO Port %c Special I/O Control: %02x\n", machine().describe_context(), BIT(offset, 3) ? 'B' : 'A', data);
 		m_register[offset] = data;
+		catch_ones(BIT(offset, 3));
 		break;
 
 	case PORT_A_PATTERN_POLARITY:
@@ -1100,6 +1110,48 @@ void cio_base_device::gate(int id, int state)
 
 
 //-------------------------------------------------
+//  catchers - the port's simple input bits with a
+//  ones catcher in their path: Special I/O Control
+//  bits set on input bits (on output bits they
+//  select open drain)
+//-------------------------------------------------
+
+u8 cio_base_device::catchers(int port) const
+{
+	return m_register[PORT_A_SPECIAL_IO_CONTROL + (port << 3)] & m_register[PORT_A_DATA_DIRECTION + (port << 3)];
+}
+
+
+//-------------------------------------------------
+//  catch_ones - a 1 at a catcher's input, after
+//  the data path polarity inverter, sets its
+//  output until a 0 is written to the bit
+//  (Zilog 1985 Data Book, Z8036 Z-CIO, p. 678)
+//-------------------------------------------------
+
+void cio_base_device::catch_ones(int port)
+{
+	u8 const dpp = m_register[PORT_A_DATA_PATH_POLARITY + (port << 3)];
+	m_catch[port] |= (m_input[port] ^ dpp) & catchers(port);
+}
+
+
+//-------------------------------------------------
+//  clear_catchers - writing a 0 to a catcher's bit
+//  clears it; a 1 still at its input sets it again
+//  (inferred: the data sheet says the catcher is
+//  set while it sees a 1); writes to other input
+//  bits are ignored
+//-------------------------------------------------
+
+void cio_base_device::clear_catchers(int port, u8 data)
+{
+	m_catch[port] &= data | ~catchers(port);
+	catch_ones(port);
+}
+
+
+//-------------------------------------------------
 //  match_pattern -
 //-------------------------------------------------
 
@@ -1121,6 +1173,7 @@ void cio_base_device::match_pattern(int port)
 
 	u8 data = (m_input[port] & ddr) | (m_output[port] & ~ddr);
 	data ^= dpp;
+	data = (data & ~catchers(port)) | (m_catch[port] & catchers(port));
 	u8 match = 0;
 
 	for (int bit = 0; bit < 8; bit++) {
@@ -1174,6 +1227,7 @@ void cio_base_device::external_port_w(int port, int bit, int state)
 		LOG("%s CIO Port %c Bit %u: %u\n", machine().describe_context(), 'A' + port, bit, state);
 
 		m_input[port] = (m_input[port] & ~(1 << bit)) | (state << bit);
+		catch_ones(port);
 
 		match_pattern(port);
 		}
@@ -1258,6 +1312,7 @@ void cio_base_device::device_start()
 	save_item(NAME(m_output));
 	save_item(NAME(m_buffer));
 	save_item(NAME(m_match));
+	save_item(NAME(m_catch));
 	save_item(NAME(m_tick));
 	save_item(NAME(m_counter));
 	save_item(NAME(m_counter_error));
@@ -1291,6 +1346,7 @@ void cio_base_device::device_reset()
 	m_input[0] = m_read_pa();
 	m_input[1] = m_read_pb();
 	m_input[2] = m_read_pc();
+	m_catch[0] = m_catch[1] = 0;
 
 	for (int i = 0; i < 3; i++)
 	{

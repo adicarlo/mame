@@ -230,17 +230,10 @@ void ncr5380_device::scsi_ctrl_changed()
 				m_state_timer->enable(false);
 
 				// A bus phase mismatch ends the DMA transfer and interrupts
-				// (SP-1051 8.5).  Direction matters for DRQ: after a SEND the
-				// chip has already requested the next byte, and that request
-				// survives the mismatch (6.7: DRQ "does not reset when a phase
-				// mismatch interrupt occurs"); the host completes the transfer
-				// by cycling DACK once more so ACK can release (10.5.2, 10.3).
-				// The Mac Plus SCSI Manager blocks on that final DRQ.  A
-				// RECEIVE has no pending request -- the last byte was already
-				// DACKed -- so DRQ stays low (a spurious raise feeds pseudo-DMA
-				// read loops a garbage byte).
-				if (!(m_tcmd & TC_IO))
-					set_drq(true);
+				// (SP-1051 8.5).  DRQ is left as it is (6.7: DRQ "does not
+				// reset when a phase mismatch interrupt occurs").  After a
+				// send the target can only change phase once the host's
+				// final D̅A̅C̅K̅ has released A̅C̅K̅, so no request is pending.
 				set_irq(true);
 			}
 		}
@@ -650,10 +643,25 @@ int ncr5380_device::state_step()
 		break;
 
 	case DMA_OUT_DRQ:
-		m_state = DMA_OUT_REQ;
+		m_state = DMA_OUT_DACK;
 		set_drq(true);
 
 		delay = -1;
+		break;
+	case DMA_OUT_DACK:
+		// a R̅E̅Q̅ edge also lands here: wait for dma_w to take the request
+		if (m_drq_state)
+		{
+			delay = -1;
+			break;
+		}
+
+		// the host's D̅A̅C̅K̅ releases the previous byte's A̅C̅K̅ (SP-1051 11.4, T10)
+		m_state = DMA_OUT_REQ;
+
+		// clear data and ACK
+		m_scsi_bus->data_w(m_scsi_refid, 0);
+		m_scsi_bus->ctrl_w(m_scsi_refid, 0, S_ACK);
 		break;
 	case DMA_OUT_REQ:
 		if (ctrl & S_REQ)
@@ -673,19 +681,21 @@ int ncr5380_device::state_step()
 	case DMA_OUT_ACK:
 		if (!(ctrl & S_REQ))
 		{
+			// A̅C̅K̅ stays asserted, so the target can't change phase, until the
+			// host cycles D̅A̅C̅K̅ again or resets DMA mode, even after E̅O̅P̅
+			// (SP-1051 10.3, 10.5.2).  Drivers end a send with a dummy byte
+			// for this.
+			m_state = DMA_OUT_DACK;
+
 			if (m_bas & BAS_ENDOFDMA)
 			{
-				m_state = IDLE;
-
 				if (m_has_lbs)
 					m_tcmd |= TC_LBS;
 			}
 			else
-				m_state = DMA_OUT_DRQ;
+				set_drq(true);
 
-			// clear data and ACK
-			m_scsi_bus->data_w(m_scsi_refid, 0);
-			m_scsi_bus->ctrl_w(m_scsi_refid, 0, S_ACK);
+			delay = -1;
 		}
 		break;
 

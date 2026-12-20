@@ -94,6 +94,7 @@ void i8089_device::device_start()
 	save_item(NAME(m_sysbus));
 	save_item(NAME(m_scb));
 	save_item(NAME(m_soc));
+	save_item(NAME(m_initialized));
 	save_item(NAME(m_master));
 	save_item(NAME(m_ca));
 	save_item(NAME(m_sel));

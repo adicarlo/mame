@@ -73,7 +73,9 @@ icm7170_device::icm7170_device(const machine_config &mconfig, const char *tag, d
 		device_rtc_interface(mconfig, *this),
 		device_nvram_interface(mconfig, *this),
 		m_out_irq_cb(*this),
-		m_out_irq_state(false)
+		m_out_irq_state(false),
+		m_irq_mask(0),
+		m_irq_status(0)
 {
 }
 
@@ -90,6 +92,8 @@ void icm7170_device::device_start()
 	m_timer->enable(false);
 
 	save_item(NAME(m_regs));
+	save_item(NAME(m_irq_mask));
+	save_item(NAME(m_irq_status));
 	save_item(NAME(m_out_irq_state));
 }
 
@@ -99,7 +103,8 @@ void icm7170_device::device_start()
 
 void icm7170_device::device_reset()
 {
-	m_regs[REG_COMMAND] &= ~CMD_REG_RUN;
+	// no reset input: only a command register write starts or stops the
+	// counters (data sheet, Command Register and Time Synchronization)
 	m_irq_status = 0;
 	recalc_irqs();
 }
@@ -208,7 +213,7 @@ void icm7170_device::rtc_clock_updated(int year, int month, int day, int day_of_
 {
 	if (m_regs[REG_COMMAND] & CMD_REG_RUN)
 	{
-		m_regs[REG_CNT_YEAR] = year % 99;
+		m_regs[REG_CNT_YEAR] = (m_epoch ? year - m_epoch : year) % 100;
 		m_regs[REG_CNT_MONTH] = month;
 		m_regs[REG_CNT_DAY] = day;
 		m_regs[REG_CNT_DAY_OF_WEEK] = day_of_week;
@@ -246,7 +251,9 @@ void icm7170_device::rtc_clock_updated(int year, int month, int day, int day_of_
 
 void icm7170_device::nvram_default()
 {
+	// a battery-backed part arrives set and running, so the host time loads
 	memset(m_regs, 0, 0x20);
+	m_regs[REG_COMMAND] = CMD_REG_RUN | CMD_REG_24_HOUR;
 }
 
 

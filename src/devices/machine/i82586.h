@@ -196,6 +196,10 @@ protected:
 	virtual bool address_filter(u8 *mac);
 	virtual u16 ru_execute(u8 *buf, int length) = 0;
 	virtual void ru_complete(const u16 status) = 0;
+	// prepare the current rfd for reception (RU Start and Resume)
+	virtual void ru_setup() {}
+	// a frame arrived while the receive unit was not ready
+	virtual void ru_discard(u8 *buf, int length) {}
 
 	// helpers
 	void set_irq(bool irq);
@@ -232,6 +236,7 @@ protected:
 	u32 m_scb_cs;        // current scb command and status
 	u32 m_cba;           // current command block address
 	u32 m_rfd;           // current receive frame descriptor address
+	bool m_ru_start;     // ru started: the next frame takes the free buffer list from the rfd
 
 	u64 m_mac_multi; // multicast address hash table
 
@@ -285,6 +290,11 @@ protected:
 	virtual bool address_filter(u8 *mac) override;
 	virtual u16 ru_execute(u8 *buf, int length) override;
 	virtual void ru_complete(const u16 status) override;
+	virtual void ru_setup() override;
+	virtual void ru_discard(u8 *buf, int length) override;
+
+	// add one to an SCB error counter, which sticks at ffff
+	void count_error(int offset);
 
 	// helpers
 	virtual u32 address(u32 base, int offset, int address) override { return m_scb_base + m_space->read_word(base + offset); }
@@ -297,6 +307,7 @@ private:
 
 	u8 m_cfg_bytes[CFG_SIZE];
 	u16 m_rbd_offset; // next available receive buffer descriptor
+	u16 m_rbd_frame;  // first receive buffer descriptor of the current frame
 };
 
 class i82596_device : public i82586_base_device

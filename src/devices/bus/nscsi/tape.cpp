@@ -26,6 +26,7 @@ namespace {
 // constants
 
 static constexpr u32 TAPE_DEFAULT_FIXED_BLOCK_LEN = 512;
+static constexpr u32 TAPE_MAX_BLOCK_LEN = 256 * 1024; // size of the read/write buffer, fixed so that save states can cover it
 
 static constexpr int TAPE_RW_BUF_ID = 2;
 static constexpr int TAPE_PL_BUF_ID = 3;
@@ -56,10 +57,10 @@ nscsi_tape_device::nscsi_tape_device(const machine_config &config, device_type t
 	, m_has_tape(false)
 	, m_tape_changed(false)
 	, m_fixed_block_len(TAPE_DEFAULT_FIXED_BLOCK_LEN)
+	, m_variable_mode(false)
 	, manufacturer(manufacturer)
 	, product(product)
 	, revision(revision)
-	, m_rw_buf_size(m_fixed_block_len)
 	, m_rw_pending(false)
 {
 }
@@ -85,6 +86,22 @@ nscsi_tape_news_device::nscsi_tape_news_device(const machine_config &mconfig, co
 void nscsi_tape_device::device_add_mconfig(machine_config &config)
 {
 	SIMH_TAPE_IMAGE(config, m_image).set_interface("tape");
+	m_image->set_capacity_callback(*this, FUNC(nscsi_tape_device::tape_capacity));
+}
+
+u64 nscsi_tape_device::tape_capacity(u64 image_size) const
+{
+	// A tape image records what is on the tape, not how long the tape is.  This drive takes the cartridge to be the
+	// smallest quarter-inch data cartridge that holds the image: DC600A (60MB), DC6150 (150MB), DC6250 (250MB) or
+	// DC6525 (525MB).  So an image of up to 60MB, a new or empty one included, is a DC600A with the rest of it blank.
+	// An image bigger than the biggest cartridge is a full tape of its own length.  The sizes are in bytes of image,
+	// which counts 8 bytes of framing for each block and 4 for a filemark; a real cartridge loses more to both.
+	// A drive that takes only one kind of cartridge should override this.
+	static constexpr u64 capacities[] = { 60 << 20, 150 << 20, 250 << 20, 525 << 20 };
+	for (u64 capacity : capacities)
+		if (image_size <= capacity)
+			return capacity;
+	return image_size;
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -96,13 +113,13 @@ void nscsi_tape_device::device_start()
 	nscsi_full_device::device_start();
 	m_sequence_counter = m_image->sequence_counter();
 	m_has_tape = m_image->get_file();
-	m_rw_buf = std::make_unique<u8[]>(m_rw_buf_size);
+	m_rw_buf = std::make_unique<u8[]>(TAPE_MAX_BLOCK_LEN);
 	save_item(NAME(m_sequence_counter));
 	save_item(NAME(m_has_tape));
 	save_item(NAME(m_tape_changed));
 	save_item(NAME(m_fixed_block_len));
-	save_item(NAME(m_rw_buf_size));
-	save_pointer(NAME(m_rw_buf), m_rw_buf_size);
+	save_item(NAME(m_variable_mode));
+	save_pointer(NAME(m_rw_buf), TAPE_MAX_BLOCK_LEN);
 	save_item(NAME(m_rw_pending));
 	save_item(NAME(m_rw_len));
 	save_item(NAME(m_rw_blocks_num));
@@ -112,6 +129,7 @@ void nscsi_tape_device::device_start()
 	save_item(NAME(m_r_suppress_bad_len));
 	save_item(NAME(m_pl_buf));
 	save_item(NAME(m_pl_len));
+	save_item(NAME(m_pl_pages));
 }
 
 void nscsi_tape_device::device_reset()
@@ -121,6 +139,7 @@ void nscsi_tape_device::device_reset()
 	m_has_tape = m_image->get_file();
 	m_tape_changed = false;
 	m_fixed_block_len = TAPE_DEFAULT_FIXED_BLOCK_LEN;
+	m_variable_mode = false;
 	m_rw_pending = false;
 }
 
@@ -192,21 +211,23 @@ void nscsi_tape_device::scsi_command()
 	}
 }
 
+// ABORT or BUS DEVICE RESET drops the read or write in progress: don't read or write further blocks
+void nscsi_tape_device::scsi_abort()
+{
+	nscsi_full_device::scsi_abort();
+	m_rw_pending = false;
+}
+
 u8 nscsi_tape_device::scsi_get_data(int id, int pos)
 {
 	switch (id) {
-		// we're handling READ(6); pos = 0 .. (m_rw_req_blocks_num * m_rw_req_block_len - 1)
+		// we're handling READ(6); each block read goes out in its own DATA IN phase
+		// pos = 0 .. (m_rw_len - 1)
 		case TAPE_RW_BUF_ID: {
-			const int relative_pos = pos % m_rw_req_block_len;
-			if (m_rw_pending && relative_pos == 0) { // we need to fill buffer by reading another block
-				assert(m_rw_len == 0);
+			const u8 data = m_rw_buf[pos];
+			if (m_rw_pending && u32(pos) == m_rw_len - 1) // last byte: read the next block, which queues its DATA IN or the status
 				continue_handling_read_6();
-			}
-			if (m_rw_len == 0) // buffer is still empty, so reading block failed; condition has already been reported; all we can do here is pretend to read 0 from buffer
-				return 0;
-
-			m_rw_len--;
-			return m_rw_buf[relative_pos];
+			return data;
 		}
 		default:
 			return nscsi_full_device::scsi_get_data(id, pos);
@@ -277,7 +298,7 @@ void nscsi_tape_device::handle_inquiry(const u8 lun) // mandatory; SCSI-2 sectio
 
 void nscsi_tape_device::handle_mode_select_6() // mandatory; SCSI-2 sections 8.2.8, 8.3.3, 10.3.3
 {
-	const bool page_format = m_scsi_cmdbuf[1] & 0x10; // ignored; we always treat pages according to SCSI-2
+	const bool page_format = m_scsi_cmdbuf[1] & 0x10; // if clear, data after the block descriptor is vendor unique and ignored
 	const bool save_pages = m_scsi_cmdbuf[1] & 0x01;
 	const u8 pl_len = m_scsi_cmdbuf[4]; // parameter list length
 	LOG("command MODE SELECT(6) page_format=%d save_pages=%d pl_len=%d\n", page_format, save_pages, pl_len);
@@ -291,6 +312,7 @@ void nscsi_tape_device::handle_mode_select_6() // mandatory; SCSI-2 sections 8.2
 		return scsi_status_complete(SS_GOOD);
 
 	m_pl_len = pl_len;
+	m_pl_pages = page_format;
 	scsi_data_out(TAPE_PL_BUF_ID, pl_len);
 	// we continue in continue_handling_mode_select_6 through scsi_put_data
 }
@@ -322,18 +344,19 @@ void nscsi_tape_device::continue_handling_mode_select_6()
 		if (blocks_num) // error: we don't support changing block length for only some amount of blocks
 			return report_bad_pl_field();
 
-		if (block_len == 0) // error: requested block length is bad
+		// block length 0 selects variable-length blocks (SCSI-2 sections 8.3.3 and 10.3.3), the mode NeXTSTEP's
+		// st driver sets at open; MODE SENSE reports it back as 0, while fixed-length transfers (FIXED bit)
+		// keep using the last nonzero length
+		if (block_len > TAPE_MAX_BLOCK_LEN) // error: block length beyond what we report in READ BLOCK LIMITS
 			return report_bad_pl_field();
 
-		m_fixed_block_len = block_len;
-		if (m_fixed_block_len > m_rw_buf_size) {
-			m_rw_buf_size = m_fixed_block_len;
-			m_rw_buf = std::make_unique<u8[]>(m_rw_buf_size);
-		}
+		m_variable_mode = !block_len;
+		if (block_len)
+			m_fixed_block_len = block_len;
 	}
 	u32 page_num = 0;
 	u32 page_pos = 4 + bd_len;
-	while (page_pos < m_pl_len) { // we accept any number of pages
+	while (m_pl_pages && page_pos < m_pl_len) { // we accept any number of pages
 		if (m_pl_len < page_pos + 2) // error: truncated page
 			return report_bad_pl_len();
 
@@ -398,7 +421,7 @@ void nscsi_tape_device::handle_mode_sense_6() // mandatory; SCSI-2 sections 8.2.
 	m_scsi_cmdbuf[3] = bd_disable ? 0 : 8; // block descriptor length
 	if (!bd_disable) { // respond with block descriptor
 		m_scsi_cmdbuf[4] = m_has_tape ? m_image->get_file()->get_density_code() : 0; // density code
-		put_u24be(&m_scsi_cmdbuf[9], m_fixed_block_len); // block length
+		put_u24be(&m_scsi_cmdbuf[9], m_variable_mode ? 0 : m_fixed_block_len); // block length; 0 = variable (SCSI-2 section 8.3.3)
 	}
 	scsi_data_in(SBUF_MAIN, resp_len);
 	scsi_status_complete(SS_GOOD);
@@ -562,29 +585,31 @@ void nscsi_tape_device::handle_read_6() // mandatory; SCSI-2 section 10.2.4
 	if (req_items_num == 0) // success: we have nothing to do
 		return scsi_status_complete(SS_GOOD);
 
-	if (!fixed && req_items_num > m_rw_buf_size) {
-		m_rw_buf_size = req_items_num;
-		m_rw_buf = std::make_unique<u8[]>(m_rw_buf_size);
-	}
+	if (!fixed && req_items_num > TAPE_MAX_BLOCK_LEN) // error: block length beyond what we report in READ BLOCK LIMITS
+		return report_bad_cdb_field();
+
 	m_rw_pending = true;
-	m_rw_len = 0;
 	m_rw_blocks_num = 0;
 	m_rw_req_blocks_num = fixed ? req_items_num : 1;
 	m_rw_req_block_len = fixed ? m_fixed_block_len : req_items_num;
 	m_rw_fixed_blocks = fixed;
 	m_r_suppress_bad_len = suppress;
-	assert(m_rw_req_block_len <= m_rw_buf_size);
-	scsi_data_in(TAPE_RW_BUF_ID, m_rw_req_blocks_num * m_rw_req_block_len);
-	// we continue in continue_handling_read_6 through scsi_get_data
+	assert(m_rw_req_block_len <= TAPE_MAX_BLOCK_LEN);
+	continue_handling_read_6();
+	// later blocks are read in continue_handling_read_6 through scsi_get_data
 }
 
 void nscsi_tape_device::continue_handling_read_6()
 {
-	// this function is called by scsi_get_data every time read/write buffer is emptied
+	// this function reads the first block, then is called by scsi_get_data on the last
+	// byte of each block sent; it queues a DATA IN phase for each block read, so a
+	// filemark, end of data, end of medium or block of incorrect length ends the transfer
+	// after the blocks read before it, agreeing with the information field in the sense
+	// data (SCSI-2 section 10.2.4); a variable-length block of incorrect length also
+	// sends what fits in the requested length
 	assert(m_has_tape);
-	assert(m_rw_len == 0);
 	try {
-		const auto result = m_image->get_file()->read_block(m_rw_buf.get(), m_rw_buf_size);
+		const auto result = m_image->get_file()->read_block(m_rw_buf.get(), TAPE_MAX_BLOCK_LEN);
 		const auto status = result.first;
 		const u32 block_len = result.second;
 		switch (status) {
@@ -593,12 +618,17 @@ void nscsi_tape_device::continue_handling_read_6()
 				const bool under = block_len < m_rw_req_block_len;
 				if (over || (under && !m_r_suppress_bad_len)) { // error: we read block of incorrect length
 					m_rw_pending = false;
+					if (!m_rw_fixed_blocks) {
+						m_rw_len = std::min(block_len, m_rw_req_block_len);
+						scsi_data_in(TAPE_RW_BUF_ID, m_rw_len);
+					}
 					return report_bad_len(over, m_rw_fixed_blocks ? (m_rw_req_blocks_num - m_rw_blocks_num) : (m_rw_req_block_len - block_len));
 				}
 				if (under && m_r_suppress_bad_len)
 					LOG("    *** UNDERLENGTH\n");
 				m_rw_len = block_len;
 				m_rw_blocks_num++;
+				scsi_data_in(TAPE_RW_BUF_ID, m_rw_len);
 				if (m_rw_blocks_num == m_rw_req_blocks_num) { // success: we're done
 					m_rw_pending = false;
 					return scsi_status_complete(SS_GOOD);
@@ -628,6 +658,7 @@ void nscsi_tape_device::continue_handling_read_6()
 	}
 	catch (std::exception &e) { // error: reading from tape failed
 		osd_printf_error("READ FAILURE: nscsi_tape_device::continue_handling_read_6: %s\n", e.what());
+		m_rw_pending = false;
 		return report_read_failure();
 	}
 }
@@ -639,8 +670,8 @@ void nscsi_tape_device::handle_read_block_limits() // mandatory; SCSI-2 section 
 		return report_bad_cdb_field();
 
 	clear_response(m_scsi_cmdbuf, 6);
-	put_u24be(&m_scsi_cmdbuf[1], 0xffffff); // 16MB; "maximum block length limit"
-	put_u16be(&m_scsi_cmdbuf[4], m_fixed_block_len); // "minimum block length limit"
+	put_u24be(&m_scsi_cmdbuf[1], TAPE_MAX_BLOCK_LEN); // "maximum block length limit"
+	put_u16be(&m_scsi_cmdbuf[4], m_variable_mode ? 1 : m_fixed_block_len); // "minimum block length limit"
 	scsi_data_in(SBUF_MAIN, 6);
 	scsi_status_complete(SS_GOOD);
 }
@@ -828,17 +859,16 @@ void nscsi_tape_device::handle_write_6() // mandatory; SCSI-2 section 10.2.14
 	if (req_items_num == 0) // success: we have nothing to do
 		return scsi_status_complete(SS_GOOD);
 
-	if (!fixed && req_items_num > m_rw_buf_size) {
-		m_rw_buf_size = req_items_num;
-		m_rw_buf = std::make_unique<u8[]>(m_rw_buf_size);
-	}
+	if (!fixed && req_items_num > TAPE_MAX_BLOCK_LEN) // error: block length beyond what we report in READ BLOCK LIMITS
+		return report_bad_cdb_field();
+
 	m_rw_pending = true;
 	m_rw_len = 0;
 	m_rw_blocks_num = 0;
 	m_rw_req_blocks_num = fixed ? req_items_num : 1;
 	m_rw_req_block_len = fixed ? m_fixed_block_len : req_items_num;
 	m_rw_fixed_blocks = fixed;
-	assert(m_rw_req_block_len <= m_rw_buf_size);
+	assert(m_rw_req_block_len <= TAPE_MAX_BLOCK_LEN);
 	scsi_data_out(TAPE_RW_BUF_ID, m_rw_req_blocks_num * m_rw_req_block_len);
 	// we continue in continue_handling_write_6 through scsi_put_data
 }

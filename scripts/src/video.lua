@@ -1747,6 +1747,42 @@ end
 
 --------------------------------------------------
 --
+--@src/devices/video/sun2_bw2.h,VIDEOS["SUN2_BW2"] = true
+--------------------------------------------------
+
+if VIDEOS["SUN2_BW2"] then
+	files {
+		MAME_DIR .. "src/devices/video/sun2_bw2.cpp",
+		MAME_DIR .. "src/devices/video/sun2_bw2.h",
+	}
+end
+
+--------------------------------------------------
+--
+--@src/devices/video/sun_bwtwo.h,VIDEOS["SUN_BWTWO"] = true
+--------------------------------------------------
+
+if VIDEOS["SUN_BWTWO"] then
+	files {
+		MAME_DIR .. "src/devices/video/sun_bwtwo.cpp",
+		MAME_DIR .. "src/devices/video/sun_bwtwo.h",
+	}
+end
+
+--------------------------------------------------
+--
+--@src/devices/video/sungx.h,VIDEOS["SUNGX"] = true
+--------------------------------------------------
+
+if VIDEOS["SUNGX"] then
+	files {
+		MAME_DIR .. "src/devices/video/sungx.cpp",
+		MAME_DIR .. "src/devices/video/sungx.h",
+	}
+end
+
+--------------------------------------------------
+--
 --@src/devices/video/t6963c.h,VIDEOS["T6963C"] = true
 --------------------------------------------------
 

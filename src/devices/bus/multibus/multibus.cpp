@@ -30,6 +30,7 @@ multibus_device::multibus_device(machine_config const &mconfig, char const *tag,
 	, m_mem_config("mem", ENDIANNESS_LITTLE, 16, 24, 0, address_map_constructor(FUNC(multibus_device::mem_map), this))
 	, m_pio_config("pio", ENDIANNESS_LITTLE, 16, 16, 0, address_map_constructor(FUNC(multibus_device::pio_map), this))
 	, m_int_cb(*this)
+	, m_int_low{}
 	, m_xack_cb(*this)
 {
 }
@@ -41,6 +42,7 @@ device_memory_interface::space_config_vector multibus_device::memory_space_confi
 
 void multibus_device::device_start()
 {
+	save_item(NAME(m_int_low));
 }
 
 void multibus_device::mem_map(address_map &map)
@@ -69,6 +71,7 @@ device_multibus_interface::device_multibus_interface(machine_config const &mconf
 	: device_interface(device, "multibus")
 	, m_bus(*this, finder_base::DUMMY_TAG)
 	, m_int(*this)
+	, m_int_out(0)
 {
 }
 
@@ -90,6 +93,11 @@ void device_multibus_interface::interface_config_complete()
 		bus.int_callback<6>().append([this](int state) { m_int[6](state); });
 		bus.int_callback<7>().append([this](int state) { m_int[7](state); });
 	}
+}
+
+void device_multibus_interface::interface_post_start()
+{
+	device().save_item(NAME(m_int_out));
 }
 
 void device_multibus_interface::int_w(unsigned number, int state)

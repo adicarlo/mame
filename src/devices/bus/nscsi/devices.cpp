@@ -21,11 +21,14 @@
 #include "bus/nscsi/dtc510.h"
 #include "bus/nscsi/e01_hd.h"
 #include "bus/nscsi/hd.h"
+#include "bus/nscsi/mt02.h"
 #include "bus/nscsi/omti5100.h"
 #include "bus/nscsi/pc98_hd.h"
 #include "bus/nscsi/s1410.h"
 #include "bus/nscsi/sa1403d.h"
 #include "bus/nscsi/smoc501.h"
+#include "bus/nscsi/sunloop.h"
+#include "bus/nscsi/sysgen_sc4000.h"
 #include "bus/nscsi/tape.h"
 
 void default_scsi_devices(device_slot_interface &device)
@@ -64,4 +67,16 @@ void mac_scsi_devices(device_slot_interface &device)
 {
 	default_scsi_devices(device);
 	device.option_replace("cdrom", NSCSI_CDROM_APPLE);
+}
+
+// Sun workstations: their boot PROMs and SunOS read a CD-ROM in 512-byte blocks
+void sun_scsi_devices(device_slot_interface &device)
+{
+	device.option_add("cdrom", NSCSI_CDROM);
+	device.option_add("harddisk", NSCSI_HARDDISK);
+	device.option_add("tape", NSCSI_TAPE);
+	device.option_add("mt02", NSCSI_MT02);
+	device.option_add("sysgen", NSCSI_SYSGEN_SC4000);
+	device.option_add("loopback", NSCSI_SUN_LOOPBACK);
+	device.set_option_machine_config("cdrom", [] (device_t *device) { downcast<nscsi_cdrom_device &>(*device).set_block_size(512); });
 }

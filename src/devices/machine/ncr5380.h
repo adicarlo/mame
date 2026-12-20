@@ -148,6 +148,7 @@ private:
 		DMA_OUT_REQ,
 		DMA_OUT_DRQ,
 		DMA_OUT_ACK,
+		DMA_OUT_DACK, // A̅C̅K̅ held after a byte until the host's next D̅A̅C̅K̅
 
 		// dma transfer (target): we drive R̅E̅Q̅ and wait for the initiator's A̅C̅K̅
 		TSEND_DRQ,   // request a byte from the host (DMA send to initiator)
