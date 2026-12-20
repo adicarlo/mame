@@ -54,7 +54,7 @@ public:
 	auto out5_cb() { return m_out_cb[4].bind(); }
 	auto fout_cb() { return m_fout_cb.bind(); }
 
-	// FOUT wired to GATE N: use this rather than fout_cb, so that FOUT costs nothing when the gate is not used
+	// FOUT wired to GATE N: use this rather than fout_cb, so that FOUT costs little unless it gates a counter
 	void set_fout_gate(int n) { assert(n >= 1 && n <= 5); m_fout_gate = n - 1; }
 
 	// 8-bit data bus interface
@@ -104,11 +104,16 @@ private:
 	void master_reset();
 	u32 freq_scale(int f) const;
 	u64 scaler_position(const attotime &time) const;
+	bool counts_scaler(int c) const;
+	u64 edge_position(int c, u32 n) const;
+	u32 edges_until(int c, u64 position) const;
 	u64 next_event() const;
 	void advance_scaler(u64 position);
 	void scaler_edge();
+	u64 advance_to(u64 position);
 	void sync();
 	void update_timer();
+	void set_timer(u64 next);
 	void set_master_mode(u16 data);
 	bool counter_is_mode_x(int c) const;
 	bool compare_count(int c) const;
@@ -121,6 +126,8 @@ private:
 	void set_tc(int c, bool state);
 	void write_source(int s, bool level);
 	bool count_enabled(int c) const;
+	u32 edges_to_tc(int c) const;
+	bool hidden_tc(int c) const;
 	u32 edges_to_event(int c) const;
 	void count_edge(int c);
 	bool reload_from_hold(int c) const;
@@ -144,7 +151,6 @@ private:
 	int fout_source() const;
 	int fout_divider() const;
 	bool fout_used() const;
-	bool gate_used(int g) const;
 
 	// output callbacks
 	devcb_write_line::array<5> m_out_cb;
@@ -185,6 +191,7 @@ private:
 	u64 m_scaler_position;
 	u64 m_base_position;
 	attotime m_base_time;
+	u64 m_event_position;
 	bool m_syncing;
 
 	bool m_driving_fout;
