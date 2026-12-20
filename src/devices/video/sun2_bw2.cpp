@@ -64,7 +64,7 @@ ioport_constructor sun2_bw2_device::device_input_ports() const
 void sun2_bw2_device::device_add_mconfig(machine_config &config)
 {
 	screen_device &screen(SCREEN(config, "screen"));
-	screen.set_raw(clock(), 1600, 0, 1152, 937, 0, 900);
+	screen.set_raw(100_MHz_XTAL, 1600, 0, 1152, 937, 0, 900);
 	screen.set_physical_aspect(1152, 900);  // square pixels
 	screen.set_screen_update(FUNC(sun2_bw2_device::screen_update));
 	screen.screen_vblank().set(FUNC(sun2_bw2_device::vblank_w));
