@@ -1822,9 +1822,12 @@ Sun 3/460/480 V3.0 Bootprom (2 Files, one for odd and one for even addresses)
 	ROM_SYSTEM_BIOS(0, "rev30", "Rev 3.0")
 	ROMX_LOAD( "3_400_l.300", 0x00000, 0x10000, CRC(1312a04b) SHA1(6c3b67ba3567991897a48fe20f589ebbfcf0a35d), ROM_BIOS(0))
 	ROMX_LOAD( "3_400_h.300", 0x10000, 0x10000, CRC(8d688672) SHA1(a5593844ce6af6c4f7f39bb653dc8f964b73b095), ROM_BIOS(0))
-	ROM_SYSTEM_BIOS(1, "rev291", "Rev 2.9.1")
-	ROMX_LOAD( "sun3_460_v2.9.1_0", 0x00000, 0x10000, CRC(d62dbf09) SHA1(4a6b5fd7840b44fe93c9058a8973d8dd3c9f7d24), ROM_BIOS(1))
-	ROMX_LOAD( "sun3_460_v2.9.1_1", 0x10000, 0x10000, CRC(3b5a5942) SHA1(ed6250e3c07d7cb62d4dd517a8637c8d37e16dc5), ROM_BIOS(1))
+	ROM_SYSTEM_BIOS(1, "rev293", "Rev 2.9.3")
+	ROMX_LOAD( "3_400_l.293", 0x00000, 0x10000, CRC(b6dd3468) SHA1(159f62bda2f2358fdff9c7bf9a0d3ed959470b21), ROM_BIOS(1))
+	ROMX_LOAD( "3_400_h.293", 0x10000, 0x10000, CRC(f7a4ba92) SHA1(0560035a139234e39ee011d83fd9dba51ce4be40), ROM_BIOS(1))
+	ROM_SYSTEM_BIOS(2, "rev291", "Rev 2.9.1")
+	ROMX_LOAD( "sun3_460_v2.9.1_0", 0x00000, 0x10000, CRC(d62dbf09) SHA1(4a6b5fd7840b44fe93c9058a8973d8dd3c9f7d24), ROM_BIOS(2))
+	ROMX_LOAD( "sun3_460_v2.9.1_1", 0x10000, 0x10000, CRC(3b5a5942) SHA1(ed6250e3c07d7cb62d4dd517a8637c8d37e16dc5), ROM_BIOS(2))
 
 	// not a dump: format 1, machine 41 (3/4xx), Ethernet address, date, serial
 	// number and checksum, laid out as in SunOS 4.1.1's mon/idprom.h
