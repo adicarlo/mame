@@ -113,6 +113,20 @@ void pmmu_set_buserror(u32 addr_in)
 }
 
 
+// pmmu_atc_used: note that ATC entry I has just been used.  The MC68030
+// replaces entries by "a pseudo least recently used algorithm", using "a
+// validity bit and an internal history bit" per entry (MC68030 User's
+// Manual, 3rd ed., 9.4).  Each use sets the entry's history bit; once every
+// entry has been used, the bits start over with only this one set, so the
+// clear bits mark the entries not used lately.
+void pmmu_atc_used(int i)
+{
+	constexpr u32 all = (u32(1) << MMU_ATC_ENTRIES) - 1;
+	m_mmu_atc_history |= u32(1) << i;
+	if ((m_mmu_atc_history & all) == all)
+		m_mmu_atc_history = u32(1) << i;
+}
+
 // pmmu_atc_add: adds this address to the ATC
 void pmmu_atc_add(u32 logical, u32 physical, int fc, const int rw)
 {
@@ -144,6 +158,7 @@ void pmmu_atc_add(u32 logical, u32 physical, int fc, const int rw)
 		{
 			MMULOG("%s: hit, old %08x new %08x\n", __func__, m_mmu_atc_data[i], atc_data);
 			m_mmu_atc_data[i] = atc_data;
+			pmmu_atc_used(i);
 			return;
 		}
 	}
@@ -159,16 +174,23 @@ void pmmu_atc_add(u32 logical, u32 physical, int fc, const int rw)
 		}
 	}
 
-	// did we find an entry?  steal one by round-robin then
+	// none free: replace the first entry not used lately.  The manual
+	// doesn't say which one the chip picks among those; any of them keeps
+	// a stale entry nobody touches from outliving the ones in use (the
+	// 3/460 boot PROM depends on that).
 	if (found == -1)
 	{
-		found = m_mmu_atc_rr++;
-
-		if (m_mmu_atc_rr >= MMU_ATC_ENTRIES)
+		found = 0;
+		for (int i = 0; i < MMU_ATC_ENTRIES; i++)
 		{
-			m_mmu_atc_rr = 0;
+			if (!BIT(m_mmu_atc_history, i))
+			{
+				found = i;
+				break;
+			}
 		}
 	}
+	pmmu_atc_used(found);
 
 	// add the entry
 	MMULOG("ATC[%2d] add: log %08x -> phys %08x (fc=%d) data=%08x\n",
@@ -184,7 +206,7 @@ void pmmu_atc_flush()
 {
 	MMULOG("ATC flush: pc=%08x\n", m_ppc);
 	std::fill(std::begin(m_mmu_atc_tag), std::end(m_mmu_atc_tag), 0);
-	m_mmu_atc_rr = 0;
+	m_mmu_atc_history = 0;
 }
 
 void pmmu_atc_flush_fc_ea(const u16 modes)
@@ -291,6 +313,8 @@ bool pmmu_atc_lookup(const u32 addr_in, const int fc, const bool rw,
 		{
 			m_mmu_tmp_sr |= M68K_MMU_SR_BUS_ERROR|M68K_MMU_SR_INVALID;
 		}
+		if (!ptest)
+			pmmu_atc_used(i);
 		addr_out = (atc_data << 8) | (addr_in & ~(~0 << ps));
 		MMULOG("%s: addr_in=%08x, addr_out=%08x, MMU SR %04x\n",
 				__func__, addr_in, addr_out, m_mmu_tmp_sr);
