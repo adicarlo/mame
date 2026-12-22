@@ -12,7 +12,12 @@
     read back.  Jumpers per the Sun Hardware Reference (sunhelp.org).
 
     The board answers 16 KB of Multibus memory, byte accesses, at a
-    multiple of 16 KB set by jumpers M0-M5 (A14-A19).  The SunOS 1.0 and
+    multiple of 16 KB set by jumpers M0-M5 (A14-A19).  The Sun CPU boards
+    put the 68000's bytes on the bus as they are, the byte at an even
+    address in the high half (see the Multibus note in sun2.cpp), so the
+    board takes the 16-bit cycle and picks the address's low bit from the
+    half in use: the X or Y in A9-0 is otherwise off by one in its low
+    bit, which shows only in one-pixel detail such as text.  The SunOS 1.0 and
     1.1 kernels look for it at 0xe8000; SunOS 2.0 and UniSoft at 0xec000.
     As on the Sun-1 graphics board, the address of an access carries
     coordinates:
@@ -79,6 +84,8 @@ private:
 		ST_RETRACE = 0x80,
 	};
 
+	u16 bus_r(offs_t offset, u16 mem_mask);
+	void bus_w(offs_t offset, u16 data, u16 mem_mask);
 	u8 cg_r(offs_t offset);
 	void cg_w(offs_t offset, u8 data);
 	void select(offs_t offset);
@@ -186,8 +193,8 @@ void multibus_sun1_color_device::device_reset()
 	{
 		offs_t const base = (m_base->read() & 0x3f) << 14;
 		m_bus->space(AS_PROGRAM).install_readwrite_handler(base, base | 0x3fff,
-				emu::rw_delegate(*this, FUNC(multibus_sun1_color_device::cg_r)),
-				emu::rw_delegate(*this, FUNC(multibus_sun1_color_device::cg_w)));
+				emu::rw_delegate(*this, FUNC(multibus_sun1_color_device::bus_r)),
+				emu::rw_delegate(*this, FUNC(multibus_sun1_color_device::bus_w)));
 		m_installed = true;
 	}
 
@@ -236,6 +243,25 @@ u8 multibus_sun1_color_device::rop(u8 data, u8 old) const
 		}
 	}
 	return result;
+}
+
+// the byte at the even address travels in D15-8, the odd one in D7-0
+u16 multibus_sun1_color_device::bus_r(offs_t offset, u16 mem_mask)
+{
+	u16 data = 0;
+	if (ACCESSING_BITS_8_15)
+		data |= u16(cg_r(offset << 1)) << 8;
+	if (ACCESSING_BITS_0_7)
+		data |= cg_r((offset << 1) | 1);
+	return data;
+}
+
+void multibus_sun1_color_device::bus_w(offs_t offset, u16 data, u16 mem_mask)
+{
+	if (ACCESSING_BITS_8_15)
+		cg_w(offset << 1, data >> 8);
+	if (ACCESSING_BITS_0_7)
+		cg_w((offset << 1) | 1, data & 0xff);
 }
 
 u8 multibus_sun1_color_device::cg_r(offs_t offset)
