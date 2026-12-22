@@ -137,6 +137,7 @@ How the architecture works:
 #include "bus/multibus/sun_sc.h"
 #include "bus/multibus/cdoctal.h"
 #include "bus/multibus/sun3mb.h"
+#include "bus/multibus/sun1_color.h"
 #include "bus/multibus/sun_ar.h"
 #include "bus/multibus/tapemaster.h"
 #include "bus/multibus/xylogics.h"
@@ -1219,6 +1220,7 @@ static void sun2_multibus_cards(device_slot_interface &device)
 	device.option_add("cdoctal", MULTIBUS_CDOCTAL).input_device_defaults(DEVICE_INPUT_DEFAULTS_NAME(sun2_cdoctal));
 	device.option_add("sun_sc", MULTIBUS_SUN_SC);
 	device.option_add("sun1_video", MULTIBUS_SUN1_VIDEO);
+	device.option_add("sun1_color", MULTIBUS_SUN1_COLOR);
 	device.option_add("tapemaster", MULTIBUS_TAPEMASTER);
 	device.option_add("xy450", MULTIBUS_XYLOGICS450);
 	device.option_add("xy451", MULTIBUS_XYLOGICS451);

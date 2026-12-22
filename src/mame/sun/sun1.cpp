@@ -73,6 +73,7 @@
 #include "bus/multibus/smd2180.h"
 #include "bus/multibus/cdoctal.h"
 #include "bus/multibus/sun3mb.h"
+#include "bus/multibus/sun1_color.h"
 #include "bus/multibus/sun_ar.h"
 #include "bus/multibus/tapemaster.h"
 #include "bus/multibus/xylogics.h"
@@ -113,6 +114,7 @@ static void sun1_cards(device_slot_interface &device)
 	device.option_add("processor", MULTIBUS_SUN1);
 	device.option_add("processor68010", MULTIBUS_SUN1_68010);
 	device.option_add("graphics", MULTIBUS_SUN1_VIDEO);
+	device.option_add("sun1_color", MULTIBUS_SUN1_COLOR);
 	device.option_add("3c400", MULTIBUS_3C400);
 	device.option_add("sun3mb", MULTIBUS_SUN3MB);
 	device.option_add("sun_ar", MULTIBUS_SUN_AR);
