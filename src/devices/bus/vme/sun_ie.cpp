@@ -2,6 +2,10 @@
 // copyright-holders:Adam Di Carlo
 
 /*
+    Interim copy: bus/multibus/sun_ie.cpp is the same board as a Multibus
+    card.  Until the VME-Multibus adapter is a device and this one becomes
+    the adapter with that card in it, a fix to the board belongs in both.
+
     Sun Ethernet board on the VME-Multibus adapter: the Sun-3 "second
     Ethernet" option (501-1153 in the Sun-3 Configuration Guide; taken to be
     the Multibus Ethernet board 501-1004 on the 501-1054 adapter, which no
