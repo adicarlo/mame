@@ -51,7 +51,8 @@
  *    resets the bus at attach and sends no MODE SELECT either.  A MODE SELECT replaces them until power-off.
  *  - A block beyond the cylinders and heads the controller has is an illegal block address (21h).  A block within those cylinders but beyond the image
  *    is a seek error (15h).
- *  - A logical unit with no image is not ready (04h).  LUNs 2 to 7 are an invalid logical unit (25h).
+ *  - A logical unit with no image is not ready (04h).  LUNs 2 to 7 are an invalid logical unit (25h)
+ *    for every command but REQUEST SENSE, INQUIRY included (NetBSD's ACB-4000 support depends on it).
  *  - Reserved bits set, an unsupported link bit, and an unknown opcode of a class above 1 are answered as for a
  *    bad argument (24h) or an invalid command (20h) as noted at each check.
  *  - REQUEST SENSE sends 4 bytes whatever larger length is asked for.
@@ -417,6 +418,15 @@ void nscsi_acb4000_device::scsi_command()
 		return handle_request_sense();
 	std::fill(std::begin(m_sense), std::end(m_sense), 0);
 	m_lun = lun;
+
+	// The 4000 has LUNs 0 and 1 only (6.2.4); others get 25h, invalid LUN
+	// (table 6-12), before the opcode is looked at.  Inferred: the manual gives no
+	// order, but NetBSD's ACB-4000 support takes 25h on INQUIRY as "no unit
+	// here" and 20h as "unit present", so the board must check the LUN first.
+	if (lun >= DRIVES) {
+		error(ERR_INVALID_LUN);
+		return;
+	}
 
 	switch (cmd) {
 	case SC_TEST_UNIT_READY:
