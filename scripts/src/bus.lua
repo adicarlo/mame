@@ -4078,6 +4078,8 @@ if BUSES["MULTIBUS"] then
 		MAME_DIR .. "src/devices/bus/multibus/sun2_video.h",
 		MAME_DIR .. "src/devices/bus/multibus/sun_sc.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/sun_sc.h",
+		MAME_DIR .. "src/devices/bus/multibus/sun_ie.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/sun_ie.h",
 		MAME_DIR .. "src/devices/bus/multibus/tapemaster.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/tapemaster.h",
 		MAME_DIR .. "src/devices/bus/multibus/xylogics.cpp",
