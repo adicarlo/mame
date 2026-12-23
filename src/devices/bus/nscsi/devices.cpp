@@ -3,6 +3,7 @@
 
 #include "emu.h"
 
+#include "bus/nscsi/acb4000.h"
 #include "bus/nscsi/acb4070.h"
 #include "bus/nscsi/applecd.h"
 #include "bus/nscsi/cd.h"
@@ -74,6 +75,7 @@ void sun_scsi_devices(device_slot_interface &device)
 {
 	device.option_add("cdrom", NSCSI_CDROM);
 	device.option_add("harddisk", NSCSI_HARDDISK);
+	device.option_add("acb4000", NSCSI_ACB4000);
 	device.option_add("tape", NSCSI_TAPE);
 	device.option_add("mt02", NSCSI_MT02);
 	device.option_add("sysgen", NSCSI_SYSGEN_SC4000);

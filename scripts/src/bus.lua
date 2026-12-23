@@ -4474,6 +4474,8 @@ end
 
 if BUSES["NSCSI"] then
 	files {
+		MAME_DIR .. "src/devices/bus/nscsi/acb4000.cpp",
+		MAME_DIR .. "src/devices/bus/nscsi/acb4000.h",
 		MAME_DIR .. "src/devices/bus/nscsi/acb4070.cpp",
 		MAME_DIR .. "src/devices/bus/nscsi/acb4070.h",
 		MAME_DIR .. "src/devices/bus/nscsi/applecd.cpp",
