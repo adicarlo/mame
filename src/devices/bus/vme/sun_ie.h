@@ -44,7 +44,7 @@ private:
 	std::unique_ptr<u8[]> m_ram;
 	u16 m_pgmap[1024];
 	u8 m_prom[32];
-	u16 m_status;       // the writable bits, 15:11
+	u16 m_status;       // the writable bits, 15:10
 	bool m_edlc_int;    // the 82586 INT pin
 	bool m_irq;         // our VME interrupt, as asserted
 	u8 m_level;         // VME interrupt level, from the jumpers

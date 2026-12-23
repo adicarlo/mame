@@ -18,7 +18,8 @@
     +000-7fe  page map, 1024 words: 15 byte order, 13 P2 memory, 11-0 page
     +800-83e  ID PROM, 32 bytes, in the low byte of each word
     +840      status: 15 RESET, 14 on-air, 13 ATTEN (the 82586 CA), 12 INT
-              enable, 11 parity interrupt enable (all R/W); 9 parity
+              enable, 11 parity interrupt enable, 10 a latch reserved by the
+              spec, E.RESO on the schematic, p.3 (all R/W); 9 parity
               error, 8 82586 INT (shown whatever the enable), 5 P2 memory
               enabled, 4 RAM size (0 = 256 KB), 3-0 RAM window address
               A19-A16 (switches)
@@ -78,7 +79,7 @@ enum status_mask : u16
 	ST_IENAB  = 0x1000,
 	ST_PEINT  = 0x0800,
 	ST_INT    = 0x0100,
-	ST_RW     = 0xf800,
+	ST_RW     = 0xfc00,
 };
 
 enum page_mask : u16
