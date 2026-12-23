@@ -25,6 +25,11 @@
     +844      parity error address high (read), acknowledge (write)
     +846      parity error address low
 
+    Multibus INIT (the adapter passes VME SYSRESET) clears the control
+    latch, status bits 15-10, and holds the 82586 in reset only while it is
+    asserted (schematic 22-Jun-84, p.3): the board comes out of a bus reset
+    with RESET clear.
+
     The host sees the RAM through a window at A24 (register block's
     A23-A20, HADDR) and the 82586 sees it through 24-bit addresses, both
     through the same map: address bits 19-10 select an entry, 9-0 are the
@@ -50,7 +55,7 @@
       if page 0x3ff aliases page 0x3f: the 64 KB setting.  The two drivers
       can't both be right about one board.
     - The page map and RAM survive RESET (NetBSD loads the map once, then
-      resets the board); power-on leaves the board held in RESET.
+      resets the board).
     - A 256 KB window (SunOS 4.1.1 touches window offset 0x18056; the spec's
       switch allows 64, 128 or 256 KB); the ID PROM's layout (Sun ID PROM
       style here).
@@ -141,7 +146,7 @@ void vme_sun_ie_device::device_start()
 	m_prom[0] = 0x01;
 	std::copy_n(mac, 6, &m_prom[2]);
 
-	m_status = ST_RESET;
+	m_status = 0;
 	m_edlc_int = false;
 	m_irq = false;
 	m_level = 3;
@@ -174,8 +179,8 @@ void vme_sun_ie_device::device_reset()
 		vme_space(am).install_device(window, window | 0x3ffff, *this, &vme_sun_ie_device::ram_map);
 	}
 
-	// Multibus INIT holds the board in reset (inferred)
-	status_w(ST_RESET);
+	// INIT clears the control latch (schematic p.3)
+	status_w(0);
 }
 
 void vme_sun_ie_device::reg_map(address_map &map)
