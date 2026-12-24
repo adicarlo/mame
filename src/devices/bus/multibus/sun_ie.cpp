@@ -77,6 +77,15 @@
       ignores accesses.
     - No parity errors: the error registers read 0.
 
+    "64 KB (NetBSD sun3)" is not a board option: it makes pages wrap at
+    64 KB, which NetBSD's sun3 driver (sys/arch/sun3/dev/if_ie_vme.c)
+    needs on the VME-Multibus adapter: it maps entry i to page i and
+    writes the SCP at window offset 0xfff4, which the 82586's fetch from
+    0xfffff4 (entry 0x3ff) reaches only if page 0x3ff aliases page 0x3f.
+    SunOS 4.1.1 points entry 0x3ff at page 0 and maps pages to 0x4a, so it
+    needs more than 64 KB; the Sun-2 NetBSD driver maps entry 0x3ff to
+    page 0 as well.  Same setting as on bus/vme/sun_ie.
+
     Not modelled: the P2 memory expansion (pages on it read as 0xffff), 1 MB
     of on-board RAM.
 */
@@ -107,8 +116,8 @@ enum page_mask : u16
 	PG_PAGE   = 0x0fff,
 };
 
-// on-board RAM size - 1 (status bit 4 clear: 256 KB)
-constexpr u32 RAM_MASK = 0x3ffff;
+// on-board RAM: 256 KB (status bit 4 clear) is all that is allocated
+constexpr u32 RAM_SIZE = 0x40000;
 
 INPUT_PORTS_START(multibus_sun_ie)
 	PORT_START("CONFIG")
@@ -132,6 +141,10 @@ INPUT_PORTS_START(multibus_sun_ie)
 	PORT_CONFSETTING(0x040, "0x40000, 64 KB")
 	PORT_CONFSETTING(0x0a0, "0xa0000, 64 KB (ie1)")
 	PORT_CONFSETTING(0x0b0, "0xb0000, 64 KB")
+	// not a board option: see "64 KB (NetBSD)" in the header comment
+	PORT_CONFNAME(0x400, 0x000, "On-board RAM")
+	PORT_CONFSETTING(0x000, "256 KB")
+	PORT_CONFSETTING(0x400, "64 KB (NetBSD sun3)")
 INPUT_PORTS_END
 
 } // anonymous namespace
@@ -161,7 +174,7 @@ void multibus_sun_ie_device::device_add_mconfig(machine_config &config)
 
 void multibus_sun_ie_device::device_start()
 {
-	m_ram = std::make_unique<u8[]>(RAM_MASK + 1);
+	m_ram = std::make_unique<u8[]>(RAM_SIZE);
 	std::fill_n(m_pgmap, std::size(m_pgmap), 0);
 
 	// a Sun ID PROM layout: format 1, then the Ethernet address (inferred)
@@ -175,14 +188,16 @@ void multibus_sun_ie_device::device_start()
 	m_irq = false;
 	m_level = 3;
 	m_haddr = 4;
+	m_ram_mask = RAM_SIZE - 1;
 
-	save_pointer(NAME(m_ram), RAM_MASK + 1);
+	save_pointer(NAME(m_ram), RAM_SIZE);
 	save_item(NAME(m_pgmap));
 	save_item(NAME(m_status));
 	save_item(NAME(m_edlc_int));
 	save_item(NAME(m_irq));
 	save_item(NAME(m_level));
 	save_item(NAME(m_haddr));
+	save_item(NAME(m_ram_mask));
 }
 
 void multibus_sun_ie_device::device_reset()
@@ -194,6 +209,7 @@ void multibus_sun_ie_device::device_reset()
 
 	u32 const config = m_config->read();
 	m_level = BIT(config, 0, 3);
+	m_ram_mask = BIT(config, 10) ? 0xffff : RAM_SIZE - 1;
 	if (!m_installed)
 	{
 		m_haddr = BIT(config, 4, 4);
@@ -258,7 +274,7 @@ int multibus_sun_ie_device::page(offs_t a, u16 entry) const
 {
 	if (entry & PG_P2MEM)
 		return -1;
-	return ((offs_t(entry & PG_PAGE) << 10) | (a & 0x3fe)) & RAM_MASK;
+	return ((offs_t(entry & PG_PAGE) << 10) | (a & 0x3fe)) & m_ram_mask;
 }
 
 // OFFSET is in words from the window's base: entries 0-255 at most.

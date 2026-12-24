@@ -52,6 +52,7 @@ private:
 	bool m_installed;
 	u8 m_level;         // Multibus interrupt line, from jumper block J500
 	u8 m_haddr;         // RAM window switches, A19-A16
+	u32 m_ram_mask;     // on-board RAM size - 1
 };
 
 DECLARE_DEVICE_TYPE(MULTIBUS_SUN_IE, multibus_sun_ie_device)
