@@ -22,6 +22,7 @@
 #include "sun_alm2.h"
 #include "sun_cg.h"
 #include "sun_ie.h"
+#include "sun_mbadapt.h"
 #include "sun_se.h"
 #include "sun_sc.h"
 #include "sun_si.h"
@@ -59,6 +60,7 @@ void vme_cards(device_slot_interface &device)
 	device.option_add("sun_alm2",         VME_SUN_ALM2);
 	device.option_add("sun_cg",           VME_SUN3_COLOR);
 	device.option_add("sun_ie",           VME_SUN_IE);
+	device.option_add("sun_mbadapt",      VME_SUN_MBADAPT);
 	device.option_add("sun_se",           VME_SUN_SE);
 	device.option_add("sun_sc",           VME_SUN_SC);
 	device.option_add("sun_si",           VME_SUN_SI);
