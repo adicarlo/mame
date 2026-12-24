@@ -121,6 +121,7 @@ i82586_base_device::i82586_base_device(const machine_config &mconfig, device_typ
 	, m_rnr(false)
 	, m_initialised(false)
 	, m_reset(false)
+	, m_ca(false)
 	, m_irq(false)
 	, m_irq_assert(1)
 	, m_cu_state(CU_IDLE)
@@ -172,6 +173,7 @@ void i82586_base_device::device_start()
 	save_item(NAME(m_rnr));
 	save_item(NAME(m_initialised));
 	save_item(NAME(m_reset));
+	save_item(NAME(m_ca));
 	save_item(NAME(m_irq));
 
 	save_item(NAME(m_cu_state));
@@ -219,7 +221,10 @@ void i82586_base_device::ca(int state)
 {
 	LOG("channel attention %s (%s)\n", state ? "asserted" : "cleared", machine().describe_context());
 
-	if (state)
+	// CA is latched on its high-to-low edge (82586 Reference Manual,
+	// 210891-002, CA pin description): a command takes effect when CA is
+	// released, and asserting CA again while it is still high does nothing
+	if (m_ca && !state)
 	{
 		// on first ca after reset, initialise
 		if (!m_initialised)
@@ -227,6 +232,8 @@ void i82586_base_device::ca(int state)
 		else
 			process_scb();
 	}
+
+	m_ca = state;
 }
 
 void i82586_base_device::reset_w(int state)

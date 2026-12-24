@@ -30,8 +30,8 @@ void np600a3_device::device_start()
 
 void np600a3_device::lcc_ca_w(u16 data)
 {
-	m_lcc->ca(0);
 	m_lcc->ca(1);
+	m_lcc->ca(0);
 }
 
 void np600a3_device::int1_ack_w(u8 data)

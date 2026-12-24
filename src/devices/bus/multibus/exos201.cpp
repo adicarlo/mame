@@ -177,7 +177,7 @@ void multibus_exos201_device::cpu_mem(address_map &map)
 	map(0xc'0000, 0xc'ffff).noprw(); // user firmware
 
 	// pcs0: 0xe'fc00-0xe'fc7f
-	map(0xe'fc00, 0xe'fc7f).lrw16([this]() { m_net->ca(1); return 0; }, "pcs0_r", [this](u16 data) { m_net->ca(1); }, "pcs0_w");
+	map(0xe'fc00, 0xe'fc7f).lrw16([this]() { m_net->ca(1); m_net->ca(0); return 0; }, "pcs0_r", [this](u16 data) { m_net->ca(1); m_net->ca(0); }, "pcs0_w");
 
 	// pcs1: 0xe'fc80-0xe'fcff
 	map(0xe'fc80, 0xe'fc81).r(FUNC(multibus_exos201_device::u111_r));

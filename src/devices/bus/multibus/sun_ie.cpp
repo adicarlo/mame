@@ -253,17 +253,14 @@ u16 multibus_sun_ie_device::status_r()
 
 void multibus_sun_ie_device::status_w(u16 data)
 {
-	u16 const old = m_status;
 	m_status = data & ST_RW;
 	LOG("status 0x%04x (%s)\n", m_status, machine().describe_context());
 
 	m_edlc->reset_w(BIT(data, 15));
 	m_edlc->set_loopback(!BIT(data, 14));
 
-	// CA follows ATTEN; the 82586 device acts on each assertion, so pass the
-	// 0->1 edge only (drivers rewrite the register with ATTEN still set)
-	if ((m_status & ST_ATTEN) && !(old & ST_ATTEN))
-		m_edlc->ca(1);
+	// CA follows ATTEN
+	m_edlc->ca(BIT(m_status, 13));
 
 	update_irq();
 }

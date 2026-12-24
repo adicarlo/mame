@@ -319,17 +319,14 @@ u16 vme_sun_se_device::ecsr_r()
 // The PROM sets and clears CA and reset with byte writes to the high byte.
 void vme_sun_se_device::ecsr_w(u16 data, u16 mem_mask)
 {
-	u16 const old = m_ecsr;
 	m_ecsr = ((m_ecsr & ~mem_mask) | (data & mem_mask)) & ECSR_RW;
 	LOG("ecsr 0x%04x (%s)\n", m_ecsr, machine().describe_context());
 
 	m_edlc->reset_w(BIT(m_ecsr, 15));
 	m_edlc->set_loopback(!BIT(m_ecsr, 14));
 
-	// CA follows ATTEN; pass the 0->1 edge only (drivers rewrite the
-	// register with ATTEN still set), as sun_ie.cpp does
-	if ((m_ecsr & ECSR_ATTEN) && !(old & ECSR_ATTEN))
-		m_edlc->ca(1);
+	// CA follows ATTEN
+	m_edlc->ca(BIT(m_ecsr, 13));
 
 	update_irq();
 }

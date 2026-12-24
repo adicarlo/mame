@@ -690,14 +690,11 @@ uint8_t sun2_state::ethernet_r()
 
 void sun2_state::ethernet_w(uint8_t data)
 {
-	bool const ca = BIT(data, 5) && !BIT(m_ethernet_status, 5);
-
 	m_edlc->reset_w(!BIT(data, 7));
 	m_edlc->set_loopback(!BIT(data, 6)); // LBC on MB502
 	if (!BIT(data, 7))
 		m_ethernet_err = false;
-	if (ca)
-		m_edlc->ca(1);
+	m_edlc->ca(BIT(data, 5));
 
 	m_ethernet_status = (data & 0xf0) | (m_ethernet_status & 0x0f);
 	set_irq(3, BIT(m_ethernet_status, 0) && BIT(m_ethernet_status, 4));

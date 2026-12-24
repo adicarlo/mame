@@ -1239,14 +1239,12 @@ uint8_t sun3x_state::ie_ctrl_r()
 
 void sun3x_state::ie_ctrl_w(uint8_t data)
 {
-	uint8_t const old = m_ie_ctrl;
 	m_ie_ctrl = data & 0xf0;
 	m_edlc->reset_w(!BIT(data, 7));
 	m_edlc->set_loopback(!BIT(data, 6));
 	if (!BIT(data, 7))
 		m_ie_err = false;
-	if (BIT(data, 5) && !BIT(old, 5))
-		m_edlc->ca(1);
+	m_edlc->ca(BIT(data, 5));
 	update_irq1_3();
 }
 
