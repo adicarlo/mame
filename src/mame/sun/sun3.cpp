@@ -316,6 +316,7 @@ private:
 	optional_device<sun_bwtwo_device> m_bwtwo;
 	output_finder<8> m_leds;    // the CPU board's diagnostic LEDs, by register bit
 
+	bool fpa_space(offs_t offset);
 	uint32_t tl_mmu_r(offs_t offset, uint32_t mem_mask = ~0);
 	void tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t ram_r(offs_t offset);
@@ -439,6 +440,11 @@ private:
 	u8 m_onboard_irq = 0;       // onboard sources asserting each level (bit L)
 	u8 m_vme_irq = 0;           // VME /IRQ lines asserted (bit L)
 	bool m_scc_vectored = false; // the SCCs answer a level 6 IACK with a vector
+	// the CPU board decodes FPA accesses: the P2-bus machines, for which the
+	// Sun-3 Configuration Guide (Oct 86, ch. 1) lists the FPA option (the
+	// 3/110, 3/160, 3/180, 3/2xx; the 3/75, 3/140 and 3/150 share the 3/160's
+	// CPU board [inf])
+	bool m_fpa_decode = false;
 	bool m_vme_cycle = false;   // the CPU (or onboard DVMA) is mastering VME
 	bool m_vme_berr = false;    // ... and a slave asserted /BERR
 	bool m_vme_bto = false;     // ... and nobody answered
@@ -543,6 +549,36 @@ static offs_t first_byte_lane(uint32_t mem_mask)
 	return (mem_mask & 0xff000000) ? 0 : (mem_mask & 0x00ff0000) ? 1 : (mem_mask & 0x0000ff00) ? 2 : 3;
 }
 
+// Device Space accesses by virtual address bits A31-A28, on a CPU board that
+// supports the Floating Point Accelerator: 0x0 and 0xF go through the MMU,
+// 0xE is the FPA, which the MMU doesn't translate, and 0x1-0xD time out.
+// With the FPA disabled (enable register bit 1) an FPA access is an
+// FPAENERR bus error; enabled, with no FPA, a timeout.  On other boards
+// A31-A28 are ignored.  (Sun-3 Architecture Manual 2.0: Device Space, the
+// System Enable register and the Bus Error register, PDF pp.7, 16, 19.)
+// Returns true when the access has been dealt with here.  Control Space
+// accesses don't come here.
+bool sun3_state::fpa_space(offs_t offset)
+{
+	if (!m_fpa_decode)
+		return false;
+
+	switch (offset >> 26)
+	{
+		case 0x0:
+		case 0xf:
+			return false;
+
+		case 0xe:
+			bus_error(BIT(m_enable, 24 + 1) ? BE_TIMEOUT : BE_FPENABLE);
+			return true;
+
+		default:
+			bus_error(BE_TIMEOUT);
+			return true;
+	}
+}
+
 uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 {
 	uint8_t fc = m_maincpu->get_fc();
@@ -625,6 +661,9 @@ uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 	{
 		return m_rom_ptr[offset & 0x3fff];
 	}
+
+	if ((fc != 3) && fpa_space(offset))
+		return 0xffffffff;
 
 	// it's translation time
 	uint8_t pmeg = m_segmap[m_context & 7][(offset >> 15) & 0x7ff];
@@ -771,6 +810,9 @@ void sun3_state::tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 				return;
 			}
 	}
+
+	if ((fc != 3) && fpa_space(offset))
+		return;
 
 	// it's translation time
 	uint8_t pmeg = m_segmap[m_context & 7][(offset >> 15) & 0x7ff];
@@ -2113,6 +2155,7 @@ void sun3_state::sun3_3004(machine_config &config, unsigned slots, char const *m
 {
 	sun3_base(config);
 	m_scc_vectored = true;
+	m_fpa_decode = true;
 	vme(config, slots, scsi, memslots);
 	ie(config);
 	// 501-1163 and 501-1074 have 2 MB on the CPU board, the others 4 MB
@@ -2169,6 +2212,7 @@ void sun3_state::sun3_110(machine_config &config)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
+	m_fpa_decode = true;
 	// The SCSI controller takes an expansion slot of its own, so a 3/110
 	// with SCSI has room for one memory board, 8 MB in all; 12 MB needs
 	// both slots (Cardcage Slot Assignments, 813-2004-12, table 2-2: first
@@ -2441,6 +2485,7 @@ void sun3_state::sun3_260(machine_config &config)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
+	m_fpa_decode = true;
 	// the 68881 is standard on the Sun 3200 CPU (501-1100, 501-1206): FEH Vol 1
 	// CPU-42 gives both an FPP clock jumper (J200, 20 or 25 MHz)
 	M68020FPU(config.replace(), m_maincpu, 25000000);
