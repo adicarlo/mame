@@ -19,7 +19,8 @@
 
     The registers have the manuals' numbering on the bus.  A Sun CPU puts
     the even byte of a word on D15-D8, the odd byte to the Multibus, so its
-    programs see each pair swapped, as they do through the VME adapter.
+    programs see each pair swapped, as they do through the VME adapter: the
+    high bytes of the relocation and address come first, the CSR is at +5.
 
     The 451 differs from the 450 in how fast a drive it can take, 2.4 MB/s
     against 1.8 (813-2002-09 ch. 1); neither limit is modelled.

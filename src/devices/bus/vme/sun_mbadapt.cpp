@@ -43,17 +43,22 @@
                   0xe88000, where the SunOS 4.1.1 and NetBSD GENERIC
                   kernels look for ie1
         501-1166  Xylogics 451, xyc0 (7C-7): I/O 8 bytes at 0xee40, no
-                  memory window, 24-bit DMA, vector 0x48
+                  memory window, 24-bit DMA, vector 0x48; for the
+                  Sun-3/1xx and 3/2xx, the 3/280S's standard disk
+                  controller.  UM Appendix B.1 gives the same for the 450,
+                  and the Sun-3 Customer Maintenance Training (Sep 88)
+                  p.2-45 one setting for the 450 and 451.
         501-1155  Xylogics 472, xtc0 (7C-11): I/O 8 bytes at 0xee60, no
                   memory window, 20-bit DMA with A23-A20 = 0, vector 0x64
 
     The defaults are those of the Ethernet kit; the other two are separate
     VME slot options.  The 501-1154 Xylogics 450 kit has the 451's settings:
     put an xy450 in the 451 kit.  Second boards (xyc1, xtc1) need the switches
-    and the board's address jumper changed by hand.
+    and the board's address jumper changed by hand; xyc1 is 0xee48, vector
+    0x49 (Xylogics 450/451 Configuration Procedures 813-2002-09, table 2-1).
 
     The interrupt level is jumpered on the Multibus board.  The 450 and 451
-    default to INT2, as the VME xy451 does; the 472 to INT3, the level in
+    default to INT2; the 472 to INT3, the level in
     SunOS's Sun-2 configuration (inferred to be the same on a Sun-3).
 
     Inferred:

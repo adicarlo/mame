@@ -33,7 +33,6 @@
 #include "tp880v.h"
 #include "tp881v.h"
 #include "tsvme104.h"
-#include "xylogics451.h"
 #include "xylogics7053.h"
 
 void sun_vme_cards(device_slot_interface &device)
@@ -91,5 +90,4 @@ void vme_cards(device_slot_interface &device)
 	device.option_add("tp881v",           VME_TP881V);
 	device.option_add("tsvme104",         VME_TSVME104);
 	device.option_add("xd7053",           VME_XYLOGICS7053);
-	device.option_add("xy451",            VME_XYLOGICS451);
 }
