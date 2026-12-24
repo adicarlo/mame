@@ -277,18 +277,23 @@ vme_sun_mbadapt_device::vme_sun_mbadapt_device(machine_config const &mconfig, ch
 {
 }
 
-void vme_sun_mbadapt_device::kit_xy451(device_slot_interface::slot_option &option)
+// A kit is the adapter with one card in its slot and the adapter's
+// switches set for that card.
+static void set_kit(device_slot_interface::slot_option &option, char const *card, input_device_default const *switches)
 {
 	option
-			.machine_config([] (device_t *device) { device->subdevice<multibus_slot_device>("slot")->set_default_option("xy451"); })
-			.input_device_defaults(DEVICE_INPUT_DEFAULTS_NAME(mbadapt_kit_xy451));
+			.machine_config([card] (device_t *device) { device->subdevice<multibus_slot_device>("slot")->set_default_option(card); })
+			.input_device_defaults(switches);
+}
+
+void vme_sun_mbadapt_device::kit_xy451(device_slot_interface::slot_option &option)
+{
+	set_kit(option, "xy451", DEVICE_INPUT_DEFAULTS_NAME(mbadapt_kit_xy451));
 }
 
 void vme_sun_mbadapt_device::kit_xt472(device_slot_interface::slot_option &option)
 {
-	option
-			.machine_config([] (device_t *device) { device->subdevice<multibus_slot_device>("slot")->set_default_option("xt472"); })
-			.input_device_defaults(DEVICE_INPUT_DEFAULTS_NAME(mbadapt_kit_xt472));
+	set_kit(option, "xt472", DEVICE_INPUT_DEFAULTS_NAME(mbadapt_kit_xt472));
 }
 
 ioport_constructor vme_sun_mbadapt_device::device_input_ports() const
