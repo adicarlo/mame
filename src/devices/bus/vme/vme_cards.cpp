@@ -61,6 +61,8 @@ void vme_cards(device_slot_interface &device)
 	device.option_add("sun_cg",           VME_SUN3_COLOR);
 	device.option_add("sun_ie",           VME_SUN_IE);
 	device.option_add("sun_mbadapt",      VME_SUN_MBADAPT);
+	vme_sun_mbadapt_device::kit_xt472(device.option_add("sun_mbxt472", VME_SUN_MBADAPT));
+	vme_sun_mbadapt_device::kit_xy451(device.option_add("sun_mbxy451", VME_SUN_MBADAPT));
 	device.option_add("sun_se",           VME_SUN_SE);
 	device.option_add("sun_sc",           VME_SUN_SC);
 	device.option_add("sun_si",           VME_SUN_SI);

@@ -32,9 +32,25 @@
     its base switches ON (UM pp.15, 19).  Inferred from those rules: an
     ignored bit with its base switch ON never matches.
 
-    The defaults are those of the second Ethernet board (HW ch. 7C, figure
-    7C-9): memory 1 MB at 0xe00000, no I/O window, 20-bit DMA with A23-A20 =
-    0, vector 0x75.
+    Sun sold the adapter with a board as a kit, the switches already set (HW
+    ch. 7C.9; kit numbers from the Sun-3 Hardware Configuration Guide, Nov
+    89):
+
+        501-1153  second Ethernet (figure 7C-9): memory 1 MB at 0xe00000, no
+                  I/O window, 20-bit DMA with A23-A20 = 0, vector 0x75
+        501-1166  Xylogics 451, xyc0 (7C-7): I/O 8 bytes at 0xee40, no
+                  memory window, 24-bit DMA, vector 0x48
+        501-1155  Xylogics 472, xtc0 (7C-11): I/O 8 bytes at 0xee60, no
+                  memory window, 20-bit DMA with A23-A20 = 0, vector 0x64
+
+    The defaults are those of the Ethernet kit; the other two are separate
+    VME slot options.  The 501-1154 Xylogics 450 kit has the 451's settings:
+    put an xy450 in the 451 kit.  Second boards (xyc1, xtc1) need the switches
+    and the board's address jumper changed by hand.
+
+    The interrupt level is jumpered on the Multibus board.  The 450 and 451
+    default to INT2, as the VME xy451 does; the 472 to INT3, the level in
+    SunOS's Sun-2 configuration (inferred to be the same on a Sun-3).
 
     Inferred:
     - User and supervisor, program and data address modifiers are not told
@@ -53,6 +69,7 @@
 #include "sun_mbadapt.h"
 
 #include "bus/multibus/sun_ie.h"
+#include "bus/multibus/xylogics.h"
 
 
 namespace {
@@ -175,11 +192,59 @@ INPUT_PORTS_START(sun_mbadapt)
 	MBADAPT_SW("SW12:8", 0x80, 0x75, "Vector D7", "0 (ON)", "1 (OFF)")
 INPUT_PORTS_END
 
-// boards that can be plugged into the adapter; Xylogics 450/451/472 come next
+// Behind the adapter the 450 and 451 use 24-bit addresses (Xylogics 450/451
+// Configuration Procedures 813-2002-09); the 472 stays at 20 bits.
+static DEVICE_INPUT_DEFAULTS_START(mbadapt_xy450)
+	DEVICE_INPUT_DEFAULTS("CONFIG", 0x02, 0x02)
+DEVICE_INPUT_DEFAULTS_END
+
+// boards that can be plugged into the adapter
 void mbadapt_cards(device_slot_interface &device)
 {
 	device.option_add("sun_ie", MULTIBUS_SUN_IE); // Sun-2 Multibus Ethernet
+	device.option_add("xy450", MULTIBUS_XYLOGICS450).input_device_defaults(DEVICE_INPUT_DEFAULTS_NAME(mbadapt_xy450));
+	device.option_add("xy451", MULTIBUS_XYLOGICS451).input_device_defaults(DEVICE_INPUT_DEFAULTS_NAME(mbadapt_xy450));
+	device.option_add("xt472", MULTIBUS_XYLOGICS472);
 }
+
+// an input default names one switch section, so a bank takes eight
+#define MBADAPT_BANK(tag, value) \
+	DEVICE_INPUT_DEFAULTS(tag, 0x80, (value) & 0x80) \
+	DEVICE_INPUT_DEFAULTS(tag, 0x40, (value) & 0x40) \
+	DEVICE_INPUT_DEFAULTS(tag, 0x20, (value) & 0x20) \
+	DEVICE_INPUT_DEFAULTS(tag, 0x10, (value) & 0x10) \
+	DEVICE_INPUT_DEFAULTS(tag, 0x08, (value) & 0x08) \
+	DEVICE_INPUT_DEFAULTS(tag, 0x04, (value) & 0x04) \
+	DEVICE_INPUT_DEFAULTS(tag, 0x02, (value) & 0x02) \
+	DEVICE_INPUT_DEFAULTS(tag, 0x01, (value) & 0x01)
+
+// HW ch. 7C, figure 7C-7
+static DEVICE_INPUT_DEFAULTS_START(mbadapt_kit_xy451)
+	MBADAPT_BANK("SW1", 0x23)
+	MBADAPT_BANK("SW2", 0x83)
+	MBADAPT_BANK("SW3", 0xee)
+	MBADAPT_BANK("SW4", 0x00)
+	MBADAPT_BANK("SW5", 0x00)
+	MBADAPT_BANK("SW6", 0xff)
+	MBADAPT_BANK("SW7", 0x00)
+	MBADAPT_BANK("SW8", 0xff)
+	MBADAPT_BANK("SW11", 0xf0)
+	MBADAPT_BANK("SW12", 0x48)
+DEVICE_INPUT_DEFAULTS_END
+
+// HW ch. 7C, figure 7C-11
+static DEVICE_INPUT_DEFAULTS_START(mbadapt_kit_xt472)
+	MBADAPT_BANK("SW1", 0x33)
+	MBADAPT_BANK("SW2", 0x83)
+	MBADAPT_BANK("SW3", 0xee)
+	MBADAPT_BANK("SW4", 0x00)
+	MBADAPT_BANK("SW5", 0x00)
+	MBADAPT_BANK("SW6", 0xff)
+	MBADAPT_BANK("SW7", 0x00)
+	MBADAPT_BANK("SW8", 0xff)
+	MBADAPT_BANK("SW11", 0xff)
+	MBADAPT_BANK("SW12", 0x64)
+DEVICE_INPUT_DEFAULTS_END
 
 } // anonymous namespace
 
@@ -210,6 +275,20 @@ vme_sun_mbadapt_device::vme_sun_mbadapt_device(machine_config const &mconfig, ch
 	, m_unclaimed(false)
 	, m_dma_berr(false)
 {
+}
+
+void vme_sun_mbadapt_device::kit_xy451(device_slot_interface::slot_option &option)
+{
+	option
+			.machine_config([] (device_t *device) { device->subdevice<multibus_slot_device>("slot")->set_default_option("xy451"); })
+			.input_device_defaults(DEVICE_INPUT_DEFAULTS_NAME(mbadapt_kit_xy451));
+}
+
+void vme_sun_mbadapt_device::kit_xt472(device_slot_interface::slot_option &option)
+{
+	option
+			.machine_config([] (device_t *device) { device->subdevice<multibus_slot_device>("slot")->set_default_option("xt472"); })
+			.input_device_defaults(DEVICE_INPUT_DEFAULTS_NAME(mbadapt_kit_xt472));
 }
 
 ioport_constructor vme_sun_mbadapt_device::device_input_ports() const

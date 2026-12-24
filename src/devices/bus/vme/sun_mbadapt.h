@@ -18,6 +18,10 @@ class vme_sun_mbadapt_device
 public:
 	vme_sun_mbadapt_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock);
 
+	// set up a slot option as one of Sun's board kits
+	static void kit_xy451(device_slot_interface::slot_option &option) ATTR_COLD;
+	static void kit_xt472(device_slot_interface::slot_option &option) ATTR_COLD;
+
 protected:
 	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
 	virtual ioport_constructor device_input_ports() const override ATTR_COLD;
