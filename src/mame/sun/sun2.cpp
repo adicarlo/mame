@@ -148,10 +148,7 @@ How the architecture works:
 #include "bus/sunpar/sunpar.h"
 #include "bus/vme/vme.h"
 #include "bus/vme/sun2_mem.h"
-#include "bus/vme/sun_cg.h"
-#include "bus/vme/sun_ie.h"
-#include "bus/vme/sun_sc.h"
-#include "bus/vme/xylogics451.h"
+#include "bus/vme/vme_cards.h"
 #include "cpu/m68000/m68010.h"
 #include "machine/am9513.h"
 #include "machine/bankdev.h"
@@ -1433,6 +1430,9 @@ void sun2_state::reset_bus()
 	}
 	for (multibus_slot_device &slot : device_type_enumerator<multibus_slot_device>(*this))
 	{
+		// a Multibus card on a VME adapter was reset with the adapter above
+		if (slot.owner() != this)
+			continue;
 		device_t *const card = slot.get_card_device();
 		if (card && card == m_video)
 			m_video->init(); // not the keyboard and mouse plugged into it
@@ -1687,14 +1687,6 @@ static void sun2_vme_mem_cards(device_slot_interface &device)
 	device.option_add("mem4", VME_SUN2_MEM4);
 }
 
-static void sun2_vme_cards(device_slot_interface &device)
-{
-	device.option_add("sun_cg", VME_SUN3_COLOR);
-	device.option_add("sun_ie", VME_SUN_IE);
-	device.option_add("sun_sc", VME_SUN_SC);
-	device.option_add("xy451",  VME_XYLOGICS451);
-}
-
 static DEVICE_INPUT_DEFAULTS_START( color_board )
 	DEVICE_INPUT_DEFAULTS("J1600", 0x02, 0x02)
 DEVICE_INPUT_DEFAULTS_END
@@ -1717,7 +1709,7 @@ void sun2_state::sun2_130(machine_config &config)
 				});
 	}
 	for (unsigned i = 3; i <= 12; i++)
-		VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), sun2_vme_cards, nullptr, false);
+		VME_SLOT(config, util::string_format("vme:slot%u", i).c_str(), sun_vme_cards, nullptr, false);
 }
 
 void sun2_state::sun2_160(machine_config &config)
