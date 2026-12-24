@@ -10,8 +10,6 @@
 
 #include "machine/i82586.h"
 
-// Interim copy of the board in bus/vme/sun_ie (see the .cpp): a fix to one
-// belongs in the other until the VME-Multibus adapter replaces that one.
 class multibus_sun_ie_device
 	: public device_t
 	, public device_multibus_interface

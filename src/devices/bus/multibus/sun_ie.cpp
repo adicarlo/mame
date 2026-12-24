@@ -5,11 +5,8 @@
     Sun-2 Multibus Ethernet board, 501-1004 ("ie" on the 2/120 and 2/170):
     an Intel 82586 with its own RAM behind a page map.
 
-    Interim copy of bus/vme/sun_ie.cpp, which is this board as the Sun-3
-    sees it through the VME-Multibus adapter (501-1054).  The two differ
-    only in the bus side; until the adapter is a device of its own and
-    VME_SUN_IE becomes the adapter with this card in it, a fix to the board
-    belongs in both files.
+    A Sun-3 or VME Sun-2 has it on the VME-Multibus adapter (501-1054,
+    bus/vme/sun_mbadapt), as Sun sold it in kit 501-1153.
 
     Sources: Sun-2 Ethernet Interface Spec (W. M. Bradley; bitsavers
     pdf/sun/sun2/Sun-2_Ethernet), the board schematic of 22-Jun-84, the
@@ -82,9 +79,9 @@
     needs on the VME-Multibus adapter: it maps entry i to page i and
     writes the SCP at window offset 0xfff4, which the 82586's fetch from
     0xfffff4 (entry 0x3ff) reaches only if page 0x3ff aliases page 0x3f.
-    SunOS 4.1.1 points entry 0x3ff at page 0 and maps pages to 0x4a, so it
-    needs more than 64 KB; the Sun-2 NetBSD driver maps entry 0x3ff to
-    page 0 as well.  Same setting as on bus/vme/sun_ie.
+    SunOS 4.1.1 points entry 0x3ff at page 0 and maps pages to 0x4a (it
+    touches window offset 0x18056), so it needs more than 64 KB; the Sun-2
+    NetBSD driver maps entry 0x3ff to page 0 as well.
 
     Not modelled: the P2 memory expansion (pages on it read as 0xffff), 1 MB
     of on-board RAM.
