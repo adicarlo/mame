@@ -37,7 +37,11 @@
     89):
 
         501-1153  second Ethernet (figure 7C-9): memory 1 MB at 0xe00000, no
-                  I/O window, 20-bit DMA with A23-A20 = 0, vector 0x75
+                  I/O window, 20-bit DMA with A23-A20 = 0, vector 0x75;
+                  the board taken to be the Sun-2 Multibus Ethernet,
+                  501-1004 (no document seen says so), its registers at
+                  0xe88000, where the SunOS 4.1.1 and NetBSD GENERIC
+                  kernels look for ie1
         501-1166  Xylogics 451, xyc0 (7C-7): I/O 8 bytes at 0xee40, no
                   memory window, 24-bit DMA, vector 0x48
         501-1155  Xylogics 472, xtc0 (7C-11): I/O 8 bytes at 0xee60, no

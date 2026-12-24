@@ -6842,8 +6842,6 @@ if BUSES["VME"] then
 		MAME_DIR .. "src/devices/bus/vme/sun_alm2.h",
 		MAME_DIR .. "src/devices/bus/vme/sun_cg.cpp",
 		MAME_DIR .. "src/devices/bus/vme/sun_cg.h",
-		MAME_DIR .. "src/devices/bus/vme/sun_ie.cpp",
-		MAME_DIR .. "src/devices/bus/vme/sun_ie.h",
 		MAME_DIR .. "src/devices/bus/vme/sun_mbadapt.cpp",
 		MAME_DIR .. "src/devices/bus/vme/sun_mbadapt.h",
 		MAME_DIR .. "src/devices/bus/vme/sun_se.cpp",
