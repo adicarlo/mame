@@ -207,6 +207,8 @@ fefc34a - start of mem_size, which queries ECC registers for each memory board
 #include "bus/vme/sun3_mem.h"
 #include "bus/vme/vme_cards.h"
 
+#include "sun3_fpa.h"
+
 #include "endianness.h"
 
 //#define VERBOSE 1
@@ -271,6 +273,8 @@ public:
 		m_diagsw(*this, "diagsw"),
 		m_j800(*this, "j800"),
 		m_fpu(*this, "fpu"),
+		m_fpa(*this, "fpa"),
+		m_fpa_cfg(*this, "fpa_cfg"),
 		m_bwtwo(*this, "bwtwo"),
 		m_leds(*this, "led%u", 0U)
 	{ }
@@ -313,9 +317,12 @@ private:
 	required_ioport m_diagsw;
 	optional_ioport m_j800;                 // 3/E CPU board jumpers
 	optional_ioport m_fpu;                  // 3/50 68881 socket
+	optional_device<sun3_fpa_device> m_fpa;
+	optional_ioport m_fpa_cfg;              // FPA board fitted
 	optional_device<sun_bwtwo_device> m_bwtwo;
 	output_finder<8> m_leds;    // the CPU board's diagnostic LEDs, by register bit
 
+	bool fpa_space(offs_t offset, uint8_t fc, bool write, uint32_t &data, uint32_t mem_mask);
 	uint32_t tl_mmu_r(offs_t offset, uint32_t mem_mask = ~0);
 	void tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	uint32_t ram_r(offs_t offset);
@@ -366,6 +373,7 @@ private:
 	void ie_map(address_map &map) ATTR_COLD;
 	void lance(machine_config &config) ATTR_COLD;
 	void ie(machine_config &config) ATTR_COLD;
+	void fpa(machine_config &config) ATTR_COLD;
 	void cpu_reset_w(int state);
 	void cpu_halt_w(int state);
 	void eeprom_3200_init(nvram_device &nvram, void *data, size_t size);
@@ -439,6 +447,8 @@ private:
 	u8 m_onboard_irq = 0;       // onboard sources asserting each level (bit L)
 	u8 m_vme_irq = 0;           // VME /IRQ lines asserted (bit L)
 	bool m_scc_vectored = false; // the SCCs answer a level 6 IACK with a vector
+	bool m_fpa_decode = false;  // the CPU board decodes FPA space (fpa())
+	bool m_fpa_fitted = false;
 	bool m_vme_cycle = false;   // the CPU (or onboard DVMA) is mastering VME
 	bool m_vme_berr = false;    // ... and a slave asserted /BERR
 	bool m_vme_bto = false;     // ... and nobody answered
@@ -543,6 +553,41 @@ static offs_t first_byte_lane(uint32_t mem_mask)
 	return (mem_mask & 0xff000000) ? 0 : (mem_mask & 0x00ff0000) ? 1 : (mem_mask & 0x0000ff00) ? 2 : 3;
 }
 
+// Device Space accesses by virtual address bits A31-A28, on a CPU board that
+// supports the Floating Point Accelerator: 0x0 and 0xF go through the MMU,
+// 0xE is the FPA, which the MMU doesn't translate, and 0x1-0xD time out.
+// With the FPA disabled (enable register bit 1) an FPA access is an
+// FPAENERR bus error; enabled, with no FPA, a timeout.  On other boards
+// A31-A28 are ignored.  (Sun-3 Architecture Manual 2.0: Device Space, the
+// System Enable register and the Bus Error register, PDF pp.7, 16, 19.)
+// Returns true when the access has been dealt with here, with data read or
+// written.  Control Space accesses don't come here.
+bool sun3_state::fpa_space(offs_t offset, uint8_t fc, bool write, uint32_t &data, uint32_t mem_mask)
+{
+	if (!m_fpa_decode)
+		return false;
+
+	switch (offset >> 26)
+	{
+		case 0x0:
+		case 0xf:
+			return false;
+
+		case 0xe:
+			if (!BIT(m_enable, 24 + 1))
+				bus_error(BE_FPENABLE);
+			else if (!m_fpa_fitted)
+				bus_error(BE_TIMEOUT);
+			else if (!(write ? m_fpa->write(offset, data, mem_mask, BIT(fc, 2)) : m_fpa->read(offset, mem_mask, BIT(fc, 2), data)))
+				bus_error(BE_FPBERR);
+			return true;
+
+		default:
+			bus_error(BE_TIMEOUT);
+			return true;
+	}
+}
+
 uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 {
 	uint8_t fc = m_maincpu->get_fc();
@@ -625,6 +670,10 @@ uint32_t sun3_state::tl_mmu_r(offs_t offset, uint32_t mem_mask)
 	{
 		return m_rom_ptr[offset & 0x3fff];
 	}
+
+	uint32_t fpa_data = 0xffffffff;
+	if ((fc != 3) && fpa_space(offset, fc, false, fpa_data, mem_mask))
+		return fpa_data;
 
 	// it's translation time
 	uint8_t pmeg = m_segmap[m_context & 7][(offset >> 15) & 0x7ff];
@@ -771,6 +820,9 @@ void sun3_state::tl_mmu_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 				return;
 			}
 	}
+
+	if ((fc != 3) && fpa_space(offset, fc, true, data, mem_mask))
+		return;
 
 	// it's translation time
 	uint8_t pmeg = m_segmap[m_context & 7][(offset >> 15) & 0x7ff];
@@ -1897,6 +1949,16 @@ static INPUT_PORTS_START( sun3_50 )
 	PORT_CONFSETTING(0x01, "Fitted")
 INPUT_PORTS_END
 
+// the P2-bus machines: the Floating Point Accelerator (501-1105), a board
+// in the card cage on the CPU board's private bus
+static INPUT_PORTS_START( sun3_p2 )
+	PORT_INCLUDE(sun3)
+	PORT_START("fpa_cfg")
+	PORT_CONFNAME(0x01, 0x00, "FPA")
+	PORT_CONFSETTING(0x00, "Not fitted")
+	PORT_CONFSETTING(0x01, "Fitted")
+INPUT_PORTS_END
+
 // 3/E CPU board (501-8028) J800 5-6 (FEH 800-4006-04, CPU-51)
 static INPUT_PORTS_START( sun3_e )
 	PORT_INCLUDE(sun3)
@@ -2030,6 +2092,7 @@ void sun3_state::machine_reset()
 	m_maincpu->set_emmu_enable(true);
 	if (m_fpu)
 		m_maincpu->set_fpu_enable(BIT(m_fpu->read(), 0));
+	m_fpa_fitted = m_fpa_cfg && BIT(m_fpa_cfg->read(), 0);
 
 	m_enable = 0;
 	m_buserr = m_watchdog ? BE_WATCHDOG : 0;
@@ -2113,6 +2176,7 @@ void sun3_state::sun3_3004(machine_config &config, unsigned slots, char const *m
 {
 	sun3_base(config);
 	m_scc_vectored = true;
+	fpa(config);
 	vme(config, slots, scsi, memslots);
 	ie(config);
 	// 501-1163 and 501-1074 have 2 MB on the CPU board, the others 4 MB
@@ -2169,6 +2233,7 @@ void sun3_state::sun3_110(machine_config &config)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
+	fpa(config);
 	// The SCSI controller takes an expansion slot of its own, so a 3/110
 	// with SCSI has room for one memory board, 8 MB in all; 12 MB needs
 	// both slots (Cardcage Slot Assignments, 813-2004-12, table 2-2: first
@@ -2399,6 +2464,16 @@ void sun3_state::lance(machine_config &config)
 	m_lance->dma_out().set(FUNC(sun3_state::lance_dma_w));
 }
 
+// The CPU board decodes FPA accesses: the P2-bus machines, for which the
+// Sun-3 Configuration Guide (Oct 86, ch. 1) lists the FPA option (the
+// 3/110, 3/160, 3/180, 3/2xx; the 3/75, 3/140 and 3/150 share the 3/160's
+// CPU board [inf]).  Whether a board is fitted is the "FPA" setting.
+void sun3_state::fpa(machine_config &config)
+{
+	m_fpa_decode = true;
+	SUN3_FPA(config, m_fpa);
+}
+
 // the 82586 runs at 8 MHz (2060 Hardware Reference p28; as the Sun-2's)
 void sun3_state::ie(machine_config &config)
 {
@@ -2441,6 +2516,7 @@ void sun3_state::sun3_260(machine_config &config)
 {
 	sun3_base(config);
 	m_scc_vectored = true;
+	fpa(config);
 	// the 68881 is standard on the Sun 3200 CPU (501-1100, 501-1206): FEH Vol 1
 	// CPU-42 gives both an FPP clock jumper (J200, 20 or 25 MHz)
 	M68020FPU(config.replace(), m_maincpu, 25000000);
@@ -2693,10 +2769,10 @@ ROM_END
 //    YEAR  NAME      PARENT    COMPAT  MACHINE  INPUT    CLASS       INIT        COMPANY             FULLNAME                    FLAGS
 COMP( 1986, sun3_50,  0,        0,      sun3_50,  sun3_50, sun3_state, empty_init, "Sun Microsystems", "Sun 3/50",                 MACHINE_SUPPORTS_SAVE ) // Model 25
 COMP( 1987, sun3_60,  0,        0,      sun3_60,  sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/60",                 MACHINE_SUPPORTS_SAVE ) // Ferrari
-COMP( 1986, sun3_110, 0,        0,      sun3_110, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                MACHINE_SUPPORTS_SAVE ) // Prism
-COMP( 1986, sun3_150, 0,        0,      sun3_150, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/150",                MACHINE_SUPPORTS_SAVE ) // Carrera
-COMP( 1986, sun3_75,  sun3_150, 0,      sun3_75,  sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/75",                 MACHINE_SUPPORTS_SAVE ) // Carrera
-COMP( 1986, sun3_140, sun3_150, 0,      sun3_140, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/140",                MACHINE_SUPPORTS_SAVE ) // Carrera
-COMP( 1985, sun3_160, sun3_150, 0,      sun3_160, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/160/180",            MACHINE_SUPPORTS_SAVE ) // Carrera
-COMP( 1986, sun3_260, 0,        0,      sun3_260, sun3,    sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            MACHINE_SUPPORTS_SAVE ) // Prism
+COMP( 1986, sun3_110, 0,        0,      sun3_110, sun3_p2, sun3_state, empty_init, "Sun Microsystems", "Sun 3/110",                MACHINE_SUPPORTS_SAVE ) // Prism
+COMP( 1986, sun3_150, 0,        0,      sun3_150, sun3_p2, sun3_state, empty_init, "Sun Microsystems", "Sun 3/150",                MACHINE_SUPPORTS_SAVE ) // Carrera
+COMP( 1986, sun3_75,  sun3_150, 0,      sun3_75,  sun3_p2, sun3_state, empty_init, "Sun Microsystems", "Sun 3/75",                 MACHINE_SUPPORTS_SAVE ) // Carrera
+COMP( 1986, sun3_140, sun3_150, 0,      sun3_140, sun3_p2, sun3_state, empty_init, "Sun Microsystems", "Sun 3/140",                MACHINE_SUPPORTS_SAVE ) // Carrera
+COMP( 1985, sun3_160, sun3_150, 0,      sun3_160, sun3_p2, sun3_state, empty_init, "Sun Microsystems", "Sun 3/160/180",            MACHINE_SUPPORTS_SAVE ) // Carrera
+COMP( 1986, sun3_260, 0,        0,      sun3_260, sun3_p2, sun3_state, empty_init, "Sun Microsystems", "Sun 3/260/280",            MACHINE_SUPPORTS_SAVE ) // Prism
 COMP( 1988, sun3_e,   0,        0,      sun3_e,   sun3_e,  sun3_state, empty_init, "Sun Microsystems", "Sun 3/E",                  MACHINE_SUPPORTS_SAVE ) // Polaris
