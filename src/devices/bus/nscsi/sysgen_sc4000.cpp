@@ -38,6 +38,9 @@
  *  - The opcodes and CDB layouts of TEST UNIT READY (00), REWIND (01), WRITE FILE MARK (10) and ERASE (19).  Sun's
  *    "Sysgen Controller Diagnostic" (Apr 1985, section 2.7) confirms only 19 as erase.  The driver also sets bit 7
  *    of CDB byte 5 on REWIND to ask for a re-tension; the model treats it as a plain rewind.
+ *  - Opcode 0D, which hands a QIC-02 command to the drive, from the same drivers of SunOS 3; see
+ *    handle_qic02_command().
+ *  - What an unknown opcode does, from the SunOS 3.5 st driver; see reject_command().
  *  - The bits of sense bytes 4 and 5, which are the QIC-02 drive status bytes, under the names the driver prints.
  *  - The Sun-2 PROM sends REWIND and then READ as its first commands, without REQUEST SENSE.  The manual says the
  *    drive goes online on the first command, which should be REQUEST SENSE, or on REWIND (PS-5); that is not
@@ -48,9 +51,9 @@
  *
  * Not modelled: LUN mode (the controller answering at the disk's ID to a LUN of 4 to 7 and passing every other
  * command to a disk controller, PS-3), the disk to tape copy function (PS-15), the on-board diagnostics and
- * switches (PS-27, PS-29), the LEDs, timing (every command completes at once), QIC-11 or QIC-24 format and track
- * selection (the manual states none), parity, and the drive's own retries (the retry and underrun counts in the
- * sense data are always 0).
+ * switches (PS-27, PS-29), the LEDs, timing (every command completes at once), any difference between the QIC-11
+ * and QIC-24 formats, track selection (the manual states none), parity, and the drive's own retries (the retry and
+ * underrun counts in the sense data are always 0).
  */
 
 #include "emu.h"
@@ -98,6 +101,12 @@ enum : u16 {
 	SS_BYTE5_BITS   = 0x007f
 };
 
+// Not a name of the SCSI standard: hands the QIC-02 command in CDB byte 2 to the drive
+constexpr u8 SC_QIC02_COMMAND = 0x0d;
+
+// Sense byte 0, from the controller itself: the SASI "invalid command" code
+constexpr u8 CE_INVALID_COMMAND = 0x20;
+
 enum : u8 {
 	XFER_NONE,
 	XFER_READ,
@@ -116,6 +125,7 @@ nscsi_sysgen_sc4000_device::nscsi_sysgen_sc4000_device(const machine_config &mco
 	, m_at_bot(true)
 	, m_status(0)
 	, m_blocks(0)
+	, m_controller_error(0)
 	, m_por(true)
 	, m_xfer_op(XFER_NONE)
 	, m_xfer_total(0)
@@ -149,6 +159,7 @@ void nscsi_sysgen_sc4000_device::device_start()
 	save_item(NAME(m_at_bot));
 	save_item(NAME(m_status));
 	save_item(NAME(m_blocks));
+	save_item(NAME(m_controller_error));
 	save_item(NAME(m_por));
 	save_pointer(NAME(m_buf), BLOCK_SIZE);
 	save_item(NAME(m_xfer_op));
@@ -187,6 +198,7 @@ void nscsi_sysgen_sc4000_device::controller_reset()
 	m_por = true;
 	m_status = 0;
 	m_blocks = 0;
+	m_controller_error = 0;
 	m_xfer_op = XFER_NONE;
 }
 
@@ -238,7 +250,8 @@ void nscsi_sysgen_sc4000_device::scsi_put_data(int id, int pos, uint8_t data)
 // helpers
 
 // A cartridge change is noticed the next time a command arrives.  Inferred: the new cartridge is at the beginning
-// of tape, and the drive reports power-on/reset for it (the QIC-02 cartridge-in-place and reset bits).
+// of tape.  The power-on/reset bit is not set: a QIC-02 drive sets it only for RESET and power-up (Archive Scorpion
+// Maintenance Manual 20542-001, status byte 1).
 void nscsi_sysgen_sc4000_device::check_tape_change()
 {
 	if (m_sequence_counter == m_image->sequence_counter())
@@ -246,7 +259,6 @@ void nscsi_sysgen_sc4000_device::check_tape_change()
 
 	m_sequence_counter = m_image->sequence_counter();
 	m_at_bot = true;
-	m_por = true;
 	m_xfer_op = XFER_NONE;
 }
 
@@ -303,10 +315,25 @@ void nscsi_sysgen_sc4000_device::scsi_command()
 	// is the exception, it stays until a REQUEST SENSE has reported it.
 	m_status = 0;
 	m_blocks = 0;
+	m_controller_error = 0;
 
 	// Inferred: the LUN in CDB byte 1 bits 7:5 is ignored.  In ID mode the controller has its own bus ID and the
 	// manual does not say which LUN it answers to (PS-3); the Sun driver sends the one from its unit number.
-	// Every command except REQUEST SENSE needs a cartridge.
+	switch (cmd) {
+	case SC_TEST_UNIT_READY:
+	case SC_REWIND:
+	case SC_READ_6:
+	case SC_WRITE_6:
+	case SC_WRITE_FILEMARKS:
+	case SC_SPACE:
+	case SC_ERASE:
+	case SC_QIC02_COMMAND:
+		break;
+	default:
+		return reject_command();
+	}
+
+	// Every command that goes to the drive needs a cartridge
 	if (!tape())
 		return finish(SS_NO_CART);
 
@@ -318,10 +345,19 @@ void nscsi_sysgen_sc4000_device::scsi_command()
 	case SC_WRITE_FILEMARKS:    return handle_write_file_mark();
 	case SC_SPACE:              return handle_space();
 	case SC_ERASE:              return handle_erase();
-	default:
-		// Inferred: the QIC-02 "illegal command" bit; the manual does not say what an unknown opcode does
-		return finish(SS_INV_CMD);
+	case SC_QIC02_COMMAND:      return handle_qic02_command();
 	}
+}
+
+// An opcode the controller does not have.  The manual does not say what happens; this is inferred from the SunOS
+// 3.5 st driver, which sends INQUIRY and then REQUEST SENSE to find out what it is talking to.  It takes the
+// controller for a Sysgen only if sense byte 0 is 20h and the drive's own illegal command bit (40h in byte 5) is
+// clear, so the controller turns the command down itself and the drive never sees it.
+void nscsi_sysgen_sc4000_device::reject_command()
+{
+	LOG("    unknown command rejected\n");
+	m_controller_error = CE_INVALID_COMMAND;
+	scsi_status_complete(SS_CHECK_CONDITION);
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -331,10 +367,11 @@ void nscsi_sysgen_sc4000_device::scsi_command()
 // REQUEST SENSE 03 (PS-7): the CDB has the fixed length 10h in byte 4.  Inferred: the 16 bytes are returned
 // whatever the allocation length says.  The status is good.
 //
-// Sense bytes 0 to 3 are the disk controller's and 6 to 12 are the retry and underrun counts and the disk
-// blocks, all 0 with no disk and no retries.  Bytes 4 and 5 are the QIC-02 status of the last command, plus the
-// state of the drive now: no cartridge, write protection and the beginning of tape are reported as they are,
-// not as they were when some command failed.  Bytes 13 to 15 are the blocks moved by the last tape operation.
+// Sense bytes 0 to 3 are the disk controller's, 0 with no disk except that byte 0 tells of an unknown opcode (see
+// reject_command()).  Bytes 6 to 12 are the retry and underrun counts and the disk blocks, all 0 here.  Bytes 4
+// and 5 are the QIC-02 status of the last command, plus the state of the drive now: no cartridge, write protection
+// and the beginning of tape are reported as they are, not as they were when some command failed.  Bytes 13 to 15
+// are the blocks moved by the last tape operation.
 // All of it is cleared after being reported (PS-7).
 void nscsi_sysgen_sc4000_device::handle_request_sense()
 {
@@ -367,16 +404,34 @@ void nscsi_sysgen_sc4000_device::handle_request_sense()
 		w |= SS_EXC_BYTE5;
 
 	std::fill_n(m_scsi_cmdbuf, 16, 0);
+	m_scsi_cmdbuf[0] = m_controller_error;
 	put_u16be(&m_scsi_cmdbuf[4], w);
 	put_u24be(&m_scsi_cmdbuf[13], m_blocks);
 	LOG("    sense: status=%04x blocks=%u\n", w, m_blocks);
 
 	m_status = 0;
 	m_blocks = 0;
+	m_controller_error = 0;
 	m_por = false;
 
 	scsi_data_in(SBUF_MAIN, length);
 	scsi_status_complete(SS_GOOD);
+}
+
+// 0D: a QIC-02 command for the drive, in CDB byte 2.  Not in the pages held; inferred from the SunOS 3.2 and 3.5 st
+// drivers, which send 26h (select the QIC-11 format) and 27h (QIC-24).  Both are legal only at the beginning of tape
+// (Archive Scorpion Maintenance Manual 20542-001, 3.8.3 and 3.8.4).  On a 2/120 they first send E0h, which the
+// drive does not have: a controller that lets it pass is taken for one that cannot change the format.  The image
+// has no format, so selecting one has no effect here.
+void nscsi_sysgen_sc4000_device::handle_qic02_command()
+{
+	switch (m_scsi_cmdbuf[2]) {
+	case 0x26:
+	case 0x27:
+		return finish(m_at_bot ? 0 : SS_INV_CMD);
+	default:
+		return finish(SS_INV_CMD);
+	}
 }
 
 // TEST UNIT READY 00: the cartridge is there, which was checked already

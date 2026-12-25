@@ -44,7 +44,9 @@ private:
 	void controller_reset();
 	void finish(u16 bits, u32 blocks = 0);
 	void report_media_error(const char *what, const std::exception &e, u32 blocks);
+	void reject_command();
 	void finish_block_out();
+	void handle_qic02_command();
 
 	// command handling
 	void handle_request_sense();
@@ -65,6 +67,7 @@ private:
 	// what REQUEST SENSE reports
 	u16 m_status;               // QIC-02 status bytes 0 and 1 of the last command (SS_* in the .cpp), without the current-state bits
 	u32 m_blocks;               // 512-byte blocks moved by the last tape operation
+	u8 m_controller_error;      // sense byte 0: the controller's own error code, 0 for none
 	bool m_por;                 // power-on or reset not yet reported
 
 	// block transfer in progress (READ, WRITE)
