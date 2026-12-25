@@ -54,6 +54,7 @@ private:
 	void clear_pipe();
 	u32 pipe_status() const;
 	bool pipe_blocked();
+	u8 shadow_pending() const;
 	bool instruction(offs_t address, u32 data);
 	void execute_short(offs_t address, u64 operand);
 	void execute_extended(offs_t address1, offs_t address2, u32 data1, u32 data2);

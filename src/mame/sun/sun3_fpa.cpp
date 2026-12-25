@@ -24,8 +24,10 @@
     (UM); Weitek WTL1164/WTL1165 data sheet, July 1986 (DS).  Printed
     page numbers.
 
-    Not done yet: the transcendental, dot product and sincos
-    instructions; FPA+.
+    The transcendentals aren't documented; they follow the results
+    fpaversion expects, bit for bit (see fpa_math).
+
+    Not done yet: FPA+.
 
 ***************************************************************************/
 
@@ -61,6 +63,7 @@ enum : offs_t
 	FPA_MODE_S      = 0xf38,
 	FPA_WSTATUS_S   = 0xf3c,
 	FPA_PIPE_STATUS = 0xf48,
+	FPA_PIPE_STATUS_S = 0xf68,
 	FPA_READ_REG    = 0xf60,
 	FPA_REG_UST_ADDR= 0xf64,
 	FPA_WLWF        = 0xf6c,
@@ -192,6 +195,366 @@ void put(u64 &r, bool dp, u64 v) { r = dp ? v : ((r & 0xffffffffU) | (v << 32));
 
 bool is_compare(unsigned op) { return (op == 16) || (op == 18) || (op == 20); }
 
+// The microcoded functions (sin, cos, atan, exp, exp-1, ln, ln(1+x), sqrt)
+// in the operand precision, from the coefficients SunOS loads into the
+// constant RAM (fpa_constants).  The manual gives no algorithms; these are
+// the 4.3BSD libm evaluations, fitted step by step to fpaversion's result
+// vectors, which it checks bit for bit and which aren't all correctly
+// rounded (double sin(2^19 pi), for one, shows a two-part pi/2) [inf].
+// Single precision does some steps in double, where the vectors need it
+// [inf].  Rounding is to nearest throughout [inf].  A result is a status
+// (0 zero, 2 exact, 3 inexact, 4 a bad argument: the destination is left
+// alone) and a value.
+class fpa_math
+{
+public:
+	struct result { unsigned status; u64 value; };
+
+	static constexpr unsigned BAD = 4;
+
+	fpa_math(u64 const *ram, bool dp) : m_ram(ram), m_dp(dp) { }
+
+	result sin(u64 x) { return trig(x, false); }
+	result cos(u64 x) { return trig(x, true); }
+
+	// sine and cosine of one argument; the status is 0 for x = 0, else 3
+	// (fpaversion: sincos(0) is 0, not cos(0)'s 2)
+	unsigned sincos(u64 x, u64 &s, u64 &c)
+	{
+		if (trig_bad(x))
+			return BAD;
+		sincos_parts(x, s, c);
+		return is_zero(m_dp, x) ? ST_ZERO : ST_INEXACT;
+	}
+
+	result atan(u64 x);
+	result exp(u64 x);
+	result exp1(u64 x);
+	result ln(u64 x);
+	result ln1(u64 x);
+	result sqrt(u64 x);
+
+private:
+	// operations in the operand precision
+	u64 add(u64 a, u64 b) const { return f_add(m_dp, a, b); }
+	u64 sub(u64 a, u64 b) const { return f_sub(m_dp, a, b); }
+	u64 mul(u64 a, u64 b) const { return f_mul(m_dp, a, b); }
+	u64 div(u64 a, u64 b) const { return f_div(m_dp, a, b); }
+	bool lt(u64 a, u64 b) const { return f_lt(m_dp, a, b); }
+	bool le(u64 a, u64 b) const { return m_dp ? f64_le_quiet(float64_t{ a }, float64_t{ b }) : f32_le_quiet(float32_t{ u32(a) }, float32_t{ u32(b) }); }
+	u64 abs(u64 a) const { return magnitude(m_dp, a); }
+	s32 to_int(u64 a) const { return m_dp ? f64_to_i32(float64_t{ a }, softfloat_round_near_even, false) : f32_to_i32(float32_t{ u32(a) }, softfloat_round_near_even, false); }
+	u64 from_int(s32 n) const { return m_dp ? i32_to_f64(n).v : i32_to_f32(n).v; }
+	u64 to_dp(u64 a) const { return m_dp ? a : f32_to_f64(float32_t{ u32(a) }).v; }
+	u64 from_dp(u64 a) const { return m_dp ? a : f64_to_f32(float64_t{ a }).v; }
+	int exponent(u64 a) const { return m_dp ? int(BIT(a, 52, 11)) - 1023 : int(BIT(a, 23, 8)) - 127; }
+	u64 pow2(int n) const { return m_dp ? u64(n + 1023) << 52 : u64(n + 127) << 23; }
+
+	// double precision, whatever the operands
+	static u64 dadd(u64 a, u64 b) { return f64_add(float64_t{ a }, float64_t{ b }).v; }
+	static u64 dsub(u64 a, u64 b) { return f64_sub(float64_t{ a }, float64_t{ b }).v; }
+	static u64 dmul(u64 a, u64 b) { return f64_mul(float64_t{ a }, float64_t{ b }).v; }
+	static u64 dpow2(int n) { return u64(n + 1023) << 52; }
+	static constexpr u64 DONE = 0x3ff0000000000000U;
+	static constexpr u64 DHALF = 0x3fe0000000000000U;
+
+	// constant RAM: k(sp, dp) is the entry for this precision, the single
+	// precision one in its ms word; ks() a single precision entry used in
+	// either precision; kd() a double precision entry
+	u64 k(offs_t sp, offs_t dp) const { return get(m_ram[m_dp ? dp : sp], m_dp); }
+	u64 ks(offs_t a) const { u64 const v = m_ram[a] >> 32; return m_dp ? f32_to_f64(float32_t{ u32(v) }).v : v; }
+	u64 kd(offs_t a) const { return m_ram[a]; }
+	u64 one() const { return k(0x40e, 0x60e); }
+	u64 half() const { return k(0x40f, 0x60f); }
+	u64 mone() const { return k(0x410, 0x610); }
+	u64 two() const { return k(0x411, 0x611); }
+	u64 loge2a() const { return k(0x5ad, 0x7ad); }
+	u64 loge2b() const { return k(0x5ac, 0x7ac); }
+
+	// c[0] + x*(c[1] + x*(...)), the coefficients from consecutive entries
+	u64 horner(offs_t sp, offs_t dp, unsigned n, u64 x) const
+	{
+		offs_t const base = m_dp ? dp : sp;
+		u64 r = get(m_ram[base + n - 1], m_dp);
+		for (int i = n - 2; i >= 0; i--)
+			r = add(mul(r, x), get(m_ram[base + i], m_dp));
+		return r;
+	}
+	u64 horner(offs_t sp, offs_t dp, unsigned nsp, unsigned ndp, u64 x) const { return horner(sp, dp, m_dp ? ndp : nsp, x); }
+
+	// zero results are 0, f(0) = 1 is 2 (exact), the rest 3
+	result done(u64 r, u64 x) const
+	{
+		return { is_zero(m_dp, r) ? ST_ZERO : is_zero(m_dp, x) ? ST_FINITE : ST_INEXACT, r };
+	}
+
+	bool trig_bad(u64 x) const { return !le(abs(x), k(0x59d, 0x792)); }
+	result trig(u64 x, bool cosine);
+	void sincos_parts(u64 x, u64 &s, u64 &c);
+	u64 sin_kernel(u64 f) const;
+	u64 cos_kernel(u64 f) const;
+	void exp_parts(u64 x, s32 &n, u64 &r, u64 &tail) const;
+	bool exp_bad(u64 x) const { return !le(abs(x), k(0x5ae, 0x7a3)); }
+	bool ln_bad_high(u64 x) const { return !le(x, k(0x58e, 0x78e)); }
+	void log_tail(u64 f, u64 &st, u64 &hf) const;
+	result log_finish(s32 n, u64 f, u64 const *c) const;
+
+	u64 const *m_ram;
+	bool m_dp;
+};
+
+// sin and cos: x = n pi/2 + f, always in double with a two-part pi/2, also
+// for single precision (single sin(2^19 pi) needs it) [inf]
+void fpa_math::sincos_parts(u64 x, u64 &s, u64 &c)
+{
+	u64 const xd = to_dp(x);
+	s32 const n = f64_to_i32(float64_t{ dmul(xd, kd(0x78f)) }, softfloat_round_near_even, false);
+	u64 const nd = i32_to_f64(n).v;
+	u64 f = dsub(xd, dmul(nd, kd(0x7c9)));
+	f = dsub(f, dmul(nd, kd(0x7c8)));
+
+	u64 const sk = sin_kernel(f);
+	u64 const ck = cos_kernel(f);
+	switch (n & 3)
+	{
+		case 0: s = sk; c = ck; break;
+		case 1: s = ck; c = negate(m_dp, sk); break;
+		case 2: s = negate(m_dp, sk); c = negate(m_dp, ck); break;
+		case 3: s = negate(m_dp, ck); c = sk; break;
+	}
+}
+
+fpa_math::result fpa_math::trig(u64 x, bool cosine)
+{
+	if (trig_bad(x))
+		return { BAD, 0 };
+	u64 s, c;
+	sincos_parts(x, s, c);
+	return done(cosine ? c : s, x);
+}
+
+// f + f*(g*S(g)), g = f*f; f is the double reduced argument.  Single
+// precision evaluates the kernel in single and makes the last add in double
+// (single sin(32)) [inf].
+u64 fpa_math::sin_kernel(u64 f) const
+{
+	u64 const r = from_dp(f);
+	u64 const g = mul(r, r);
+	u64 const t = mul(g, horner(0x500, 0x700, 3, 6, g));
+	if (m_dp)
+		return dadd(f, dmul(f, t));
+	return from_dp(dadd(f, to_dp(mul(r, t))));
+}
+
+// 1 - (g/2 - g*g*C(g)), or from costhresh on 1/2 - ((g/2 - 1/2) - g*g*C(g))
+u64 fpa_math::cos_kernel(u64 f) const
+{
+	u64 const r = from_dp(f);
+	u64 const g = mul(r, r);
+	u64 const q = mul(mul(g, g), horner(0x508, 0x708, 3, 6, g));
+	u64 const z = mul(g, half());
+	if (!lt(z, k(0x59c, 0x791)))
+		return sub(half(), sub(sub(z, half()), q));
+	return sub(one(), sub(z, q));
+}
+
+// 4.3BSD atan2(x, 1): the argument range picks atan(1/2), atan(1),
+// atan(3/2) or pi/2 as a two-part base, with breakpoints 7/16, 11/16,
+// 19/16 and 39/16 and the small and big limits stored in single precision
+fpa_math::result fpa_math::atan(u64 x)
+{
+	if (is_nan(m_dp, x))
+		return { BAD, 0 };
+	u64 const t = abs(x);
+	if (lt(t, ks(m_dp ? 0x53b : 0x54f)))
+		return done(x, x);
+
+	u64 hi = 0, lo = 0, u;
+	if (lt(t, ks(0x437)))
+	{
+		if (lt(t, ks(0x434)))
+			u = t;
+		else if (lt(t, ks(0x435)))
+		{
+			hi = k(0x54d, 0x74d);
+			lo = k(0x54c, 0x74c);
+			u = div(sub(add(t, t), one()), add(two(), t));
+		}
+		else if (lt(t, ks(0x436)))
+		{
+			hi = k(0x543, 0x743);
+			lo = k(0x542, 0x742);
+			u = div(sub(t, one()), add(one(), t));
+		}
+		else
+		{
+			hi = k(0x549, 0x749);
+			lo = k(0x548, 0x748);
+			u64 const z = sub(t, one());
+			u64 const y = add(add(t, t), t);
+			u = div(sub(add(z, z), one()), add(two(), y));
+		}
+	}
+	else
+	{
+		hi = k(0x53f, 0x73f);
+		lo = k(0x53e, 0x73e);
+		u = le(t, ks(m_dp ? 0x53a : 0x54e)) ? div(mone(), t) : 0;
+	}
+
+	u64 z = mul(u, u);
+	z = mul(u, mul(z, horner(0x516, 0x716, 9, 11, z)));
+	z = sub(lo, z);
+	z = add(z, u);
+	z = add(z, hi);
+	return done((x & sign_bit(m_dp)) ? negate(m_dp, z) : z, x);
+}
+
+// x = n ln2 + r + c with a two-part ln2, then expm1(r + c) = r + tail with
+// tail = r*(r*S(r)/T(r)) + c (a rational form whose S and T are the
+// exps/expt coefficients with an implied leading -1 and 1)
+void fpa_math::exp_parts(u64 x, s32 &n, u64 &r, u64 &tail) const
+{
+	n = to_int(mul(x, k(0x428, 0x628)));
+	u64 const nf = from_int(n);
+	u64 const hi = sub(x, mul(nf, loge2a()));
+	u64 const lo = mul(nf, loge2b());
+	r = sub(hi, lo);
+	u64 const c = sub(sub(hi, r), lo);
+
+	unsigned const ns = m_dp ? 4 : 2;
+	offs_t const sb = m_dp ? 0x721 : 0x521;
+	offs_t const tb = m_dp ? 0x725 : 0x523;
+	u64 s = mone();
+	for (int i = ns - 1; i >= 0; i--)
+		s = add(mul(s, r), get(m_ram[sb + i], m_dp));
+	u64 t = one();
+	for (int i = ns; i >= 0; i--)
+		t = add(mul(t, r), get(m_ram[tb + i], m_dp));
+	tail = add(mul(r, mul(r, div(s, t))), c);
+}
+
+// 2^n (1 + r + tail), the last add and the scaling in double [inf]
+fpa_math::result fpa_math::exp(u64 x)
+{
+	if (exp_bad(x))
+		return { BAD, 0 };
+	s32 n;
+	u64 r, tail;
+	exp_parts(x, n, r, tail);
+	u64 const e = dadd(to_dp(r), to_dp(tail));
+	return done(from_dp(dmul(dadd(DONE, e), dpow2(n))), x);
+}
+
+// 2^n (1 + e) - 1 in double, after 4.3BSD expm1 [inf: n < -53 and the
+// order of operations aren't decided by any vector]
+fpa_math::result fpa_math::exp1(u64 x)
+{
+	if (exp_bad(x))
+		return { BAD, 0 };
+	if (is_zero(m_dp, x))
+		return { ST_ZERO, x };
+	s32 n;
+	u64 r, tail;
+	exp_parts(x, n, r, tail);
+	u64 const e = dadd(to_dp(r), to_dp(tail));
+	u64 y;
+	if (n == 0)
+		y = e;
+	else if (n == 1)
+	{
+		y = dadd(DHALF, e);
+		y = dadd(y, y);
+	}
+	else if ((n >= -53) && (n <= 53))
+		y = dmul(dadd(dsub(DONE, dpow2(-n)), e), dpow2(n));
+	else if (n > 53)
+		y = dmul(dadd(dsub(e, dpow2(-n)), DONE), dpow2(n));
+	else
+		y = dsub(dmul(dadd(DONE, e), dpow2(n)), DONE);
+	return done(from_dp(y), x);
+}
+
+// ln(1 + f) = f - (hf - s*(hf + R)), s = f/(2 + f), hf = f*f/2,
+// R = s*s*L(s*s) (4.3BSD log__L)
+void fpa_math::log_tail(u64 f, u64 &st, u64 &hf) const
+{
+	u64 const s = div(f, add(two(), f));
+	hf = mul(mul(f, f), half());
+	u64 const z = mul(s, s);
+	u64 const r = mul(z, horner(0x52a, 0x72a, 3, 7, z));
+	st = mul(s, add(hf, r));
+}
+
+// n ln2 + ln(1 + f), c the rounding error carried in f (ln(1+x) only)
+fpa_math::result fpa_math::log_finish(s32 n, u64 f, u64 const *c) const
+{
+	u64 st, hf;
+	log_tail(f, st, hf);
+	u64 const nf = from_int(n);
+	u64 z;
+	if (c)
+	{
+		z = add(*c, sub(mul(nf, loge2b()), mul(*c, f)));
+		z = add(z, st);
+	}
+	else
+		z = add(mul(nf, loge2b()), st);
+	u64 const y = add(f, sub(z, hf));
+	return done(add(mul(nf, loge2a()), y), one());
+}
+
+// x = 2^n m, m in [sqrt2/2, sqrt2); denormals and below are bad arguments
+fpa_math::result fpa_math::ln(u64 x)
+{
+	if (ln_bad_high(x) || !le(k(0x403, 0x603), x))
+		return { BAD, 0 };
+	s32 n = exponent(x);
+	u64 m = mul(x, pow2(-n));
+	if (!lt(m, k(0x40c, 0x60c)))
+	{
+		n++;
+		m = mul(m, half());
+	}
+	return log_finish(n, sub(m, one()), nullptr);
+}
+
+// 4.3BSD log1p: 1 + x = 2^n (z + t) with f = z + t and its rounding error c
+fpa_math::result fpa_math::ln1(u64 x)
+{
+	if (ln_bad_high(x) || !lt(mone(), x))
+		return { BAD, 0 };
+	if (is_zero(m_dp, x))
+		return { ST_ZERO, x };
+	s32 n = exponent(add(one(), x));
+	u64 z = mul(x, pow2(-n));
+	u64 t = pow2(-n);
+	if (!lt(add(z, t), k(0x40c, 0x60c)))
+	{
+		n++;
+		z = mul(z, half());
+		t = mul(t, half());
+	}
+	t = sub(t, one());
+	u64 const f = add(z, t);
+	u64 const c = add(sub(t, f), z);
+	return log_finish(n, f, &c);
+}
+
+// not a Weitek function; correctly rounded fits the FPA+ vectors, the
+// plain FPA's tables don't test it [inf].  Negative, NaN and infinite
+// arguments are refused [inf].
+fpa_math::result fpa_math::sqrt(u64 x)
+{
+	if ((x & sign_bit(m_dp)) ? !is_zero(m_dp, x) : (is_nan(m_dp, x) || is_inf(m_dp, x)))
+		return { BAD, 0 };
+	if (is_zero(m_dp, x))
+		return { ST_ZERO, x };
+	softfloat_exceptionFlags = 0;
+	u64 const r = m_dp ? f64_sqrt(float64_t{ x }).v : f32_sqrt(float32_t{ u32(x) }).v;
+	return { (softfloat_exceptionFlags & softfloat_flag_inexact) ? ST_INEXACT : ST_FINITE, r };
+}
+
 } // anonymous namespace
 
 
@@ -294,6 +657,57 @@ bool sun3_fpa_device::pipe_blocked()
 	return false;
 }
 
+// The shadow registers the instructions in the pipe will write, a bit each;
+// one that updates several registers holds all of them (UM p.18).  An
+// extended instruction names its destination in the second access, so until
+// then it holds none [inf].
+u8 sun3_fpa_device::shadow_pending() const
+{
+	u8 pending = 0;
+	for (int s = 0; s < 2; s++)
+	{
+		if (!m_halves[s])
+			continue;
+
+		offs_t const address = (m_pipe_ins[s] >> 16) & 0x1ffc;
+		unsigned dest;
+		if (address < 0x800)
+		{
+			// the last three are compares
+			if (BIT(address, 7, 4) >= 0xd)
+				continue;
+			dest = BIT(address, 3, 4);
+		}
+		else if (address < 0xc00)
+		{
+			unsigned const op = BIT(address, 3, 6);
+			if (BIT(address, 9))
+			{
+				if (!BIT(address, 3) && is_compare(BIT(address, 4, 5)))
+					continue;
+			}
+			else if ((op >= 0x30) && (op <= 0x36))
+			{
+				// sincos, the block moves and the transposes
+				pending = 0xff;
+				continue;
+			}
+			else if (op >= 0x1a)
+				continue;
+			dest = BIT(m_pipe_data[s][0], 0, 5);
+		}
+		else
+		{
+			if (m_halves[s] < 2)
+				continue;
+			dest = BIT(m_pipe_ins[s], 3, 4);
+		}
+		if (dest < 8)
+			pending |= 1 << dest;
+	}
+	return pending;
+}
+
 void sun3_fpa_device::set_wstatus(unsigned raw)
 {
 	static u8 const decoded[16] = { 0x04, 0x19, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02 };
@@ -355,16 +769,21 @@ bool sun3_fpa_device::read(offs_t offset, u32 mem_mask, bool super, u32 &data)
 		return true;
 	}
 
-	// shadow RAM, a copy of FPR0-7 (UM p.18)
+	// shadow RAM, a copy of FPR0-7: read at once unless an instruction in
+	// the pipe is going to write the register (UM p.18)
 	if ((address >= 0xe00) && (address < 0xe40))
 	{
+		if (BIT(shadow_pending(), BIT(address, 3, 3)) && pipe_blocked())
+			return false;
 		u64 const r = reg(address >> 3);
 		data = BIT(address, 2) ? u32(r) : u32(r >> 32);
 		return true;
 	}
 
-	// the register RAM word the load pointer names (UM pp.18-19)
-	if ((address == 0xe80) || (address == 0xe84))
+	// the register RAM word the load pointer names (UM pp.18-19); E88/E8C
+	// read it through the recovery register, which here holds the same
+	// data [inf]
+	if ((address >= 0xe80) && (address < 0xe90))
 	{
 		if (pipe_blocked())
 			return false;
@@ -416,7 +835,11 @@ bool sun3_fpa_device::read(offs_t offset, u32 mem_mask, bool super, u32 &data)
 			data = (address == FPA_MODE_C) ? m_mode : m_wstatus;
 			return true;
 
+		// immediate and stable addresses: with no timing the pipe is always
+		// stable (fparel reads F68; UM p.60 prints the stable address
+		// garbled) [inf]
 		case FPA_PIPE_STATUS:
+		case FPA_PIPE_STATUS_S:
 			data = pipe_status();
 			return true;
 
@@ -474,7 +897,7 @@ bool sun3_fpa_device::write(offs_t offset, u32 data, u32 mem_mask, bool super)
 	}
 
 	// writes through the load pointer need the access enable (UM p.53)
-	if ((address == 0xe80) || (address == 0xe84))
+	if ((address >= 0xe80) && (address < 0xe90))
 	{
 		if (!(m_state & STATE_ACCESS))
 			return error(IERR_PROTECTION);
@@ -504,7 +927,8 @@ bool sun3_fpa_device::write(offs_t offset, u32 data, u32 mem_mask, bool super)
 		case FPA_LOAD_PTR:
 			if (pipe_blocked())
 				return false;
-			m_load_ptr = data & 0x3fff;
+			// bits 15:14 are kept too (fparel reads them back) [inf]
+			m_load_ptr = data & 0xffff;
 			return true;
 
 		case FPA_IERR:
@@ -548,6 +972,7 @@ bool sun3_fpa_device::write(offs_t offset, u32 data, u32 mem_mask, bool super)
 		case FPA_MODE_S:
 		case FPA_WSTATUS_S:
 		case FPA_PIPE_STATUS:
+		case FPA_PIPE_STATUS_S:
 		case FPA_READ_REG:
 		case FPA_REG_UST_ADDR:
 		case FPA_WLWF:
@@ -997,13 +1422,14 @@ void sun3_fpa_device::execute_command(offs_t address, u32 data)
 			return;
 
 		// P = 0: restore WSTATUS from data 11:8, the decoded bits
-		// regenerated; an error status hangs the pipe as the error did.
+		// regenerated; an error status doesn't hang the pipe (fparel
+		// writes all sixteen without a clear) [inf].
 		// P = 1: the unimplemented-instruction trap (UM p.26)
 		case 0x2b:
 			if (dp)
 				unimplemented();
 			else
-				finish(BIT(data, 8, 4));
+				set_wstatus(BIT(data, 8, 4));
 			return;
 
 		// initialize the Weitek modes: timing only (DS pp.13-14)
@@ -1047,11 +1473,59 @@ void sun3_fpa_device::execute_command(offs_t address, u32 data)
 		case 0x39:
 			return;
 
-		// transcendentals, dot products and sincos: not yet
+		// reg1 = f(reg2): sin, cos, atan, exp-1, ln(1+x), exp, ln, sqrt
 		case 0x00: case 0x01: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08:
-		case 0x17: case 0x18: case 0x19: case 0x30:
-			LOGMASKED(LOG_UNIMPL, "command %03x data %08x not done yet (%s)\n", address, data, machine().describe_context());
+		{
+			softfloat_scope const scope(softfloat_round_near_even);
+			fpa_math m(m_reg, dp);
+			u64 const x = get(operand_reg(n2, c2, dp), dp);
+			fpa_math::result res;
+			switch (op)
+			{
+				case 0x00: res = m.sin(x); break;
+				case 0x01: res = m.cos(x); break;
+				case 0x03: res = m.atan(x); break;
+				case 0x04: res = m.exp1(x); break;
+				case 0x05: res = m.ln1(x); break;
+				case 0x06: res = m.exp(x); break;
+				case 0x07: res = m.ln(x); break;
+				default: res = m.sqrt(x); break;
+			}
+			if (finish(res.status))
+				put(reg(n1), dp, res.value);
 			return;
+		}
+
+		// reg1 = sin(reg2), reg4 = cos(reg2)
+		case 0x30:
+		{
+			softfloat_scope const scope(softfloat_round_near_even);
+			fpa_math m(m_reg, dp);
+			u64 s = 0, c = 0;
+			if (finish(m.sincos(get(operand_reg(n2, c2, dp), dp), s, c)))
+			{
+				put(reg(n1), dp, s);
+				put(reg(n4), dp, c);
+			}
+			return;
+		}
+
+		// reg1 = the dot product of the 2, 3 or 4 element vectors from reg2
+		// and reg3: Weitek multiplies and adds, left to right, the status
+		// from all of them [inf: fpaversion only checks exact results]
+		case 0x17: case 0x18: case 0x19:
+		{
+			softfloat_scope const scope(rounding(m_mode));
+			unsigned const count = op - 0x17 + 2;
+			for (unsigned i = 0; i < count; i++)
+			{
+				u64 const p = f_mul(dp, get(operand_reg(n2 + i, c2, dp), dp), get(operand_reg(n3 + i, c3, dp), dp));
+				r = i ? f_add(dp, r, p) : p;
+			}
+			if (finish(result_status(dp, r)))
+				put(reg(n1), dp, r);
+			return;
+		}
 	}
 
 	unimplemented();
