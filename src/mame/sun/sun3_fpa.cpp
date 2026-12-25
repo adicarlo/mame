@@ -582,7 +582,6 @@ void sun3_fpa_device::device_start()
 	save_item(NAME(m_pipe_ins));
 	save_item(NAME(m_pipe_data));
 	save_item(NAME(m_hung));
-	save_item(NAME(m_unimplemented));
 	save_item(NAME(m_halves));
 	save_item(NAME(m_needed));
 }
@@ -622,7 +621,6 @@ void sun3_fpa_device::clear_pipe()
 		m_halves[s] = m_needed[s] = 0;
 	}
 	m_hung = false;
-	m_unimplemented = false;
 	m_wstatus &= ~WSTATUS_VALID;
 }
 
@@ -660,9 +658,13 @@ bool sun3_fpa_device::pipe_blocked()
 // The shadow registers the instructions in the pipe will write, a bit each;
 // one that updates several registers holds all of them (UM p.18).  An
 // extended instruction names its destination in the second access, so until
-// then it holds none [inf].
+// then it holds none [inf].  An unimplemented instruction holds all of them
+// (sundiag's fpatest reads E00 after 95C) [inf].
 u8 sun3_fpa_device::shadow_pending() const
 {
+	if (m_hung && (m_wstatus & WSTATUS_UNIMPL))
+		return 0xff;
+
 	u8 pending = 0;
 	for (int s = 0; s < 2; s++)
 	{

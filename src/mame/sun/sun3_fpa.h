@@ -80,7 +80,6 @@ private:
 	u32 m_pipe_ins[2];          // active, next
 	u32 m_pipe_data[2][2];
 	bool m_hung;                // the active instruction failed (Weitek error)
-	bool m_unimplemented;
 	u8 m_halves[2];             // accesses received for the active, next stage
 	u8 m_needed[2];             // accesses the instruction in each stage takes
 };
