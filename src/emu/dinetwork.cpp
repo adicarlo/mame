@@ -39,7 +39,7 @@ void device_network_interface::interface_post_load()
 {
 	if (!m_dev)
 		m_poll_timer->reset();
-	else if (m_loopback_control || m_recv_timer->enabled())
+	else if (m_recv_timer->enabled())
 		stop_net_device();
 	else if (m_poll_timer->remaining().is_never())
 		start_net_device(); // saved without a network device
@@ -62,6 +62,10 @@ int device_network_interface::send(u8 *buf, int len, int fcs)
 
 		if (result)
 		{
+			// stop receiving from the network until it completes
+			if (m_dev)
+				stop_net_device();
+
 			// schedule receive complete callback
 			m_recv_timer->adjust(attotime::from_ticks(len, m_bandwidth), result);
 		}
@@ -114,7 +118,7 @@ void device_network_interface::cancel_send()
 void device_network_interface::cancel_receive()
 {
 	m_recv_timer->enable(false);
-	if (m_dev && !m_loopback_control)
+	if (m_dev)
 		start_net_device();
 }
 
@@ -125,7 +129,8 @@ void device_network_interface::recv_cb(u8 *buf, int len)
 
 	int result = 0;
 
-	// process the received data
+	// process the received data; in loopback the device is off the network,
+	// and what arrives meanwhile is lost
 	if (!m_loopback_control)
 		result = recv_start_cb(buf, len);
 
@@ -146,7 +151,7 @@ TIMER_CALLBACK_MEMBER(device_network_interface::recv_complete)
 
 	// The device callback may have started another receive (e.g. the echo of
 	// a queued external-loopback transmission). Keep polling stopped for it.
-	if (m_dev && !m_loopback_control && !m_recv_timer->enabled())
+	if (m_dev && !m_recv_timer->enabled())
 		start_net_device();
 }
 
@@ -163,8 +168,7 @@ void device_network_interface::set_interface(int id)
 	m_dev = device().machine().osd().open_network_device(id, *this);
 	if (m_dev)
 	{
-		if (!m_loopback_control)
-			start_net_device();
+		start_net_device();
 	}
 	else
 	{
@@ -176,18 +180,10 @@ void device_network_interface::set_interface(int id)
 
 void device_network_interface::set_loopback(bool loopback)
 {
-	if (m_loopback_control == loopback)
-		return;
-
+	// Polling goes on in loopback and recv_cb() drops the frames.  If it
+	// stopped, the host would queue them and the device would get the lot at
+	// once when loopback ends.
 	m_loopback_control = loopback;
-
-	if (m_dev)
-	{
-		if (loopback)
-			stop_net_device();
-		else if (!m_recv_timer->enabled())
-			start_net_device();
-	}
 }
 
 void device_network_interface::log_bytes(const u8 *buf, int len)
