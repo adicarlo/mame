@@ -375,3 +375,8 @@ std::error_condition harddisk_image_device::get_disk_key_data(std::vector<uint8_
 	return m_hard_disk_handle->get_disk_key_data(data);
 }
 
+std::error_condition harddisk_image_device::get_defect_data(std::vector<uint8_t> &data) const
+{
+	return m_hard_disk_handle->get_defect_data(data);
+}
+
