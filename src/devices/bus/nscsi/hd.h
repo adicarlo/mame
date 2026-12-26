@@ -83,6 +83,7 @@ protected:
 	uint8_t m_format_header[4]; // FORMAT UNIT defect list header
 
 	std::vector<u8> m_inquiry_data;
+	std::vector<u8> m_defect_data; // the image's factory defect list, header included; empty if it has none
 
 	// Seek-timing model state (configured by set_seek_timing(); while
 	// m_seek_model is false the model is inert and scsi_data_command_delay()
@@ -103,6 +104,7 @@ private:
 		BUF_DEFECT_LIST
 	};
 
+	void load_defect_data();
 	void format_unit();
 };
 

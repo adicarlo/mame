@@ -219,3 +219,11 @@ std::error_condition hard_disk_file::get_disk_key_data(std::vector<uint8_t> &dat
 	else
 		return std::error_condition(chd_file::error::METADATA_NOT_FOUND);
 }
+
+std::error_condition hard_disk_file::get_defect_data(std::vector<uint8_t> &data) const
+{
+	if(chd)
+		return chd->read_metadata(HARD_DISK_DEFECT_METADATA_TAG, 0, data);
+	else
+		return std::error_condition(chd_file::error::METADATA_NOT_FOUND);
+}

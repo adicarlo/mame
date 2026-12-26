@@ -59,6 +59,7 @@ void nscsi_harddisk_device::device_reset()
 		const auto &hdinfo = image->get_info();
 		bytes_per_sector = hdinfo.sectorbytes;
 		image->get_inquiry_data(m_inquiry_data);
+		load_defect_data();
 	}
 	cur_lba = -1;
 	m_last_cylinder = -1;
@@ -150,7 +151,11 @@ void nscsi_harddisk_device::device_add_mconfig(machine_config &config)
 uint8_t nscsi_harddisk_device::scsi_get_data(int id, int pos)
 {
 	uint8_t data = 0;
-	if(id != 2)
+	if(id == BUF_DEFECT_LIST)
+	{
+		data = m_defect_data[pos + 4];
+	}
+	else if(id != 2)
 	{
 		data = nscsi_full_device::scsi_get_data(id, pos);
 	} else {
@@ -196,6 +201,23 @@ void nscsi_harddisk_device::scsi_put_data(int id, int pos, uint8_t data)
 	if(offset == bytes_per_sector-1) {
 		if(!image->write(cur_lba, block))
 			LOG("HD WRITE ERROR !\n");
+	}
+}
+
+// The image can carry the drive's factory defect list, as the drive's reply to
+// READ DEFECT DATA (10): a header, then eight bytes for each defect.
+void nscsi_harddisk_device::load_defect_data()
+{
+	if(image->get_defect_data(m_defect_data)) {
+		m_defect_data.clear();
+		return;
+	}
+
+	const size_t size = m_defect_data.size();
+	const uint8_t format = (size < 4) ? 0 : (m_defect_data[1] & 0x07);
+	if(size < 4 || (size - 4) % 8 || get_u16be(&m_defect_data[2]) != size - 4 || (format != 4 && format != 5)) {
+		logerror("the image's defect list is malformed, ignored\n");
+		m_defect_data.clear();
 	}
 }
 
@@ -621,20 +643,37 @@ void nscsi_harddisk_device::scsi_command()
 			break;
 		}
 
-		// the image has no defects: a header that announces an empty list
+		// Only the primary (P) list can have entries, those that came with
+		// the image; nothing is kept of defects the initiator reports.
+		// Without a list the header announces an empty one.  With neither
+		// P nor G asked for, the header comes alone with the full length.
 		const uint16_t length = get_u16be(&m_scsi_cmdbuf[7]);
 		const uint8_t lists = m_scsi_cmdbuf[2] & 0x18;
-		const uint8_t format = m_scsi_cmdbuf[2] & 0x07;
-		const bool supported = format == 4 || format == 5; // bytes from index, physical sector
+		uint8_t format = m_scsi_cmdbuf[2] & 0x07;
+		const int total = m_defect_data.empty() ? 0 : m_defect_data.size() - 4;
+		const int announced = (lists == 0x08) ? 0 : total;
+		const int entries = (lists & 0x10) ? total : 0;
+
+		// 4 is bytes from index, 5 physical sector; a list exists in one of
+		// them only, and is sent in that one with a warning if need be
+		bool as_asked = format == 4 || format == 5;
+		if(announced && format != (m_defect_data[1] & 0x07)) {
+			format = m_defect_data[1] & 0x07;
+			as_asked = false;
+		} else if(!as_asked)
+			format = 5;
+
 		m_scsi_cmdbuf[0] = 0;
-		m_scsi_cmdbuf[1] = lists | (supported ? format : 5);
-		put_u16be(&m_scsi_cmdbuf[2], 0);
+		m_scsi_cmdbuf[1] = lists | format;
+		put_u16be(&m_scsi_cmdbuf[2], announced);
 		if(length)
 			scsi_data_in(SBUF_MAIN, std::min<int>(length, 4));
+		if(length > 4 && entries)
+			scsi_data_in(BUF_DEFECT_LIST, std::min<int>(length - 4, entries));
 
-		if(supported)
+		if(as_asked)
 			scsi_status_complete(SS_GOOD);
-		else // the list came in the default format, physical sector
+		else
 			report_condition(SK_RECOVERED_ERROR, SKC_DEFECT_LIST_NOT_FOUND);
 		break;
 	}
