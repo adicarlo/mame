@@ -24,7 +24,7 @@ nscsi_harddisk_device::nscsi_harddisk_device(const machine_config &mconfig, cons
 }
 
 nscsi_harddisk_device::nscsi_harddisk_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock) :
-	nscsi_full_device(mconfig, type, tag, owner, clock), image(*this, "image"), lba(0), cur_lba(0), blocks(0), bytes_per_sector(0)
+	nscsi_full_device(mconfig, type, tag, owner, clock), image(*this, "image"), lba(0), cur_lba(0), blocks(0), bytes_per_sector(0), m_format_header{}
 {
 	m_default_model_name =
 		" SEAGATE"
@@ -45,6 +45,7 @@ void nscsi_harddisk_device::device_start()
 	save_item(NAME(cur_lba));
 	save_item(NAME(blocks));
 	save_item(NAME(bytes_per_sector));
+	save_item(NAME(m_format_header));
 }
 
 void nscsi_harddisk_device::device_reset()
@@ -169,6 +170,20 @@ uint8_t nscsi_harddisk_device::scsi_get_data(int id, int pos)
 void nscsi_harddisk_device::scsi_put_data(int id, int pos, uint8_t data)
 {
 	LOGMASKED(LOG_DATA, "nscsi_hd: scsi_put_data, id:%d pos:%d data:%02x %c\n", id, pos, data, data >= 0x20 && data < 0x7f ? (char)data : ' ');
+	if(id == BUF_DEFECT_HEADER) {
+		m_format_header[pos] = data;
+		if(pos == sizeof(m_format_header) - 1) {
+			// the image has no defects to map out, so the list is read and dropped
+			const uint16_t length = get_u16be(&m_format_header[2]);
+			if(length)
+				scsi_data_out(BUF_DEFECT_LIST, length);
+			format_unit();
+			scsi_status_complete(SS_GOOD);
+		}
+		return;
+	}
+	if(id == BUF_DEFECT_LIST)
+		return;
 	if(id != 2) {
 		nscsi_full_device::scsi_put_data(id, pos, data);
 		return;
@@ -180,6 +195,20 @@ void nscsi_harddisk_device::scsi_put_data(int id, int pos, uint8_t data)
 	if(offset == bytes_per_sector-1) {
 		if(!image->write(cur_lba, block))
 			LOG("HD WRITE ERROR !\n");
+	}
+}
+
+// What the blocks hold after a format is up to the drive; here it is zeros.
+void nscsi_harddisk_device::format_unit()
+{
+	const auto &info = image->get_info();
+	const std::vector<uint8_t> zeros(info.sectorbytes, 0);
+	const uint32_t total = info.cylinders * info.heads * info.sectors;
+	for(uint32_t i = 0; i < total; i++) {
+		if(!image->write(i, zeros.data())) {
+			LOG("HD WRITE ERROR !\n");
+			break;
+		}
 	}
 }
 
@@ -622,18 +651,18 @@ void nscsi_harddisk_device::scsi_command()
 				(m_scsi_cmdbuf[1] & 0x20) ? " LONG-LIST" : "",
 				(m_scsi_cmdbuf[1] & 0x10) ? " FMTDATA" : "",
 				(m_scsi_cmdbuf[1] & 0x08) ? " CMPLIST" : "");
-		{
-			const auto &info = image->get_info();
-			auto block = std::make_unique<uint8_t[]>(info.sectorbytes);
-			for(int cyl = 0; cyl < info.cylinders; cyl++) {
-				for(int head = 0; head < info.heads; head++) {
-					for(int sector = 0; sector < info.sectors; sector++) {
-						image->write(cyl * head * sector, block.get());
-					}
-				}
-			}
+		if(get_lun(m_scsi_cmdbuf[1] >> 5)) {
+			bad_lun();
+			break;
 		}
-		scsi_status_complete(SS_GOOD);
+		if(m_scsi_cmdbuf[1] & 0x10) {
+			// FmtData: the initiator sends a defect list header, then the
+			// list it announces; scsi_put_data() continues from there
+			scsi_data_out(BUF_DEFECT_HEADER, sizeof(m_format_header));
+		} else {
+			format_unit();
+			scsi_status_complete(SS_GOOD);
+		}
 		break;
 
 	case SC_MODE_SELECT_6:

@@ -80,6 +80,7 @@ protected:
 	uint8_t block[512];
 	int lba, cur_lba, blocks;
 	int bytes_per_sector;
+	uint8_t m_format_header[4]; // FORMAT UNIT defect list header
 
 	std::vector<u8> m_inquiry_data;
 
@@ -93,6 +94,16 @@ protected:
 	uint32_t m_seek_track_us = 0;    // track-to-track seek time
 	uint32_t m_seek_range_us = 0;    // full-stroke minus track-to-track
 	double   m_seek_exp = 1.0;       // seek(d) = track + range*(d/ncyl)^exp
+
+private:
+	// data buffer ids for FORMAT UNIT, clear of the subclasses' own
+	enum : int
+	{
+		BUF_DEFECT_HEADER = 0x100,
+		BUF_DEFECT_LIST
+	};
+
+	void format_unit();
 };
 
 DECLARE_DEVICE_TYPE(NSCSI_HARDDISK, nscsi_harddisk_device)
