@@ -299,6 +299,9 @@ void i82586_base_device::process_scb()
 	{
 		LOG("process_scb reset\n");
 
+		// the command word is cleared, then the chip resets (reference manual 210891, sec. 2.3.2)
+		m_space->write_word(m_scb_address + 2, 0);
+
 		device_reset();
 		return;
 	}
