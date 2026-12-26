@@ -6,6 +6,7 @@
 
 #include "multibyte.h"
 
+#include <algorithm>
 #include <cmath>
 
 #define LOG_COMMAND     (1U << 1)
@@ -607,6 +608,34 @@ void nscsi_harddisk_device::scsi_command()
 
 		scsi_data_in(0, 8);
 		scsi_status_complete(SS_GOOD);
+		break;
+	}
+
+	case SC_READ_DEFECT_DATA_10: {
+		LOG("command READ DEFECT DATA:%s%s format %d\n",
+				(m_scsi_cmdbuf[2] & 0x10) ? " P-LIST" : "",
+				(m_scsi_cmdbuf[2] & 0x08) ? " G-LIST" : "",
+				m_scsi_cmdbuf[2] & 0x07);
+		if(get_lun(m_scsi_cmdbuf[1] >> 5)) {
+			bad_lun();
+			break;
+		}
+
+		// the image has no defects: a header that announces an empty list
+		const uint16_t length = get_u16be(&m_scsi_cmdbuf[7]);
+		const uint8_t lists = m_scsi_cmdbuf[2] & 0x18;
+		const uint8_t format = m_scsi_cmdbuf[2] & 0x07;
+		const bool supported = format == 4 || format == 5; // bytes from index, physical sector
+		m_scsi_cmdbuf[0] = 0;
+		m_scsi_cmdbuf[1] = lists | (supported ? format : 5);
+		put_u16be(&m_scsi_cmdbuf[2], 0);
+		if(length)
+			scsi_data_in(SBUF_MAIN, std::min<int>(length, 4));
+
+		if(supported)
+			scsi_status_complete(SS_GOOD);
+		else // the list came in the default format, physical sector
+			report_condition(SK_RECOVERED_ERROR, SKC_DEFECT_LIST_NOT_FOUND);
 		break;
 	}
 
