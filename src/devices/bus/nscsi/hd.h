@@ -80,10 +80,9 @@ protected:
 	uint8_t block[512];
 	int lba, cur_lba, blocks;
 	int bytes_per_sector;
-	uint8_t m_format_header[4]; // FORMAT UNIT defect list header
+	uint8_t m_format_header[4]; // FORMAT UNIT or REASSIGN BLOCKS defect list header
 
 	std::vector<u8> m_inquiry_data;
-	std::vector<u8> m_defect_data; // the image's factory defect list, header included; empty if it has none
 
 	// Seek-timing model state (configured by set_seek_timing(); while
 	// m_seek_model is false the model is inert and scsi_data_command_delay()
@@ -97,15 +96,37 @@ protected:
 	double   m_seek_exp = 1.0;       // seek(d) = track + range*(d/ncyl)^exp
 
 private:
-	// data buffer ids for FORMAT UNIT, clear of the subclasses' own
+	// data buffer ids for the defect lists, clear of the subclasses' own
 	enum : int
 	{
 		BUF_DEFECT_HEADER = 0x100,
 		BUF_DEFECT_LIST
 	};
 
+	// defect list formats, as in the commands
+	enum : uint8_t
+	{
+		DEFECT_BLOCK = 0,  // logical block address
+		DEFECT_BFI = 4,    // bytes from index
+		DEFECT_SECTOR = 5  // physical sector
+	};
+
+	// A defect descriptor as a number: cylinder (24 bits), head (8) and
+	// position on the track (32).  The lists are in ascending order.
+	using defect_list = std::vector<uint64_t>;
+
+	bool parse_defect_data(const std::vector<uint8_t> &data, defect_list &list, uint8_t &format) const;
 	void load_defect_data();
+	uint64_t convert_defect(uint64_t defect, uint8_t from, uint8_t to) const;
+	bool add_defects(defect_list &grown, uint8_t format, uint32_t length);
+	void save_grown_defects(defect_list &&grown);
+	void defect_list_received();
 	void format_unit();
+
+	defect_list m_primary_defects;    // from the factory (P), as the image has it
+	uint8_t m_primary_format;         // DEFECT_BFI or DEFECT_SECTOR
+	defect_list m_grown_defects;      // reported since (G), always DEFECT_BFI
+	std::vector<uint8_t> m_defect_buf; // list on its way from or to the initiator
 };
 
 DECLARE_DEVICE_TYPE(NSCSI_HARDDISK, nscsi_harddisk_device)
