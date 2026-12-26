@@ -610,8 +610,9 @@ bool sun3_fpa_device::error(u32 bit)
 	return false;
 }
 
-// CLEAR_PIPE: drops the instructions in the pipe and the Weitek status
-// (UM p.58)
+// CLEAR_PIPE: drops the instructions in the pipe, and "the Weitek status is
+// cleared" (UM p.59), the error indicator with it (p.12).  SunOS 3.2's
+// fpaversion reads the status after a clear and expects no error code there.
 void sun3_fpa_device::clear_pipe()
 {
 	for (int s = 0; s < 2; s++)
@@ -621,7 +622,7 @@ void sun3_fpa_device::clear_pipe()
 		m_halves[s] = m_needed[s] = 0;
 	}
 	m_hung = false;
-	m_wstatus &= ~WSTATUS_VALID;
+	m_wstatus = WSTATUS_NO_ERROR;
 }
 
 u32 sun3_fpa_device::pipe_status() const
