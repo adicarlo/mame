@@ -227,3 +227,19 @@ std::error_condition hard_disk_file::get_defect_data(std::vector<uint8_t> &data)
 	else
 		return std::error_condition(chd_file::error::METADATA_NOT_FOUND);
 }
+
+std::error_condition hard_disk_file::get_grown_defect_data(std::vector<uint8_t> &data) const
+{
+	if(chd)
+		return chd->read_metadata(HARD_DISK_GROWN_DEFECT_METADATA_TAG, 0, data);
+	else
+		return std::error_condition(chd_file::error::METADATA_NOT_FOUND);
+}
+
+std::error_condition hard_disk_file::set_grown_defect_data(const std::vector<uint8_t> &data)
+{
+	if(chd)
+		return chd->write_metadata(HARD_DISK_GROWN_DEFECT_METADATA_TAG, 0, data, 0);
+	else
+		return std::error_condition(chd_file::error::UNSUPPORTED_FORMAT);
+}

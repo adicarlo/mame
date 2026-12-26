@@ -221,6 +221,9 @@ constexpr chd_metadata_tag HARD_DISK_KEY_METADATA_TAG = CHD_MAKE_TAG('K','E','Y'
 // hard disk factory defect list: a SCSI READ DEFECT DATA (10) reply for the primary list, header included
 constexpr chd_metadata_tag HARD_DISK_DEFECT_METADATA_TAG = CHD_MAKE_TAG('D','F','C','T');
 
+// hard disk grown defect list, in the same form; written by the emulated drive
+constexpr chd_metadata_tag HARD_DISK_GROWN_DEFECT_METADATA_TAG = CHD_MAKE_TAG('D','F','C','G');
+
 // pcmcia CIS information
 constexpr chd_metadata_tag PCMCIA_CIS_METADATA_TAG = CHD_MAKE_TAG('C','I','S',' ');
 

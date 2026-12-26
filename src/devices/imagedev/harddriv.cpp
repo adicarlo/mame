@@ -380,3 +380,13 @@ std::error_condition harddisk_image_device::get_defect_data(std::vector<uint8_t>
 	return m_hard_disk_handle->get_defect_data(data);
 }
 
+std::error_condition harddisk_image_device::get_grown_defect_data(std::vector<uint8_t> &data) const
+{
+	return m_hard_disk_handle->get_grown_defect_data(data);
+}
+
+std::error_condition harddisk_image_device::set_grown_defect_data(const std::vector<uint8_t> &data)
+{
+	return m_hard_disk_handle->set_grown_defect_data(data);
+}
+
