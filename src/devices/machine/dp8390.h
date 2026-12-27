@@ -23,12 +23,8 @@ public:
 	uint16_t remote_read();
 	uint8_t cs_read(offs_t offset);
 	void dp8390_reset(int state);
-	void recv_cb(uint8_t *buf, int len) override;
 
 protected:
-	// TODO: sends frames without waiting for the previous one to finish
-	virtual bool full_duplex() const override { return true; }
-
 	enum class TYPE {
 		DP8390D,
 		RTL8019A
@@ -40,6 +36,11 @@ protected:
 	// device-level overrides
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
+
+	// device_network_interface overrides
+	virtual void send_complete_cb(int result) override;
+	virtual int recv_start_cb(uint8_t *buf, int len) override;
+	virtual void recv_complete_cb(int result) override;
 
 	TYPE const m_variant;
 
@@ -57,10 +58,14 @@ private:
 	void check_irq() { m_irq_cb((m_regs.imr & m_regs.isr & 0x7f)?ASSERT_LINE:CLEAR_LINE); }
 	void recv_overflow();
 	void stop();
+	void check_stopped();
 	void recv(uint8_t *buf, int len);
 
 	int m_reset;
 	int m_rdma_active;
+	bool m_tx_active;
+	bool m_rx_active;
+	uint8_t m_rx_buf[2048];
 	uint8_t m_loopback_fifo[8];
 	uint8_t m_loopback_fifo_index;
 
