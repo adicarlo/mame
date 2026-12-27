@@ -162,6 +162,9 @@ multibus_sun3mb_device::multibus_sun3mb_device(machine_config const &mconfig, ch
 	, m_installed(false)
 	, m_level(8)
 {
+	// one start bit, and no minimum gap between frames
+	m_preamble = 0;
+	m_frame_gap = 0;
 }
 
 ioport_constructor multibus_sun3mb_device::device_input_ports() const

@@ -357,6 +357,9 @@ protected:
 	virtual u16 ru_execute(u8 *buf, int length) override;
 	virtual void ru_complete(const u16 status) override;
 
+	// device_network_interface overrides
+	virtual bool full_duplex() const override { return BIT(cfg_get(12), 6); }
+
 	// helpers
 	virtual u32 address(u32 base, int offset, int address) override { return (mode() == MODE_LINEAR) ? m_space->read_dword(base + address) : m_scb_base + m_space->read_word(base + offset); }
 	virtual u32 address(u32 base, int offset, int address, u16 empty) override;

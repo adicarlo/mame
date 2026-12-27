@@ -26,6 +26,9 @@ public:
 	void recv_cb(uint8_t *buf, int len) override;
 
 protected:
+	// TODO: sends frames without waiting for the previous one to finish
+	virtual bool full_duplex() const override { return true; }
+
 	enum class TYPE {
 		DP8390D,
 		RTL8019A
