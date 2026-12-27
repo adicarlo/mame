@@ -285,6 +285,13 @@ void cs8900a_device::cs8900_set_transmitter(int enabled)
 
 void cs8900a_device::device_reset()
 {
+	abort_send();
+	if (rx_active)
+	{
+		cancel_receive();
+		rx_active = false;
+	}
+
 	// Flush the inbound packet queue
 	std::queue<std::vector<u8> > empty_queue;
 	std::swap(m_frame_queue, empty_queue);
@@ -371,6 +378,9 @@ void cs8900a_device::device_start()
 	save_item(NAME(rx_state));
 	save_item(NAME(tx_enabled));
 	save_item(NAME(rx_enabled));
+	save_item(NAME(tx_active));
+	save_item(NAME(tx_pending));
+	save_item(NAME(rx_active));
 	save_item(NAME(rxevent_read_mask));
 }
 
@@ -395,7 +405,10 @@ cs8900a_device::cs8900a_device(const machine_config& mconfig, device_type type, 
 	, tx_state(CS8900_TX_IDLE)
 	, rx_state(CS8900_RX_IDLE)
 	, tx_enabled(0)
+	, tx_active(false)
+	, tx_pending(0)
 	, rx_enabled(0)
+	, rx_active(false)
 	, rxevent_read_mask(3) /* set if L and/or H u8 was read in RXEVENT? */
 {}
 
@@ -684,9 +697,10 @@ void cs8900a_device::cs8900_write_tx_buffer(u8 value, int odd_address)
 			}
 			else
 			{
-				/* send frame */
-				LOGMASKED(CS8900_DEBUG, "SENDING from buf %p len %d\n", &cs8900_packetpage[CS8900_PP_ADDR_TX_FRAMELOC], tx_length);
-				send(&cs8900_packetpage[CS8900_PP_ADDR_TX_FRAMELOC], tx_length);
+				/* send frame, once the one before it has gone */
+				tx_pending = tx_length;
+				if (!tx_active)
+					start_send();
 			}
 
 			/* reset transmitter state */
@@ -697,6 +711,49 @@ void cs8900a_device::cs8900_write_tx_buffer(u8 value, int odd_address)
 			/* reset tx status */
 			cs8900_set_tx_status(0, 0);
 		}
+	}
+}
+
+void cs8900a_device::start_send()
+{
+	u16 const txcommand = GET_PP_16(CS8900_PP_ADDR_CC_TXCMD);
+	std::vector<u8> frame(&cs8900_packetpage[CS8900_PP_ADDR_TX_FRAMELOC], &cs8900_packetpage[CS8900_PP_ADDR_TX_FRAMELOC] + tx_pending);
+
+	/* pad to 60 bytes unless TxPadDis is set */
+	if (!(txcommand & 0x2000) && (frame.size() < 60))
+		frame.resize(60, 0);
+
+	/* the CRC, unless InhibitCRC is set, takes its time on the wire, but the host doesn't want it */
+	int const fcs = (txcommand & 0x1000) ? 0 : 4;
+	frame.resize(frame.size() + fcs);
+
+	LOGMASKED(CS8900_DEBUG, "SENDING len %d\n", tx_pending);
+	tx_pending = 0;
+	tx_active = true;
+	send(&frame[0], frame.size(), fcs);
+
+	/* the buffer is free for a frame that was waiting for it */
+	if (tx_state == CS8900_TX_GOT_LEN)
+		cs8900_set_tx_status(1, 0);
+}
+
+void cs8900a_device::send_complete_cb(int result)
+{
+	tx_active = false;
+	if (result)
+		SET_PP_16(CS8900_PP_ADDR_SE_TXEVENT, 0x0108); /* TxOK */
+
+	if (tx_pending)
+		start_send();
+}
+
+void cs8900a_device::abort_send()
+{
+	tx_pending = 0;
+	if (tx_active)
+	{
+		cancel_send();
+		tx_active = false;
 	}
 }
 
@@ -851,6 +908,10 @@ void cs8900a_device::cs8900_sideeffects_write_pp(u16 ppaddress, int odd_address)
 			/* The transmit status command gets the last transmit command */
 			SET_PP_16(CS8900_PP_ADDR_CC_TXCMD, txcommand);
 
+			/* Force deletes a waiting frame and cuts short the one being sent */
+			if (txcommand & 0x0100)
+				abort_send();
+
 			/* set transmit state */
 			tx_state = CS8900_TX_GOT_CMD;
 			cs8900_set_tx_status(0, 0);
@@ -896,8 +957,8 @@ void cs8900a_device::cs8900_sideeffects_write_pp(u16 ppaddress, int odd_address)
 
 				LOGMASKED(CS8900_DEBUG_RXTX_STATE, "TX: LENGTH accepted (%04x)", txlength);
 
-				/* all right, signal that we're ready for the next frame */
-				cs8900_set_tx_status(1, 0);
+				/* ready for the next frame, unless the last one still waits in the buffer */
+				cs8900_set_tx_status(!tx_pending, 0);
 			}
 		}
 		break;
@@ -1335,6 +1396,10 @@ u8 cs8900a_device::cs8900_read(u16 io_address)
 		/* read register value */
 		word_value = cs8900_read_register(ppaddress);
 
+		/* TxEvent is cleared when read; its event bits are in the high byte */
+		if ((ppaddress == CS8900_PP_ADDR_SE_TXEVENT) && (io_address & 1) && !machine().side_effects_disabled())
+			SET_PP_16(CS8900_PP_ADDR_SE_TXEVENT, 0x0008);
+
 		LOGMASKED(CS8900_DEBUG_LOAD, "reading PP Ptr: $%04X => $%04X.\n", ppaddress, word_value);
 	}
 
@@ -1493,20 +1558,33 @@ int cs8900a_device::recv_start_cb(u8 *buf, int length)
 	bool pbroadcast = false;
 	bool pmulticast = false;
 
-	if (cs8900_should_accept(buf, length, &phashed, &phash_index, &pcorrect_mac, &pbroadcast, &pmulticast))
-	{
-		std::vector<u8> frame;
-		frame.assign(buf, buf + length);
-		m_frame_queue.push(frame);
+	if (!cs8900_should_accept(buf, length, &phashed, &phash_index, &pcorrect_mac, &pbroadcast, &pmulticast))
+		return 0;
 
-		// In order to ensure the frame queue doesn't grow without bound, evict from the front
-		// when too many packets pile up.  This could happen due to a DOS or to the card not being
-		// in use and stray packets enter.
-
-		if (m_frame_queue.size() > MAX_FRAME_QUEUE_ENTRIES)
-		{
-			m_frame_queue.pop();
-		}
-	}
+	m_rx_frame.assign(buf, buf + length);
+	rx_active = true;
 	return length;
+}
+
+void cs8900a_device::recv_complete_cb(int result)
+{
+	rx_active = false;
+	if (m_rx_frame.empty())
+		return; /* state loaded in mid-frame: like the queue, the frame isn't saved */
+	m_frame_queue.push(std::move(m_rx_frame));
+	m_rx_frame.clear();
+
+	// In order to ensure the frame queue doesn't grow without bound, evict from the front
+	// when too many packets pile up.  This could happen due to a DOS or to the card not being
+	// in use and stray packets enter.
+
+	if (m_frame_queue.size() > MAX_FRAME_QUEUE_ENTRIES)
+	{
+		m_frame_queue.pop();
+	}
+}
+
+bool cs8900a_device::full_duplex() const
+{
+	return GET_PP_16(CS8900_PP_ADDR_CC_TESTCTL) & 0x4000; /* FDX */
 }

@@ -41,8 +41,9 @@ protected:
 
 	// device_network_interface overrides
 	virtual int recv_start_cb(u8 *buf, int length) override;
-	// TODO: sends frames without waiting for the previous one to finish
-	virtual bool full_duplex() const override { return true; }
+	virtual void recv_complete_cb(int result) override;
+	virtual void send_complete_cb(int result) override;
+	virtual bool full_duplex() const override;
 
 private:
 
@@ -81,15 +82,21 @@ private:
 	int tx_state;
 	int rx_state;
 	int tx_enabled;
+	bool tx_active;     /* a frame is on the wire */
+	u16 tx_pending;     /* length of a frame waiting for it to finish */
 	int rx_enabled;
+	bool rx_active;     /* a frame is arriving */
 
 	int rxevent_read_mask; /* set if L and/or H u8 was read in RXEVENT? */
 
 	// The frame queue
 	std::queue<std::vector<u8> >m_frame_queue;
+	std::vector<u8> m_rx_frame;
 
 	std::string debug_outbuffer(const int length, const unsigned char *const buffer);
 	void cs8900_set_tx_status(int ready, int error);
+	void start_send();
+	void abort_send();
 	void cs8900_set_receiver(int enabled);
 	void cs8900_set_transmitter(int enabled);
 	bool cs8900_should_accept(unsigned char *buffer, int length, bool *phashed, int *phash_index, bool *pcorrect_mac, bool *pbroadcast, bool *pmulticast);
