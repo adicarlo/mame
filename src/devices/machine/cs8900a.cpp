@@ -540,8 +540,6 @@ u16 cs8900a_device::cs8900_receive()
 			newframe = false;
 		}
 
-		assert((len & 1) == 0); /* length has to be even! */
-
 		if (newframe)
 		{
 			if (hashed || correct_mac || broadcast)
@@ -592,6 +590,12 @@ u16 cs8900a_device::cs8900_receive()
 			if (len > MAX_RXLENGTH)
 			{
 				len = MAX_RXLENGTH;
+			}
+
+			/* the host gets the CRC, and RxLength counts it, only if BufferCRC is set */
+			if (!(GET_PP_16(CS8900_PP_ADDR_CC_RXCFG) & 0x0800))
+			{
+				len = std::max(len - 4, 0);
 			}
 
 			if (rx_ok)
