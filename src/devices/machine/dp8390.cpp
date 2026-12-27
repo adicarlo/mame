@@ -41,16 +41,67 @@ dp8390_device::dp8390_device(const machine_config &mconfig, device_type type, co
 void dp8390_device::device_start() {
 	save_item(NAME(m_loopback_fifo));
 	save_item(NAME(m_loopback_fifo_index));
+	save_item(NAME(m_regs.cr));
+	save_item(NAME(m_regs.clda));
+	save_item(NAME(m_regs.pstart));
+	save_item(NAME(m_regs.pstop));
+	save_item(NAME(m_regs.bnry));
+	save_item(NAME(m_regs.tsr));
+	save_item(NAME(m_regs.tpsr));
+	save_item(NAME(m_regs.ncr));
+	save_item(NAME(m_regs.fifo));
+	save_item(NAME(m_regs.tbcr));
+	save_item(NAME(m_regs.isr));
+	save_item(NAME(m_regs.crda));
+	save_item(NAME(m_regs.rsar));
+	save_item(NAME(m_regs.rbcr));
+	save_item(NAME(m_regs.rsr));
+	save_item(NAME(m_regs.rcr));
+	save_item(NAME(m_regs.cntr0));
+	save_item(NAME(m_regs.tcr));
+	save_item(NAME(m_regs.cntr1));
+	save_item(NAME(m_regs.dcr));
+	save_item(NAME(m_regs.cntr2));
+	save_item(NAME(m_regs.imr));
+	save_item(NAME(m_regs.par));
+	save_item(NAME(m_regs.curr));
+	save_item(NAME(m_regs.mar));
+	save_item(NAME(m_regs.rnpp));
+	save_item(NAME(m_regs.lnpp));
+	save_item(NAME(m_regs.ac));
+	save_item(NAME(m_8019regs.cr9346));
+	save_item(NAME(m_8019regs.bpage));
+	save_item(NAME(m_8019regs.config0));
+	save_item(NAME(m_8019regs.config1));
+	save_item(NAME(m_8019regs.config2));
+	save_item(NAME(m_8019regs.config3));
+	save_item(NAME(m_8019regs.config4));
+	save_item(NAME(m_8019regs.csnsav));
+	save_item(NAME(m_8019regs.intr));
+	save_item(NAME(m_reset));
+	save_item(NAME(m_rdma_active));
+	save_item(NAME(m_tx_active));
+	save_item(NAME(m_rx_active));
+	save_item(NAME(m_rx_buf));
+	m_tx_active = m_rx_active = false;
 }
 
 void dp8390_device::stop() {
-	m_regs.isr = 0x80; // is this right?
+	// a frame being sent or received is finished before the reset state is
+	// entered (datasheet section 10.3, STP)
 	m_regs.cr |= 1;
-	m_irq_cb(CLEAR_LINE);
 	m_reset = 1;
+	check_stopped();
+}
+
+void dp8390_device::check_stopped() {
+	if(m_reset && !m_tx_active && !m_rx_active) m_regs.isr |= 0x80;
 }
 
 void dp8390_device::device_reset() {
+	if(m_tx_active) cancel_send();
+	if(m_rx_active) cancel_receive();
+	m_tx_active = m_rx_active = false;
 	std::fill(std::begin(m_loopback_fifo), std::end(m_loopback_fifo), 0);
 	m_loopback_fifo_index = 0;
 	memset(&m_regs, 0, sizeof(m_regs));
@@ -94,7 +145,19 @@ void dp8390_device::do_tx() {
 	buf.resize(m_regs.tbcr);
 	for(i = 0; i < m_regs.tbcr; i++) buf[i] = m_mem_read_cb(high16 + (m_regs.tpsr << 8) + i);
 
-	if(send(&buf[0], m_regs.tbcr)) {
+	// the CRC takes its time on the wire, but the host doesn't want it
+	int fcs = 0;
+	if(!(m_regs.tcr & 1)) {
+		fcs = 4;
+		buf.resize(buf.size() + fcs);
+	}
+	m_tx_active = true;
+	send(&buf[0], buf.size(), fcs);
+}
+
+void dp8390_device::send_complete_cb(int result) {
+	m_tx_active = false;
+	if(result) {
 		m_regs.tsr = 1;
 		m_regs.isr |= 2;
 	} else {
@@ -102,6 +165,7 @@ void dp8390_device::do_tx() {
 		m_regs.isr |= 8;
 	}
 	m_regs.cr &= ~4;
+	check_stopped();
 	check_irq();
 }
 
@@ -154,7 +218,9 @@ void dp8390_device::do_loopback() {
 
 void dp8390_device::set_cr(uint8_t newcr) {
 	int ostate = ((m_regs.cr & 3) == 2);
-	m_regs.cr = newcr;
+	// TXP stays set until the frame has been sent, and writing 0 to it has no
+	// effect (datasheet section 10.3)
+	m_regs.cr = newcr | (m_tx_active ? 4 : 0);
 	if((newcr & 1) && (ostate == 1)) return stop();
 	if((newcr & 3) == 2) {
 		m_reset = 0;
@@ -162,7 +228,7 @@ void dp8390_device::set_cr(uint8_t newcr) {
 	}
 	if(newcr & 0x20) m_rdma_active = 0;
 	if(m_reset) return;
-	if(newcr & 4) do_tx();
+	if((newcr & 4) && !m_tx_active) do_tx();
 	if((newcr & 0x38) == 8) {
 		m_rdma_active = 1;
 		check_dma_complete();
@@ -195,15 +261,30 @@ bool dp8390_device::address_match(uint8_t const *buf) const {
 	return (m_regs.rcr & 0x10) || !memcmp(m_regs.par, buf, 6);
 }
 
+int dp8390_device::recv_start_cb(uint8_t *buf, int len) {
+	if(LOOPBACK || m_reset || !address_match(buf)) return 0;
+	if(len > int(sizeof(m_rx_buf))) {
+		logerror("dp8390: received overlong frame\n");
+		return 0;
+	}
+	std::copy_n(buf, len, m_rx_buf);
+	m_rx_active = true;
+	return len;
+}
+
+void dp8390_device::recv_complete_cb(int result) {
+	m_rx_active = false;
+	recv(m_rx_buf, result);
+	check_stopped();
+}
+
 void dp8390_device::recv(uint8_t *buf, int len) {
 	int i;
 	uint16_t start = (m_regs.curr << 8), offset;
 	uint32_t high16;
-	if(m_reset) return;
 	if(m_regs.curr == m_regs.pstop) start = m_regs.pstart << 8;
 	offset = start + 4;
 	high16 = (m_regs.dcr & 4)?m_regs.rsar<<16:0;
-	if(!address_match(buf)) return;
 	m_regs.rsr = (buf[0] & 1) ? 0x20 : 0;
 	len &= 0xffff;
 
@@ -233,10 +314,6 @@ void dp8390_device::recv(uint8_t *buf, int len) {
 	m_mem_write_cb((offs_t)start+2, len & 0xff);
 	m_mem_write_cb((offs_t)start+3, len >> 8);
 	check_irq();
-}
-
-void dp8390_device::recv_cb(uint8_t *buf, int len) {
-	if(!LOOPBACK) recv(buf, len);
 }
 
 void dp8390_device::dp8390_reset(int state) {

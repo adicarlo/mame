@@ -83,6 +83,9 @@ public:
 	std::error_condition get_inquiry_data(std::vector<uint8_t> &data) const;
 	std::error_condition get_cis_data(std::vector<uint8_t> &data) const;
 	std::error_condition get_disk_key_data(std::vector<uint8_t> &data) const;
+	std::error_condition get_defect_data(std::vector<uint8_t> &data) const;
+	std::error_condition get_grown_defect_data(std::vector<uint8_t> &data) const;
+	std::error_condition set_grown_defect_data(const std::vector<uint8_t> &data);
 
 protected:
 	harddisk_image_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock);

@@ -168,11 +168,14 @@ private:
 
 	// dma
 	void terminate_dma(int offset);
+	void terminate_dma_ext();
 
 	bool m_xfer_pending;
 	uint16_t m_dma_value;
 	int m_dma_state;
-	bool m_drq, m_store_hi, m_load_hi;
+	bool m_drq, m_ext, m_store_hi, m_load_hi;
+	bool m_single;  // the cycle moves one byte, whatever the bus widths
+	bool m_match;   // masked compare hit
 
 	// dma state
 	enum

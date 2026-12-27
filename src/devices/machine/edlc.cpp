@@ -59,6 +59,8 @@ void seeq8003_device::device_start()
 	save_item(NAME(m_tx_status));
 	save_item(NAME(m_rx_command));
 	save_item(NAME(m_tx_command));
+	save_item(NAME(m_rx_length));
+	save_item(NAME(m_rx_frame));
 	//save_item(NAME(m_rx_fifo));
 	//save_item(NAME(m_tx_fifo));
 
@@ -67,6 +69,7 @@ void seeq8003_device::device_start()
 
 	m_int_state = 0;
 	m_reset_state = 1;
+	m_rx_length = 0;
 }
 
 void seeq8003_device::device_reset()
@@ -82,8 +85,7 @@ void seeq8003_device::device_reset()
 
 	// TODO: deassert RxDC and TxRET
 
-	if (has_net_device())
-		m_out_txrdy(1);
+	m_out_txrdy(1);
 
 	interrupt();
 }
@@ -100,10 +102,20 @@ int seeq8003_device::recv_start_cb(u8 *buf, int length)
 		if (VERBOSE & LOG_FRAMES)
 			log_bytes(buf, length);
 
-		return receive(buf, length);
+		// the host gets the frame when all of it has arrived
+		m_rx_length = std::min<int>(length, sizeof(m_rx_frame));
+		std::copy_n(buf, m_rx_length, m_rx_frame);
+
+		return length;
 	}
 
 	return 0;
+}
+
+void seeq8003_device::recv_complete_cb(int result)
+{
+	receive(m_rx_frame, m_rx_length);
+	m_rx_length = 0;
 }
 
 void seeq8003_device::map(address_map &map)
@@ -145,6 +157,14 @@ void seeq8003_device::reset_w(int state)
 	{
 		// enter reset state
 		m_out_txrdy(0);
+
+		m_tx_timer->adjust(attotime::never);
+		cancel_send();
+		if (m_rx_length)
+		{
+			cancel_receive();
+			m_rx_length = 0;
+		}
 
 		// TODO: assert RxDC and TxRET
 	}
@@ -284,29 +304,36 @@ void seeq8003_device::transmit(s32 param)
 		if (VERBOSE & LOG_FRAMES)
 			log_bytes(buf, length);
 
-		// transmit the frame
+		// transmit the frame; the status follows when it has been sent
 		send(buf, length, 4);
-
-		// TODO: transmit errors/TxRET
-
-		// update status
-		m_tx_status = TXS_S;
 	}
 	else
-		m_tx_status = TXS_U;
+		transmit_done(TXS_U);
+}
+
+void seeq8003_device::send_complete_cb(int result)
+{
+	// TODO: transmit errors/TxRET
+	transmit_done(TXS_S);
+}
+
+void seeq8003_device::transmit_done(u8 status)
+{
+	// The status is reported before the tx fifo is enabled, so that the host
+	// handles it before it starts the next frame.
+	m_tx_status = status;
+	interrupt();
 
 	// enable tx fifo
 	m_out_txrdy(1);
-
-	interrupt();
 }
 
-int seeq8003_device::receive(u8 *buf, int length)
+void seeq8003_device::receive(u8 *buf, int length)
 {
 	// discard if rx status has not been read
 	// TODO: RxDC
 	if (!(m_rx_status & RXS_O))
-		return 0;
+		return;
 
 	m_rx_status = RXS_E;
 
@@ -326,8 +353,6 @@ int seeq8003_device::receive(u8 *buf, int length)
 
 	// enable rx fifo
 	m_out_rxrdy(1);
-
-	return length;
 }
 
 void seeq8003_device::interrupt(s32 param)
@@ -432,6 +457,8 @@ void seeq80c03_device::send_complete_cb(int result)
 		if ((m_control & CTL_TNC) && !has_net_device())
 			m_flags |= FLAGS_TNC;
 	}
+
+	seeq8003_device::send_complete_cb(result);
 }
 
 void seeq80c03_device::map(address_map &map)

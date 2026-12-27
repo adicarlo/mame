@@ -4739,6 +4739,66 @@ end
 
 ---------------------------------------------------
 --
+--@src/devices/machine/sun_sc.h,MACHINES["SUN_SC"] = true
+---------------------------------------------------
+
+if MACHINES["SUN_SC"] then
+	files {
+		MAME_DIR .. "src/devices/machine/sun_sc.cpp",
+		MAME_DIR .. "src/devices/machine/sun_sc.h",
+	}
+end
+
+---------------------------------------------------
+--
+--@src/devices/machine/pertec_tape.h,MACHINES["PERTEC_TAPE"] = true
+---------------------------------------------------
+
+if MACHINES["PERTEC_TAPE"] then
+	files {
+		MAME_DIR .. "src/devices/machine/pertec_tape.cpp",
+		MAME_DIR .. "src/devices/machine/pertec_tape.h",
+	}
+end
+
+---------------------------------------------------
+--
+--@src/devices/machine/xylogics450.h,MACHINES["XYLOGICS450"] = true
+---------------------------------------------------
+
+if MACHINES["XYLOGICS450"] then
+	files {
+		MAME_DIR .. "src/devices/machine/xylogics450.cpp",
+		MAME_DIR .. "src/devices/machine/xylogics450.h",
+	}
+end
+
+---------------------------------------------------
+--
+--@src/devices/machine/xylogics472.h,MACHINES["XYLOGICS472"] = true
+---------------------------------------------------
+
+if MACHINES["XYLOGICS472"] then
+	files {
+		MAME_DIR .. "src/devices/machine/xylogics472.cpp",
+		MAME_DIR .. "src/devices/machine/xylogics472.h",
+	}
+end
+
+---------------------------------------------------
+--
+--@src/devices/machine/xylogics_iopb.h,MACHINES["XYLOGICS_IOPB"] = true
+---------------------------------------------------
+
+if MACHINES["XYLOGICS_IOPB"] then
+	files {
+		MAME_DIR .. "src/devices/machine/xylogics_iopb.cpp",
+		MAME_DIR .. "src/devices/machine/xylogics_iopb.h",
+	}
+end
+
+---------------------------------------------------
+--
 --@src/devices/machine/mm58174.h,MACHINES["MM58174"] = true
 ---------------------------------------------------
 

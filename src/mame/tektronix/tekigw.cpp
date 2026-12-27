@@ -573,7 +573,7 @@ template <typename T> void tek6100_state::buf_w(T data)
 
 template <unsigned ST> void tekigw_state_base::cpu_map(address_map &map)
 {
-	map(0xfff004, 0xfff005).lw16([this](u16 data) { m_lan->ca(1); }, "lan_ca");
+	map(0xfff004, 0xfff005).lw16([this](u16 data) { m_lan->ca(1); m_lan->ca(0); }, "lan_ca");
 	map(0xfff006, 0xfff006).rw(FUNC(tekigw_state_base::nov_r), FUNC(tekigw_state_base::nov_w));
 	map(0xfff008, 0xfff009).portr("config");
 	map(0xfff008, 0xfff008).w(FUNC(tekigw_state_base::led_w));

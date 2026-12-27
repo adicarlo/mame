@@ -68,6 +68,7 @@ am7990_device_base::am7990_device_base(const machine_config &mconfig, device_typ
 	, m_interrupt(nullptr)
 	, m_transmit_poll(nullptr)
 	, m_intr_out_state(1)
+	, m_dma_error(false)
 {
 }
 
@@ -196,8 +197,11 @@ int am7990_device_base::receive(u8 *buf, int length)
 		log_bytes(buf, length);
 
 	// check we have a buffer
+	m_dma_error = false;
 	u32 ring_address = (m_rx_ring_base + (m_rx_ring_pos << 3)) & RING_ADDR_MASK;
-	m_rx_md[1] = m_dma_in_cb(ring_address | 2);
+	m_rx_md[1] = dma_read(ring_address | 2);
+	if (memory_error())
+		return -1;
 
 	if (!(m_rx_md[1] & RMD1_OWN))
 		return -2;
@@ -209,8 +213,8 @@ int am7990_device_base::receive(u8 *buf, int length)
 	while (offset < length)
 	{
 		// read rmd0 and rmd2
-		m_rx_md[0] = m_dma_in_cb(ring_address | 0);
-		m_rx_md[2] = m_dma_in_cb(ring_address | 4);
+		m_rx_md[0] = dma_read(ring_address | 0);
+		m_rx_md[2] = dma_read(ring_address | 4);
 
 		u32 const rx_buf_address = (u32(m_rx_md[1] & 0xff) << 16) | m_rx_md[0];
 		int const rx_buf_length = get_buf_length(m_rx_md[2]);
@@ -221,6 +225,8 @@ int am7990_device_base::receive(u8 *buf, int length)
 		// write the data to memory
 		int const count = std::min(length - offset, rx_buf_length);
 		dma_out(rx_buf_address, &buf[offset], count);
+		if (memory_error())
+			return -1;
 		offset += count;
 
 		LOGMASKED(LOG_RXTX, "receive buffer address 0x%06x length %d wrote %d\n", rx_buf_address, rx_buf_length, count);
@@ -235,13 +241,17 @@ int am7990_device_base::receive(u8 *buf, int length)
 			u32 const next_ring_address = (m_rx_ring_base + (next_ring_pos << 3)) & RING_ADDR_MASK;
 
 			// only read the next descriptor if there's more than one in the ring
-			u16 const next_rmd1 = (next_ring_address != ring_address) ? m_dma_in_cb(next_ring_address | 2) : m_rx_md[1];
+			u16 const next_rmd1 = (next_ring_address != ring_address) ? dma_read(next_ring_address | 2) : m_rx_md[1];
+			if (memory_error())
+				return -1;
 
 			// check ownership of the next descriptor
 			if (next_rmd1 & RMD1_OWN)
 			{
 				// update the descriptor
-				m_dma_out_cb(ring_address | 2, m_rx_md[1]);
+				dma_write(ring_address | 2, m_rx_md[1]);
+				if (memory_error())
+					return -1;
 
 				// advance the ring
 				m_rx_ring_pos = next_ring_pos;
@@ -296,8 +306,11 @@ void am7990_device_base::recv_complete_cb(int result)
 
 			LOGMASKED(LOG_RXTX, "receive complete rmd1 0x%04x rmd3 %d\n", m_rx_md[1], result & RMD3_MCNT);
 
-			m_dma_out_cb(ring_address | 2, m_rx_md[1]);
-			m_dma_out_cb(ring_address | 6, (m_rx_md[1] & RMD1_ERR) ? 0 : (result & RMD3_MCNT));
+			m_dma_error = false;
+			dma_write(ring_address | 2, m_rx_md[1]);
+			dma_write(ring_address | 6, (m_rx_md[1] & RMD1_ERR) ? 0 : (result & RMD3_MCNT));
+			if (memory_error())
+				return;
 
 			// advance the ring
 			m_rx_ring_pos = (m_rx_ring_pos + 1) & m_rx_ring_mask;
@@ -320,7 +333,8 @@ void am7990_device_base::transmit_poll(s32 param)
 
 		// read a transmit descriptor
 		u32 const ring_address = (m_tx_ring_base + (m_tx_ring_pos << 3)) & RING_ADDR_MASK;
-		m_tx_md[1] = m_dma_in_cb(ring_address | 2);
+		m_dma_error = false;
+		m_tx_md[1] = dma_read(ring_address | 2);
 
 		// check ownership
 		if (m_tx_md[1] & TMD1_OWN)
@@ -329,14 +343,19 @@ void am7990_device_base::transmit_poll(s32 param)
 			if (!(m_tx_md[1] & TMD1_STP))
 			{
 				// clear ownership
-				m_dma_out_cb(ring_address | 2, m_tx_md[1] & ~TMD1_OWN);
+				dma_write(ring_address | 2, m_tx_md[1] & ~TMD1_OWN);
 
 				// advance the ring
-				m_tx_ring_pos = (m_tx_ring_pos + 1) & m_tx_ring_mask;
+				if (!m_dma_error)
+					m_tx_ring_pos = (m_tx_ring_pos + 1) & m_tx_ring_mask;
 			}
 			else
 				transmit();
 		}
+
+		// the transmitter is off now, but keep polling for when it's restarted
+		if (memory_error())
+			m_transmit_poll->adjust(TX_POLL_PERIOD, 0, TX_POLL_PERIOD);
 	}
 
 	// receive pending loopback data
@@ -371,12 +390,14 @@ void am7990_device_base::transmit()
 	while (true)
 	{
 		// read tmd0 and tmd2
-		m_tx_md[0] = m_dma_in_cb(ring_address | 0);
-		m_tx_md[2] = m_dma_in_cb(ring_address | 4);
+		m_tx_md[0] = dma_read(ring_address | 0);
+		m_tx_md[2] = dma_read(ring_address | 4);
 		m_tx_md[3] = 0;
 
 		u32 const tx_buf_address = (u32(m_tx_md[1] & TMD1_HADR) << 16) | m_tx_md[0];
 		int const tx_buf_length = get_buf_length(m_tx_md[2]);
+		if (m_dma_error)
+			return;
 
 		LOGMASKED(LOG_RXTX, "transmit buffer address 0x%06x length %d%s%s%s\n", tx_buf_address, tx_buf_length,
 			m_tx_md[1] & TMD1_OWN ? " OWN" : "", m_tx_md[1] & TMD1_STP ? " STP" : "", m_tx_md[1] & TMD1_ENP ? " ENP" : "");
@@ -388,10 +409,15 @@ void am7990_device_base::transmit()
 		if (tx_buf_length == 0)
 		{
 			// update the descriptor
-			m_dma_out_cb(ring_address | 2, m_tx_md[1]);
+			dma_write(ring_address | 2, m_tx_md[1]);
+			if (m_dma_error)
+				return;
 
 			// advance the ring
 			m_tx_ring_pos = (m_tx_ring_pos + 1) & m_tx_ring_mask;
+
+			// nothing was sent, so no completion will resume polling
+			m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
 
 			return;
 		}
@@ -402,6 +428,8 @@ void am7990_device_base::transmit()
 
 		// read the data from memory
 		dma_in(tx_buf_address, &buf[length], tx_buf_length);
+		if (m_dma_error)
+			return;
 		length += tx_buf_length;
 
 		// check for end of packet
@@ -412,12 +440,16 @@ void am7990_device_base::transmit()
 			u32 const next_ring_address = (m_tx_ring_base + (next_ring_pos << 3)) & RING_ADDR_MASK;
 
 			// only read the next descriptor if there's more than one in the ring
-			u16 const next_tmd1 = (next_ring_address != ring_address) ? m_dma_in_cb(next_ring_address | 2) : m_tx_md[1];
+			u16 const next_tmd1 = (next_ring_address != ring_address) ? dma_read(next_ring_address | 2) : m_tx_md[1];
+			if (m_dma_error)
+				return;
 
 			if (next_tmd1 & TMD1_OWN)
 			{
 				// update the descriptor
-				m_dma_out_cb(ring_address | 2, m_tx_md[1]);
+				dma_write(ring_address | 2, m_tx_md[1]);
+				if (m_dma_error)
+					return;
 
 				// advance the ring
 				m_tx_ring_pos = next_ring_pos;
@@ -429,7 +461,9 @@ void am7990_device_base::transmit()
 				// buffer error
 				m_tx_md[1] |= TMD1_ERR;
 				m_tx_md[3] |= TMD3_BUFF | TMD3_UFLO;
-				m_dma_out_cb(ring_address | 6, m_tx_md[3]);
+				dma_write(ring_address | 6, m_tx_md[3]);
+				if (m_dma_error)
+					return;
 
 				// turn off the transmitter
 				m_csr[0] &= ~CSR0_TXON;
@@ -496,6 +530,8 @@ void am7990_device_base::send_complete_cb(int result)
 {
 	u32 const ring_address = (m_tx_ring_base + (m_tx_ring_pos << 3)) & RING_ADDR_MASK;
 
+	m_dma_error = false;
+
 	// update tmd3 on error
 	switch (result)
 	{
@@ -506,20 +542,25 @@ void am7990_device_base::send_complete_cb(int result)
 	case -1: // forced collision
 		m_tx_md[1] |= TMD1_ERR;
 		m_tx_md[3] |= TMD3_RTRY;
-		m_dma_out_cb(ring_address | 6, m_tx_md[3]);
+		dma_write(ring_address | 6, m_tx_md[3]);
 		break;
 
 	case 0: // failure to transmit (assume loss of carrier)
 		m_tx_md[1] |= TMD1_ERR;
 		m_tx_md[3] |= TMD3_LCAR;
-		m_dma_out_cb(ring_address | 6, m_tx_md[3]);
+		dma_write(ring_address | 6, m_tx_md[3]);
 		break;
 	}
 
 	LOGMASKED(LOG_RXTX, "transmit complete tmd1 0x%04x tmd3 0x%04x\n", m_tx_md[1], m_tx_md[3]);
 
 	// update the last descriptor
-	m_dma_out_cb(ring_address | 2, m_tx_md[1]);
+	dma_write(ring_address | 2, m_tx_md[1]);
+	if (memory_error())
+	{
+		m_transmit_poll->adjust(TX_POLL_PERIOD, 0, TX_POLL_PERIOD);
+		return;
+	}
 
 	// advance the ring
 	m_tx_ring_pos = (m_tx_ring_pos + 1) & m_tx_ring_mask;
@@ -617,7 +658,7 @@ void am7990_device_base::regs_w(offs_t offset, u16 data)
 			 * HP9000/3xx diagnostic sets INIT and STRT simultaneously.
 			 */
 			// handle STRT
-			if ((data & CSR0_STRT) && !(m_csr[0] & CSR0_STRT))
+			if ((data & CSR0_STRT) && !(m_csr[0] & (CSR0_STRT | CSR0_MERR)))
 			{
 				LOG("START receiver %s transmitter %s\n",
 					(m_mode & MODE_DRX) ? "OFF" : "ON", (m_mode & MODE_DTX) ? "OFF" : "ON");
@@ -639,11 +680,13 @@ void am7990_device_base::regs_w(offs_t offset, u16 data)
 				m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
 			}
 
-			// transmit demand
+			// transmit demand: poll now, unless a packet is being sent; the
+			// poll is off until it completes, and then resumes at once
 			if ((data & CSR0_TDMD) && !(m_csr[0] & CSR0_TDMD))
 			{
 				m_csr[0] |= CSR0_TDMD;
-				m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
+				if (m_transmit_poll->enabled())
+					m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
 			}
 
 			// interrupt enable
@@ -708,8 +751,17 @@ void am7990_device_base::initialize()
 
 	LOG("INITIALIZE initialization block address 0x%08x\n", init_addr);
 
+	m_dma_error = false;
 	for (int i = 0; i < 12; i++)
-		init_block[i] = m_dma_in_cb(init_addr + i * 2);
+		init_block[i] = dma_read(init_addr + i * 2);
+
+	// without the block there's nothing to set up; IDON staying clear is inferred
+	if (memory_error())
+	{
+		m_csr[0] |= CSR0_INIT;
+		m_csr[0] &= ~CSR0_STOP;
+		return;
+	}
 
 	m_mode = init_block[0];
 
@@ -740,12 +792,38 @@ void am7990_device_base::initialize()
 	m_idon = true;
 }
 
+// after a memory error the rest of the operation's accesses don't happen
+u16 am7990_device_base::dma_read(u32 address)
+{
+	return m_dma_error ? 0xffff : m_dma_in_cb(address);
+}
+
+void am7990_device_base::dma_write(u32 address, u16 data, u16 mem_mask)
+{
+	if (!m_dma_error)
+		m_dma_out_cb(address, data, mem_mask);
+}
+
+// "When a Memory Error is detected, the receiver and transmitter are turned off
+// and an interrupt is generated if INEA = 1" (Am7990 Technical Manual, CSR0)
+bool am7990_device_base::memory_error()
+{
+	if (m_dma_error)
+	{
+		LOG("memory error\n");
+		m_csr[0] |= CSR0_ERR | CSR0_MERR | CSR0_INTR;
+		m_csr[0] &= ~(CSR0_TXON | CSR0_RXON);
+		update_interrupts();
+	}
+	return m_dma_error;
+}
+
 void am7990_device_base::dma_in(u32 address, u8 *buf, int length)
 {
 	// odd address start
 	if (address & 1)
 	{
-		u16 const word = m_dma_in_cb(address & ~1);
+		u16 const word = dma_read(address & ~1);
 
 		if (m_csr[3] & CSR3_BSWP)
 			buf[0] = word & 0xff;
@@ -760,7 +838,7 @@ void am7990_device_base::dma_in(u32 address, u8 *buf, int length)
 	// word loop
 	while (length > 1)
 	{
-		u16 const word = m_dma_in_cb(address);
+		u16 const word = dma_read(address);
 
 		if (m_csr[3] & CSR3_BSWP)
 			put_u16be(&buf[0], word);
@@ -775,7 +853,7 @@ void am7990_device_base::dma_in(u32 address, u8 *buf, int length)
 	// trailing byte
 	if (length)
 	{
-		u16 const word = m_dma_in_cb(address);
+		u16 const word = dma_read(address);
 
 		if (m_csr[3] & CSR3_BSWP)
 			buf[0] = word >> 8;
@@ -794,9 +872,9 @@ void am7990_device_base::dma_out(u32 address, u8 *buf, int length)
 	if (address & 1)
 	{
 		if (m_csr[3] & CSR3_BSWP)
-			m_dma_out_cb(address & ~1, buf[0], 0x00ff);
+			dma_write(address & ~1, buf[0], 0x00ff);
 		else
-			m_dma_out_cb(address & ~1, buf[0] << 8, 0xff00);
+			dma_write(address & ~1, buf[0] << 8, 0xff00);
 
 		buf++;
 		address++;
@@ -808,7 +886,7 @@ void am7990_device_base::dma_out(u32 address, u8 *buf, int length)
 	{
 		u16 const word = (m_csr[3] & CSR3_BSWP) ? get_u16be(&buf[0]) : get_u16le(&buf[0]);
 
-		m_dma_out_cb(address, word);
+		dma_write(address, word);
 
 		buf += 2;
 		address += 2;
@@ -819,9 +897,9 @@ void am7990_device_base::dma_out(u32 address, u8 *buf, int length)
 	if (length)
 	{
 		if (m_csr[3] & CSR3_BSWP)
-			m_dma_out_cb(address, buf[0] << 8, 0xff00);
+			dma_write(address, buf[0] << 8, 0xff00);
 		else
-			m_dma_out_cb(address, buf[0], 0x00ff);
+			dma_write(address, buf[0], 0x00ff);
 
 		buf++;
 		address++;

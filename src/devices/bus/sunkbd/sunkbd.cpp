@@ -164,6 +164,7 @@ device_sun_keyboard_port_interface::~device_sun_keyboard_port_interface()
 
 
 #include "hlekbd.h"
+#include "loopback.h"
 
 void default_sun_keyboard_devices(device_slot_interface &device)
 {
@@ -174,4 +175,5 @@ void default_sun_keyboard_devices(device_slot_interface &device)
 	device.option_add("type5gbhle", SUN_TYPE5_GB_HLE_KEYBOARD);
 	device.option_add("type5sehle", SUN_TYPE5_SE_HLE_KEYBOARD);
 	device.option_add("type5jphle", SUN_TYPE5_JP_HLE_KEYBOARD);
+	device.option_add("loopback",   SUN_KEYBOARD_LOOPBACK);
 }

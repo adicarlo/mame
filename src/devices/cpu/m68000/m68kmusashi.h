@@ -272,7 +272,7 @@ protected:
 	u16 m_mmu_sr;
 	u32 m_mmu_sr_040;
 	u32 m_mmu_atc_tag[MMU_ATC_ENTRIES], m_mmu_atc_data[MMU_ATC_ENTRIES];
-	u32 m_mmu_atc_rr;
+	u32 m_mmu_atc_history; // one bit per entry: used since the bits last started over
 	u32 m_mmu_tt0, m_mmu_tt1;
 	u32 m_mmu_itt0, m_mmu_itt1, m_mmu_dtt0, m_mmu_dtt1;
 	u32 m_mmu_acr0, m_mmu_acr1, m_mmu_acr2, m_mmu_acr3;

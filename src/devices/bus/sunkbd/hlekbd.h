@@ -51,6 +51,7 @@ protected:
 	void transmit_byte(uint8_t byte);
 
 	TIMER_CALLBACK_MEMBER(click_off);
+	TIMER_CALLBACK_MEMBER(bell_off);
 
 	required_ioport m_dips;
 
@@ -94,9 +95,11 @@ private:
 	virtual uint8_t ident_byte() = 0;
 
 	emu_timer                       *m_click_timer;
+	emu_timer                       *m_bell_timer;
 	required_device<beep_device>    m_beeper;
 	output_finder<5>                m_leds;
 
+	bool      m_power_on;
 	uint8_t   m_make_count;
 	uint8_t   m_rx_state;
 

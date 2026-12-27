@@ -319,7 +319,7 @@ void luna_68k_state::luna(machine_config &config)
 	m_serial[1]->cts_handler().set(m_sio, FUNC(upd7201_device::ctsb_w));
 
 	AM9513(config, m_stc, XTAL(9'830'000)/2);
-	m_stc->fout_cb().set(m_stc, FUNC(am9513_device::gate1_w)); // assumption based on a common configuration
+	m_stc->set_fout_gate(1); // assumption based on a common configuration
 	m_stc->out1_cb().set_inputline(m_cpu, M68K_IRQ_7);
 	m_stc->out2_cb().set(FUNC(luna_68k_state::level5_w));
 	m_stc->out3_cb().set(FUNC(luna_68k_state::level1_w));

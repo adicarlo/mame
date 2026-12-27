@@ -66,6 +66,8 @@ protected:
 
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
+	virtual void device_pre_save() override;
+	virtual void device_post_load() override;
 
 	TIMER_CALLBACK_MEMBER(update_floppy);
 
@@ -241,6 +243,8 @@ protected:
 	int main_phase;
 
 	live_info cur_live, checkpoint_live;
+	// the drives cur_live and checkpoint_live are on, by number (-1: none), for save states
+	int cur_live_fi, checkpoint_live_fi;
 	devcb_write_line intrq_cb, drq_cb, hdl_cb, mtr0_cb, idx_cb;
 	devcb_read_line ts_cb;
 	devcb_write8 us_cb;
@@ -327,6 +331,7 @@ protected:
 	void seek_continue(floppy_info &fi);
 
 	void read_data_start(floppy_info &fi);
+	bool implied_seek_continue(floppy_info &fi);
 	void read_data_continue(floppy_info &fi);
 
 	void write_data_start(floppy_info &fi);
@@ -447,10 +452,10 @@ protected:
 	void motor_control(int fid, bool start_motor);
 
 private:
-	u8 motorcfg;
-	u8 motor_off_counter;
-	u8 motor_on_counter;
-	int delayed_command;
+	u8 motorcfg = 0;
+	u8 motor_off_counter = 0;
+	u8 motor_on_counter = 0;
+	int delayed_command = 0;
 };
 
 class fdc9266_device : public upd765_family_device {

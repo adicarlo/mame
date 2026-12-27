@@ -405,6 +405,9 @@ protected:
 	void trigger(int id);
 	void gate(int id, int state);
 	void match_pattern(int port);
+	u8 catchers(int port) const;
+	void catch_ones(int port);
+	void clear_catchers(int port, u8 data);
 	void external_port_w(int port, int bit, int state);
 
 	devcb_write_line       m_write_irq;
@@ -430,6 +433,7 @@ protected:
 	u8 m_output[3];
 	u8 m_buffer[3];
 	u8 m_match[3];
+	u8 m_catch[2];      // ones catcher outputs, ports A and B, after the polarity inverters
 
 	// timers
 	emu_timer *m_timer;

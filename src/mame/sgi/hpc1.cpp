@@ -269,7 +269,7 @@ template <unsigned N> void hpc1_device::write_drq(int state)
 
 		if (N == 0 && (m_scsi_ctrl & SCSI_STARTDMA))
 			scsi_dma();
-		else if (N == 1)
+		else if (N == 1 || N == 2)
 			enet_dma();
 	}
 	else
@@ -278,6 +278,7 @@ template <unsigned N> void hpc1_device::write_drq(int state)
 
 template void hpc1_device::write_drq<0>(int state);
 template void hpc1_device::write_drq<1>(int state);
+template void hpc1_device::write_drq<2>(int state);
 
 void hpc1_device::write_int(int state)
 {
@@ -307,7 +308,10 @@ void hpc1_device::write_int(int state)
 		// transmit interrupt
 		if (BIT(m_enet_txs, 16, 3) || (BIT(m_enet_txs, 19) && BIT(m_enet_xbc, 15)))
 		{
-			m_enet_txs &= ~ENET_STXDMA;
+			// the last frame of a chain has stopped dma already: if it's active
+			// then, the host has started another chain since
+			if (!BIT(m_enet_cxbp, 31))
+				m_enet_txs &= ~ENET_STXDMA;
 
 			interrupt = true;
 		}
@@ -348,6 +352,10 @@ void hpc1_device::enet_dma()
 	// transmit
 	while (m_enet_txs & ENET_STXDMA)
 	{
+		// check txrdy
+		if (!BIT(m_drq, 2))
+			break;
+
 		m_enet_xbc = m_gio->read_dword(BIT(m_enet_cxbdp, 0, 30) + 0);
 		m_enet_cxbp = m_gio->read_dword(BIT(m_enet_cxbdp, 0, 30) + 4);
 		m_enet_nxbdp = m_gio->read_dword(BIT(m_enet_cxbdp, 0, 30) + 8);
@@ -501,7 +509,9 @@ void hpc1_device::ctl_w(u32 data)
 {
 	LOGMASKED(LOG_ENET, "ctl_w 0x%08x (%s)\n", data, machine().describe_context());
 
-	// reset
+	// reset stops the transmitter dma, or it would go on when txrdy returns
+	if (data & ENET_RESET)
+		m_enet_txs &= ~ENET_STXDMA;
 	if (m_enet)
 		m_enet->reset_w(!(data & ENET_RESET));
 

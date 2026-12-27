@@ -411,9 +411,7 @@
 
 #include "emu.h"
 
-#include "bus/nscsi/cd.h"
-#include "bus/nscsi/hd.h"
-#include "bus/nscsi/tape.h"
+#include "bus/nscsi/devices.h"
 #include "bus/rs232/rs232.h"
 #include "bus/sunkbd/sunkbd.h"
 #include "bus/sunmouse/sunmouse.h"
@@ -1355,19 +1353,6 @@ void sun4c_state::sbus_irq_w(int state)
 static void sun_floppies(device_slot_interface &device)
 {
 	device.option_add("35hd", FLOPPY_35_HD);
-}
-
-static void sun4_cdrom(device_t *device)
-{
-	downcast<nscsi_cdrom_device &>(*device).set_block_size(512);
-}
-
-static void sun_scsi_devices(device_slot_interface &device)
-{
-	device.option_add("cdrom", NSCSI_CDROM);
-	device.option_add("harddisk", NSCSI_HARDDISK);
-	device.option_add("tape", NSCSI_TAPE);
-	device.set_option_machine_config("cdrom", sun4_cdrom);
 }
 
 void sun4_base_state::sun4_base(machine_config &config)

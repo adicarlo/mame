@@ -26,12 +26,17 @@ protected:
 	// device_t implementation
 	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
 
+	// length of the tape that holds an image of the given length; see the note in tape.cpp
+	virtual u64 tape_capacity(u64 image_size) const;
+
 	// nscsi_full_device implementation
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 	virtual void scsi_command() override;
+	virtual void scsi_abort() override;
 	virtual u8 scsi_get_data(int id, int pos) override;
 	virtual void scsi_put_data(int id, int pos, u8 data) override;
+	virtual attotime scsi_data_command_delay() override { return scsi_command_decode_time(); }
 
 	// command handling
 	void handle_inquiry(const u8 lun);
@@ -62,6 +67,7 @@ protected:
 	bool m_has_tape; // is tape image file available; cached value of m_image->get_file()
 	bool m_tape_changed; // should we report medium changed next time we receive command
 	u32 m_fixed_block_len; // fixed-length block length
+	bool m_variable_mode; // whether the last MODE SELECT block descriptor set block length 0 (variable-length blocks)
 
 	// INQUIRY data
 	const std::string_view manufacturer;
@@ -69,10 +75,9 @@ protected:
 	const std::string_view revision;
 
 	// state for READ and WRITE
-	u32 m_rw_buf_size; // size of read/write buffer
-	std::unique_ptr<u8[]> m_rw_buf; // read/write buffer
+	std::unique_ptr<u8[]> m_rw_buf; // read/write buffer; fixed size, so it can be saved
 	bool m_rw_pending; // should we try to read/write additional blocks
-	u32 m_rw_len; // length of valid data in read/write buffer
+	u32 m_rw_len; // length of valid data in read/write buffer; when reading, length of the block queued as the current DATA IN
 	u32 m_rw_blocks_num; // number of blocks read/written so far
 	u32 m_rw_req_blocks_num; // requested number of blocks to read/write
 	u32 m_rw_req_block_len; // requested block length
@@ -82,6 +87,7 @@ protected:
 	// state for MODE SELECT
 	u8 m_pl_buf[256]; // parameter list buffer
 	u32 m_pl_len; // length of valid data in parameter list buffer
+	bool m_pl_pages; // whether data after the block descriptor is SCSI-2 mode pages (PF bit)
 };
 
 class nscsi_tape_news_device : public nscsi_tape_device

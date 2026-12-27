@@ -177,7 +177,7 @@ void multibus_exos201_device::cpu_mem(address_map &map)
 	map(0xc'0000, 0xc'ffff).noprw(); // user firmware
 
 	// pcs0: 0xe'fc00-0xe'fc7f
-	map(0xe'fc00, 0xe'fc7f).lrw16([this]() { m_net->ca(1); return 0; }, "pcs0_r", [this](u16 data) { m_net->ca(1); }, "pcs0_w");
+	map(0xe'fc00, 0xe'fc7f).lrw16([this]() { m_net->ca(1); m_net->ca(0); return 0; }, "pcs0_r", [this](u16 data) { m_net->ca(1); m_net->ca(0); }, "pcs0_w");
 
 	// pcs1: 0xe'fc80-0xe'fcff
 	map(0xe'fc80, 0xe'fc81).r(FUNC(multibus_exos201_device::u111_r));
@@ -329,14 +329,14 @@ void multibus_exos201_device::interrupt(bool state)
 
 		switch (m_j54->read())
 		{
-		case 0x01: m_bus->int_w<0>(state ? 0 : 1); break;
-		case 0x02: m_bus->int_w<1>(state ? 0 : 1); break;
-		case 0x04: m_bus->int_w<2>(state ? 0 : 1); break;
-		case 0x08: m_bus->int_w<3>(state ? 0 : 1); break;
-		case 0x10: m_bus->int_w<4>(state ? 0 : 1); break;
-		case 0x20: m_bus->int_w<5>(state ? 0 : 1); break;
-		case 0x40: m_bus->int_w<6>(state ? 0 : 1); break;
-		case 0x80: m_bus->int_w<7>(state ? 0 : 1); break;
+		case 0x01: int_w<0>(state ? 0 : 1); break;
+		case 0x02: int_w<1>(state ? 0 : 1); break;
+		case 0x04: int_w<2>(state ? 0 : 1); break;
+		case 0x08: int_w<3>(state ? 0 : 1); break;
+		case 0x10: int_w<4>(state ? 0 : 1); break;
+		case 0x20: int_w<5>(state ? 0 : 1); break;
+		case 0x40: int_w<6>(state ? 0 : 1); break;
+		case 0x80: int_w<7>(state ? 0 : 1); break;
 		}
 
 		m_interrupt = state;

@@ -90,7 +90,18 @@ public:
 
 	// interrupt interface
 	template <unsigned I> auto int_callback() { return m_int_cb[I].bind(); }
-	template <unsigned I> void int_w(int state) { m_int_cb[I](state); }
+
+	// Change one card's request (this is meant for "device_multibus_interface" devices).  The lines are
+	// open collector: a line is low for as long as any card pulls it low.
+	template <unsigned I> void int_w(u8 &card, int state)
+	{
+		if (BIT(card, I) != !state)
+		{
+			card ^= 1U << I;
+			m_int_low[I] += state ? -1 : 1;
+		}
+		m_int_cb[I](m_int_low[I] ? 0 : 1);
+	}
 
 	// XACK/
 	auto xack_cb() { return m_xack_cb.bind(); }
@@ -113,6 +124,7 @@ private:
 	address_space_config const m_pio_config;
 
 	devcb_write_line::array<8> m_int_cb;
+	u8 m_int_low[8]; // how many cards pull each interrupt line low
 	devcb_write_line m_xack_cb;
 };
 
@@ -151,9 +163,10 @@ protected:
 
 	// device_interface implementation
 	virtual void interface_config_complete() override ATTR_COLD;
+	virtual void interface_post_start() override ATTR_COLD;
 
 	// runtime
-	template <unsigned I> void int_w(int state) { m_bus->int_w<I>(state); }
+	template <unsigned I> void int_w(int state) { m_bus->int_w<I>(m_int_out, state); }
 	void int_w(unsigned number, int state);
 
 	void xack_w(int state) { m_bus->xack_w(state); }
@@ -163,6 +176,7 @@ protected:
 
 private:
 	devcb_write_line::array<8> m_int;
+	u8 m_int_out; // the interrupt lines this card pulls low
 };
 
 // device type declaration

@@ -54,6 +54,11 @@ public:
 
 	auto irq() { return m_out_irq_cb.bind(); }
 
+	// The year counter runs 0-99 with no fixed epoch; a system that counts
+	// it from a base year (Sun: 1968) sets that here so the host time loads
+	// as year - epoch.  Unset, the counter gets the two-digit year.
+	void set_epoch(int year) { m_epoch = year; }
+
 	uint8_t read(offs_t offset);
 	void write(offs_t offset, uint8_t data);
 
@@ -63,6 +68,7 @@ protected:
 	virtual void device_reset() override ATTR_COLD;
 
 	// device_rtc_interface overrides
+	virtual bool rtc_feature_y2k() const override { return m_epoch != 0; }
 	virtual void rtc_clock_updated(int year, int month, int day, int day_of_week, int hour, int minute, int second) override;
 
 	// device_nvram_interface overrides
@@ -82,6 +88,7 @@ private:
 	uint8_t m_irq_mask, m_irq_status;
 
 	emu_timer *m_timer;
+	int m_epoch = 0;
 };
 
 DECLARE_DEVICE_TYPE(ICM7170, icm7170_device)

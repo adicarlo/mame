@@ -32,6 +32,9 @@ public:
 	virtual void recv_complete_cb(int result) {}
 
 protected:
+	// true while the device can send and receive at the same time
+	virtual bool full_duplex() const { return false; }
+
 	void cancel_send();
 	void cancel_receive();
 	bool has_net_device() const noexcept { return bool(m_dev); }
@@ -41,6 +44,9 @@ protected:
 	u32 m_bandwidth;
 	// maximum transmission unit, used for device polling time
 	u32 m_mtu;
+	// preamble before a frame and minimum gap after it, in byte times
+	u32 m_preamble;
+	u32 m_frame_gap;
 	int m_intf;
 	bool m_loopback_control;
 
@@ -49,13 +55,25 @@ private:
 	TIMER_CALLBACK_MEMBER(send_complete);
 	TIMER_CALLBACK_MEMBER(recv_complete);
 
-	void start_net_device();
+	attotime wire_time(int bytes) const;
+	attotime wire_delay() const;
+	void start_net_device(attotime const &delay = attotime::zero);
 	void stop_net_device();
+	int deliver_send();
 
 	std::unique_ptr<osd::network_device> m_dev;
 	emu_timer *m_poll_timer;
 	emu_timer *m_send_timer;
 	emu_timer *m_recv_timer;
+	attotime m_wire_free; // end of the gap after the last frame on the wire
+	bool m_sent_last; // that frame was sent, not received
+	bool m_polling;
+
+	// frame on the wire, handed to the host when its last bit has been sent;
+	// a longer one goes to the host at once
+	static constexpr u32 SEND_BUF_SIZE = 2048;
+	std::unique_ptr<u8 []> m_send_buf;
+	u32 m_send_len;
 };
 
 

@@ -4036,6 +4036,8 @@ if BUSES["MULTIBUS"] then
 	files {
 		MAME_DIR .. "src/devices/bus/multibus/multibus.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/multibus.h",
+		MAME_DIR .. "src/devices/bus/multibus/3c400.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/3c400.h",
 		MAME_DIR .. "src/devices/bus/multibus/exos201.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/exos201.h",
 		MAME_DIR .. "src/devices/bus/multibus/dsd5217.cpp",
@@ -4044,10 +4046,20 @@ if BUSES["MULTIBUS"] then
 		MAME_DIR .. "src/devices/bus/multibus/isbc202.h",
 		MAME_DIR .. "src/devices/bus/multibus/isbc8024.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/isbc8024.h",
+		MAME_DIR .. "src/devices/bus/multibus/ci8086.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/ci8086.h",
 		MAME_DIR .. "src/devices/bus/multibus/cpuap.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/cpuap.h",
 		MAME_DIR .. "src/devices/bus/multibus/serad.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/serad.h",
+		MAME_DIR .. "src/devices/bus/multibus/smd2180.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/smd2180.h",
+		MAME_DIR .. "src/devices/bus/multibus/cdoctal.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/cdoctal.h",
+		MAME_DIR .. "src/devices/bus/multibus/sun_ar.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/sun_ar.h",
+		MAME_DIR .. "src/devices/bus/multibus/sun3mb.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/sun3mb.h",
 		MAME_DIR .. "src/devices/bus/multibus/labtam_3232.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/labtam_3232.h",
 		MAME_DIR .. "src/devices/bus/multibus/labtam_vducom.cpp",
@@ -4060,6 +4072,20 @@ if BUSES["MULTIBUS"] then
 		MAME_DIR .. "src/devices/bus/multibus/robotron_k7071.h",
 		MAME_DIR .. "src/devices/bus/multibus/sun1.cpp",
 		MAME_DIR .. "src/devices/bus/multibus/sun1.h",
+		MAME_DIR .. "src/devices/bus/multibus/sun1_color.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/sun1_color.h",
+		MAME_DIR .. "src/devices/bus/multibus/sun1_video.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/sun1_video.h",
+		MAME_DIR .. "src/devices/bus/multibus/sun2_video.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/sun2_video.h",
+		MAME_DIR .. "src/devices/bus/multibus/sun_sc.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/sun_sc.h",
+		MAME_DIR .. "src/devices/bus/multibus/sun_ie.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/sun_ie.h",
+		MAME_DIR .. "src/devices/bus/multibus/tapemaster.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/tapemaster.h",
+		MAME_DIR .. "src/devices/bus/multibus/xylogics.cpp",
+		MAME_DIR .. "src/devices/bus/multibus/xylogics.h",
 	}
 end
 
@@ -4452,6 +4478,8 @@ end
 
 if BUSES["NSCSI"] then
 	files {
+		MAME_DIR .. "src/devices/bus/nscsi/acb4000.cpp",
+		MAME_DIR .. "src/devices/bus/nscsi/acb4000.h",
 		MAME_DIR .. "src/devices/bus/nscsi/acb4070.cpp",
 		MAME_DIR .. "src/devices/bus/nscsi/acb4070.h",
 		MAME_DIR .. "src/devices/bus/nscsi/applecd.cpp",
@@ -4506,6 +4534,12 @@ if BUSES["NSCSI"] then
 		MAME_DIR .. "src/devices/bus/nscsi/sa1403d.h",
 		MAME_DIR .. "src/devices/bus/nscsi/smoc501.cpp",
 		MAME_DIR .. "src/devices/bus/nscsi/smoc501.h",
+		MAME_DIR .. "src/devices/bus/nscsi/sysgen_sc4000.cpp",
+		MAME_DIR .. "src/devices/bus/nscsi/sysgen_sc4000.h",
+		MAME_DIR .. "src/devices/bus/nscsi/mt02.cpp",
+		MAME_DIR .. "src/devices/bus/nscsi/mt02.h",
+		MAME_DIR .. "src/devices/bus/nscsi/sunloop.cpp",
+		MAME_DIR .. "src/devices/bus/nscsi/sunloop.h",
 		MAME_DIR .. "src/devices/bus/nscsi/tape.cpp",
 		MAME_DIR .. "src/devices/bus/nscsi/tape.h",
 	}
@@ -5251,6 +5285,8 @@ end
 
 if (BUSES["QIC02"]~=null) then
 	files {
+		MAME_DIR .. "src/devices/bus/qic02/archive.cpp",
+		MAME_DIR .. "src/devices/bus/qic02/archive.h",
 		MAME_DIR .. "src/devices/bus/qic02/qic02.cpp",
 		MAME_DIR .. "src/devices/bus/qic02/qic02.h",
 	}
@@ -6015,6 +6051,32 @@ end
 
 ---------------------------------------------------
 --
+--@src/devices/bus/sun3e/pbus.h,BUSES["SUN3E"] = true
+---------------------------------------------------
+
+if BUSES["SUN3E"] then
+	files {
+		MAME_DIR .. "src/devices/bus/sun3e/bwtwo.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/bwtwo.h",
+		MAME_DIR .. "src/devices/bus/sun3e/cgeight.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/cgeight.h",
+		MAME_DIR .. "src/devices/bus/sun3e/p4reg.h",
+		MAME_DIR .. "src/devices/bus/sun3e/cards.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/cards.h",
+		MAME_DIR .. "src/devices/bus/sun3e/cgfour.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/cgfour.h",
+		MAME_DIR .. "src/devices/bus/sun3e/cgsix.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/cgsix.h",
+		MAME_DIR .. "src/devices/bus/sun3e/mem.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/mem.h",
+		MAME_DIR .. "src/devices/bus/sun3e/pbus.cpp",
+		MAME_DIR .. "src/devices/bus/sun3e/pbus.h",
+	}
+end
+
+
+---------------------------------------------------
+--
 --@src/devices/bus/sunkbd/sunkbd.h,BUSES["SUNKBD"] = true
 ---------------------------------------------------
 
@@ -6022,6 +6084,8 @@ if BUSES["SUNKBD"] then
 	files {
 		MAME_DIR .. "src/devices/bus/sunkbd/hlekbd.cpp",
 		MAME_DIR .. "src/devices/bus/sunkbd/hlekbd.h",
+		MAME_DIR .. "src/devices/bus/sunkbd/loopback.cpp",
+		MAME_DIR .. "src/devices/bus/sunkbd/loopback.h",
 		MAME_DIR .. "src/devices/bus/sunkbd/sunkbd.cpp",
 		MAME_DIR .. "src/devices/bus/sunkbd/sunkbd.h",
 	}
@@ -6036,8 +6100,27 @@ if BUSES["SUNMOUSE"] then
 	files {
 		MAME_DIR .. "src/devices/bus/sunmouse/hlemouse.cpp",
 		MAME_DIR .. "src/devices/bus/sunmouse/hlemouse.h",
+		MAME_DIR .. "src/devices/bus/sunmouse/loopback.cpp",
+		MAME_DIR .. "src/devices/bus/sunmouse/loopback.h",
 		MAME_DIR .. "src/devices/bus/sunmouse/sunmouse.cpp",
 		MAME_DIR .. "src/devices/bus/sunmouse/sunmouse.h",
+	}
+end
+
+
+---------------------------------------------------
+--
+--@src/devices/bus/sunpar/sunpar.h,BUSES["SUNPAR"] = true
+---------------------------------------------------
+
+if BUSES["SUNPAR"] then
+	files {
+		MAME_DIR .. "src/devices/bus/sunpar/kbd.cpp",
+		MAME_DIR .. "src/devices/bus/sunpar/kbd.h",
+		MAME_DIR .. "src/devices/bus/sunpar/mouse.cpp",
+		MAME_DIR .. "src/devices/bus/sunpar/mouse.h",
+		MAME_DIR .. "src/devices/bus/sunpar/sunpar.cpp",
+		MAME_DIR .. "src/devices/bus/sunpar/sunpar.h",
 	}
 end
 
@@ -6757,6 +6840,24 @@ if BUSES["VME"] then
 		MAME_DIR .. "src/devices/bus/vme/mzr8300.h",
 		MAME_DIR .. "src/devices/bus/vme/smvme2000.cpp",
 		MAME_DIR .. "src/devices/bus/vme/smvme2000.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_alm2.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_alm2.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_cg.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_cg.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_mbadapt.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_mbadapt.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_se.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_se.h",
+		MAME_DIR .. "src/devices/bus/vme/sun2_mem.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun2_mem.h",
+		MAME_DIR .. "src/devices/bus/vme/sun3_mem.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun3_mem.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_sc.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_sc.h",
+		MAME_DIR .. "src/devices/bus/vme/sun_si.cpp",
+		MAME_DIR .. "src/devices/bus/vme/sun_si.h",
+		MAME_DIR .. "src/devices/bus/vme/xylogics7053.cpp",
+		MAME_DIR .. "src/devices/bus/vme/xylogics7053.h",
 		MAME_DIR .. "src/devices/bus/vme/sys68k_cpu1.cpp",
 		MAME_DIR .. "src/devices/bus/vme/sys68k_cpu1.h",
 		MAME_DIR .. "src/devices/bus/vme/sys68k_cpu20.cpp",

@@ -988,6 +988,7 @@ hle_device_base::hle_device_base(
 	, device_matrix_keyboard_interface(mconfig, *this, "ROW0", "ROW1", "ROW2", "ROW3", "ROW4", "ROW5", "ROW6", "ROW7")
 	, m_dips(*this, "DIP")
 	, m_click_timer(nullptr)
+	, m_bell_timer(nullptr)
 	, m_beeper(*this, "beeper")
 	, m_leds(*this, "led%u", 0U)
 	, m_make_count(0U)
@@ -1027,7 +1028,9 @@ void hle_device_base::input_txd(int state)
 void hle_device_base::device_add_mconfig(machine_config &config)
 {
 	SPEAKER(config, "bell").front_center();
-	BEEP(config, m_beeper, ATTOSECONDS_TO_HZ(480 * ATTOSECONDS_PER_MICROSECOND)).add_route(ALL_OUTPUTS, "bell", 1.0);
+	// a full-scale square wave is far louder than the keyboard's small
+	// speaker beside the other sounds a system makes; about -14 dB
+	BEEP(config, m_beeper, ATTOSECONDS_TO_HZ(480 * ATTOSECONDS_PER_MICROSECOND)).add_route(ALL_OUTPUTS, "bell", 0.2);
 }
 
 
@@ -1040,6 +1043,8 @@ void hle_device_base::device_add_mconfig(machine_config &config)
 void hle_device_base::device_start()
 {
 	m_click_timer = timer_alloc(FUNC(hle_device_base::click_off), this);
+	m_bell_timer = timer_alloc(FUNC(hle_device_base::bell_off), this);
+	m_power_on = true;
 
 	save_item(NAME(m_make_count));
 	save_item(NAME(m_rx_state));
@@ -1079,8 +1084,19 @@ void hle_device_base::device_reset()
 	m_leds[LED_CAPS] = 0;
 	m_leds[LED_KANA] = 0;
 
-	// no beep
+	// no click; the self-test beep sounds at power-on only, not on a host
+	// reset command or a soft reset: a YouTube video of a 3/60 powering on
+	// has one ~2075 Hz tone of about 0.7 s and no beep at the PROM's or
+	// kernel's keyboard reset
 	m_click_timer->reset();
+	m_bell_timer->reset();
+	if (m_power_on)
+	{
+		m_power_on = false;
+		m_beeper_state |= uint8_t(BEEPER_BELL);
+		m_bell_timer->adjust(attotime::from_msec(700));
+	}
+	m_beeper->set_state(m_beeper_state ? 1 : 0);
 
 	// kick the base
 	reset_key_state();
@@ -1097,6 +1113,12 @@ void hle_device_base::device_reset()
 /*--------------------------------------------------
     click_off - turn the clicker off
 --------------------------------------------------*/
+
+TIMER_CALLBACK_MEMBER(hle_device_base::bell_off)
+{
+	m_beeper_state &= ~uint8_t(BEEPER_BELL);
+	m_beeper->set_state(m_beeper_state ? 1 : 0);
+}
 
 TIMER_CALLBACK_MEMBER(hle_device_base::click_off)
 {
@@ -1219,12 +1241,14 @@ void hle_device_base::received_byte(uint8_t byte)
 			break;
 
 		case COMMAND_BELL_ON:
+			m_bell_timer->reset();
 			m_beeper_state |= uint8_t(BEEPER_BELL);
 			m_beeper->set_state(m_beeper_state ? 1 : 0);
 			m_rx_state = RX_IDLE;
 			break;
 
 		case COMMAND_BELL_OFF:
+			m_bell_timer->reset();
 			m_beeper_state &= ~uint8_t(BEEPER_BELL);
 			m_beeper->set_state(m_beeper_state ? 1 : 0);
 			m_rx_state = RX_IDLE;

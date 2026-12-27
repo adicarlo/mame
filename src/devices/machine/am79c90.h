@@ -15,6 +15,10 @@ public:
 	auto dma_in() { return m_dma_in_cb.bind(); }
 	auto dma_out() { return m_dma_out_cb.bind(); }
 
+	// call this from a DMA callback when nothing answers at the address (no
+	// READY in 25.6 us)
+	void bus_error() { m_dma_error = true; }
+
 	u16 regs_r(address_space &space, offs_t offset);
 	void regs_w(offs_t offset, u16 data);
 
@@ -41,6 +45,9 @@ protected:
 	void transmit();
 	bool address_filter(u8 *buf);
 
+	u16 dma_read(u32 address);
+	void dma_write(u32 address, u16 data, u16 mem_mask = 0xffff);
+	bool memory_error();
 	void dma_in(u32 address, u8 *buf, int length);
 	void dma_out(u32 address, u8 *buf, int length);
 
@@ -167,6 +174,7 @@ private:
 	emu_timer *m_transmit_poll;
 	int m_intr_out_state;
 	bool m_idon;
+	bool m_dma_error; // set by the DMA callbacks, for the operation in progress
 
 	// internal loopback buffer
 	u8 m_lb_buf[36];

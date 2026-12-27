@@ -1,0 +1,142 @@
+<?xml version="1.0"?>
+<!--
+license:CC0-1.0
+
+Sun-2, Sun-3 and Sun-3x workstations: the picture, and beside it the CPU
+board's eight diagnostic LEDs, labelled by register bit, with the keyboard's
+LEDs below them if it has any (Type 4 and 5).  A lit LED is a large bright
+disk, an unlit one a small dark ring.
+-->
+<mamelayout version="2">
+	<element name="strip"><rect><color red="0.09" green="0.09" blue="0.09" /></rect></element>
+	<element name="cpu"><text string="CPU" align="1"><color red="0.85" green="0.85" blue="0.85" /></text></element>
+
+	<element name="led" defstate="0">
+		<rect><bounds x="0" y="0" width="140" height="40" /><color alpha="0" /></rect>
+		<disk state="0"><bounds x="8" y="8" width="24" height="24" /><color red="0.45" green="0.45" blue="0.45" /></disk>
+		<disk state="0"><bounds x="11" y="11" width="18" height="18" /><color red="0.09" green="0.09" blue="0.09" /></disk>
+		<disk state="1"><bounds x="3" y="3" width="34" height="34" /><color red="1.0" green="0.86" blue="0.6" /></disk>
+	</element>
+	<repeat count="8">
+		<param name="n" start="0" increment="1" />
+		<element name="bit~n~"><text string="~n~" align="1"><bounds x="0" y="6" width="94" height="28" /><color red="0.85" green="0.85" blue="0.85" /></text><rect><bounds x="0" y="0" width="94" height="40" /><color alpha="0" /></rect></element>
+	</repeat>
+
+	<!-- the default state draws nothing: the keyboard isn't there -->
+	<element name="keyboard" defstate="2">
+		<text string="Keyboard" align="1" state="0"><color red="0.85" green="0.85" blue="0.85" /></text>
+		<text string="Keyboard" align="1" state="1"><color red="0.85" green="0.85" blue="0.85" /></text>
+	</element>
+	<element name="caps" defstate="2">
+		<rect state="0"><bounds x="0" y="0" width="140" height="40" /><color alpha="0" /></rect>
+		<rect state="1"><bounds x="0" y="0" width="140" height="40" /><color alpha="0" /></rect>
+		<disk state="0"><bounds x="8" y="8" width="24" height="24" /><color red="0.45" green="0.45" blue="0.45" /></disk>
+		<disk state="0"><bounds x="11" y="11" width="18" height="18" /><color red="0.09" green="0.09" blue="0.09" /></disk>
+		<disk state="1"><bounds x="3" y="3" width="34" height="34" /><color red="1.0" green="0.86" blue="0.6" /></disk>
+		<text string="Caps" align="1" state="0"><bounds x="46" y="6" width="94" height="28" /><color red="0.85" green="0.85" blue="0.85" /></text>
+		<text string="Caps" align="1" state="1"><bounds x="46" y="6" width="94" height="28" /><color red="0.85" green="0.85" blue="0.85" /></text>
+	</element>
+	<element name="compose" defstate="2">
+		<rect state="0"><bounds x="0" y="0" width="140" height="40" /><color alpha="0" /></rect>
+		<rect state="1"><bounds x="0" y="0" width="140" height="40" /><color alpha="0" /></rect>
+		<disk state="0"><bounds x="8" y="8" width="24" height="24" /><color red="0.45" green="0.45" blue="0.45" /></disk>
+		<disk state="0"><bounds x="11" y="11" width="18" height="18" /><color red="0.09" green="0.09" blue="0.09" /></disk>
+		<disk state="1"><bounds x="3" y="3" width="34" height="34" /><color red="1.0" green="0.86" blue="0.6" /></disk>
+		<text string="Compose" align="1" state="0"><bounds x="46" y="6" width="94" height="28" /><color red="0.85" green="0.85" blue="0.85" /></text>
+		<text string="Compose" align="1" state="1"><bounds x="46" y="6" width="94" height="28" /><color red="0.85" green="0.85" blue="0.85" /></text>
+	</element>
+	<element name="scroll" defstate="2">
+		<rect state="0"><bounds x="0" y="0" width="140" height="40" /><color alpha="0" /></rect>
+		<rect state="1"><bounds x="0" y="0" width="140" height="40" /><color alpha="0" /></rect>
+		<disk state="0"><bounds x="8" y="8" width="24" height="24" /><color red="0.45" green="0.45" blue="0.45" /></disk>
+		<disk state="0"><bounds x="11" y="11" width="18" height="18" /><color red="0.09" green="0.09" blue="0.09" /></disk>
+		<disk state="1"><bounds x="3" y="3" width="34" height="34" /><color red="1.0" green="0.86" blue="0.6" /></disk>
+		<text string="Scroll" align="1" state="0"><bounds x="46" y="6" width="94" height="28" /><color red="0.85" green="0.85" blue="0.85" /></text>
+		<text string="Scroll" align="1" state="1"><bounds x="46" y="6" width="94" height="28" /><color red="0.85" green="0.85" blue="0.85" /></text>
+	</element>
+	<element name="num" defstate="2">
+		<rect state="0"><bounds x="0" y="0" width="140" height="40" /><color alpha="0" /></rect>
+		<rect state="1"><bounds x="0" y="0" width="140" height="40" /><color alpha="0" /></rect>
+		<disk state="0"><bounds x="8" y="8" width="24" height="24" /><color red="0.45" green="0.45" blue="0.45" /></disk>
+		<disk state="0"><bounds x="11" y="11" width="18" height="18" /><color red="0.09" green="0.09" blue="0.09" /></disk>
+		<disk state="1"><bounds x="3" y="3" width="34" height="34" /><color red="1.0" green="0.86" blue="0.6" /></disk>
+		<text string="Num" align="1" state="0"><bounds x="46" y="6" width="94" height="28" /><color red="0.85" green="0.85" blue="0.85" /></text>
+		<text string="Num" align="1" state="1"><bounds x="46" y="6" width="94" height="28" /><color red="0.85" green="0.85" blue="0.85" /></text>
+	</element>
+
+	<!--
+	Bit 0 is on top on deskside machines and on the left on desktop ones; the
+	3/60 is the other way round (PROM User's Manual 800-1736-10, note before
+	the Sun-3 self-tests; Field Engineer Handbook 800-4247-02).  The Sun-2 is
+	taken to be like most Sun-3s: no document found says.
+	-->
+	<group name="bit0first">
+		<repeat count="8">
+			<param name="bit" start="0" increment="1" />
+			<param name="y" start="0" increment="44" />
+			<element name="led~bit~" ref="led"><bounds x="0" y="~y~" width="140" height="40" /></element>
+			<element ref="bit~bit~"><bounds x="46" y="~y~" width="94" height="40" /></element>
+		</repeat>
+	</group>
+	<group name="bit7first">
+		<repeat count="8">
+			<param name="bit" start="7" increment="-1" />
+			<param name="y" start="0" increment="44" />
+			<element name="led~bit~" ref="led"><bounds x="0" y="~y~" width="140" height="40" /></element>
+			<element ref="bit~bit~"><bounds x="46" y="~y~" width="94" height="40" /></element>
+		</repeat>
+	</group>
+
+	<group name="cpu_sun2_50"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_460"><group ref="bit0first" /></group>
+	<group name="cpu_sun2_120"><group ref="bit0first" /></group>
+	<group name="cpu_sun2_130"><group ref="bit0first" /></group>
+	<group name="cpu_sun2_160"><group ref="bit0first" /></group>
+	<group name="cpu_sun2_170"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_50"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_75"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_110"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_140"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_150"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_160"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_260"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_e"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_80"><group ref="bit0first" /></group>
+	<group name="cpu_sun3_60"><group ref="bit7first" /></group>
+
+	<!-- in the order they have above the Type 4's keypad; the heading follows
+	     an LED only to know whether the keyboard is there -->
+	<group name="keyboard">
+		<element name="~port~:~kbd~:led3" ref="keyboard"><bounds x="3" y="0" width="137" height="28" /></element>
+		<element name="~port~:~kbd~:led3" ref="caps"><bounds x="0" y="36" width="140" height="40" /></element>
+		<element name="~port~:~kbd~:led1" ref="compose"><bounds x="0" y="80" width="140" height="40" /></element>
+		<element name="~port~:~kbd~:led2" ref="scroll"><bounds x="0" y="124" width="140" height="40" /></element>
+		<element name="~port~:~kbd~:led0" ref="num"><bounds x="0" y="168" width="140" height="40" /></element>
+	</group>
+
+	<group name="keyboards">
+		<param name="kbd" value="type4hle" />
+		<group ref="keyboard"><bounds x="0" y="0" width="140" height="208" /></group>
+		<param name="kbd" value="type5hle" />
+		<group ref="keyboard"><bounds x="0" y="0" width="140" height="208" /></group>
+		<param name="kbd" value="type5gbhle" />
+		<group ref="keyboard"><bounds x="0" y="0" width="140" height="208" /></group>
+		<param name="kbd" value="type5sehle" />
+		<group ref="keyboard"><bounds x="0" y="0" width="140" height="208" /></group>
+		<param name="kbd" value="type5jphle" />
+		<group ref="keyboard"><bounds x="0" y="0" width="140" height="208" /></group>
+	</group>
+
+	<view name="Screen and LEDs">
+		<!-- the screen ends at x = 0, so the column beside it needn't know its width -->
+		<screen index="0"><bounds x="-~scr0width~" y="0" width="~scr0width~" height="~scr0height~" /></screen>
+		<element ref="strip"><bounds x="0" y="0" width="160" height="~scr0height~" /></element>
+		<element ref="cpu"><bounds x="13" y="24" width="137" height="28" /></element>
+		<group ref="cpu_~deviceshortname~"><bounds x="10" y="60" width="140" height="348" /></group>
+		<param name="port" value="keyboard" />
+		<group ref="keyboards"><bounds x="10" y="450" width="140" height="208" /></group>
+		<!-- the 2/120's is on the video board -->
+		<param name="port" value="slot6:video:keyboard" />
+		<group ref="keyboards"><bounds x="10" y="450" width="140" height="208" /></group>
+	</view>
+</mamelayout>

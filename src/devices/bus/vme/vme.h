@@ -84,6 +84,10 @@ public:
 
 	// configuration
 	auto berr() { return m_berr.bind(); }
+	// The bus timer: no slave answered a cycle.  Fires just before the /BERR
+	// it causes, for hosts whose bus timer reports apart from a slave's
+	// /BERR (Sun-3: bus error register TIMEOUT vs. VMEBERR).
+	auto bto() { return m_bto.bind(); }
 	template <unsigned I> auto irq() { return m_irq[I - 1].bind(); }
 
 	// runtime
@@ -113,6 +117,7 @@ private:
 
 	devcb_write_line::array<7> m_irq;
 	devcb_write_line m_berr;
+	devcb_write_line m_bto;
 
 	u8 m_irq_count[7];
 	bool m_iack;

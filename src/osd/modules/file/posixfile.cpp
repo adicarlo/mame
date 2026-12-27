@@ -407,6 +407,15 @@ std::error_condition osd_get_full_path(std::string &dst, std::string const &path
 {
 	try
 	{
+		// socket., domain. and pty names are not files: keep them as given,
+		// or osd_file::open won't recognise them when they're opened again
+		// (e.g. an image reloaded after a hard reset)
+		if (posix_check_socket_path(path) || posix_check_domain_path(path) || posix_check_ptty_path(path))
+		{
+			dst = path;
+			return std::error_condition();
+		}
+
 #if defined(_WIN32)
 		std::vector<char> path_buffer(MAX_PATH);
 		if (::_fullpath(&path_buffer[0], path.c_str(), MAX_PATH))

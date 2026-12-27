@@ -679,14 +679,14 @@ void multibus_dsd5217_device::interrupt(bool state)
 
 		switch (m_w10->read())
 		{
-		case 0xfe: m_bus->int_w<0>(state ? 0 : 1); break;
-		case 0xfd: m_bus->int_w<1>(state ? 0 : 1); break;
-		case 0xfb: m_bus->int_w<2>(state ? 0 : 1); break;
-		case 0xf7: m_bus->int_w<3>(state ? 0 : 1); break;
-		case 0xef: m_bus->int_w<4>(state ? 0 : 1); break;
-		case 0xdf: m_bus->int_w<5>(state ? 0 : 1); break;
-		case 0xbf: m_bus->int_w<6>(state ? 0 : 1); break;
-		case 0x7f: m_bus->int_w<7>(state ? 0 : 1); break;
+		case 0xfe: int_w<0>(state ? 0 : 1); break;
+		case 0xfd: int_w<1>(state ? 0 : 1); break;
+		case 0xfb: int_w<2>(state ? 0 : 1); break;
+		case 0xf7: int_w<3>(state ? 0 : 1); break;
+		case 0xef: int_w<4>(state ? 0 : 1); break;
+		case 0xdf: int_w<5>(state ? 0 : 1); break;
+		case 0xbf: int_w<6>(state ? 0 : 1); break;
+		case 0x7f: int_w<7>(state ? 0 : 1); break;
 		}
 
 		m_interrupt = state;

@@ -47,6 +47,9 @@ public:
 	std::error_condition get_inquiry_data(std::vector<uint8_t> &data) const;
 	std::error_condition get_cis_data(std::vector<uint8_t> &data) const;
 	std::error_condition get_disk_key_data(std::vector<uint8_t> &data) const;
+	std::error_condition get_defect_data(std::vector<uint8_t> &data) const;
+	std::error_condition get_grown_defect_data(std::vector<uint8_t> &data) const;
+	std::error_condition set_grown_defect_data(const std::vector<uint8_t> &data);
 
 private:
 	chd_file *                  chd;        // CHD file

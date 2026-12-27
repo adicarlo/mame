@@ -322,6 +322,20 @@ void sun1_mmu_device::write_data(offs_t logical, u16 data, u16 mem_mask)
 	mmu_write(logical, data, mem_mask);
 }
 
+u16 sun1_mmu_device::cpu_read(unsigned fc, offs_t logical, u16 mem_mask)
+{
+	m_super = BIT(fc, 2);
+
+	return (BIT(fc, 0, 2) == 2) ? mmu_read<true>(logical, mem_mask) : mmu_read<false>(logical, mem_mask);
+}
+
+void sun1_mmu_device::cpu_write(unsigned fc, offs_t logical, u16 data, u16 mem_mask)
+{
+	m_super = BIT(fc, 2);
+
+	mmu_write(logical, data, mem_mask);
+}
+
 u16 sun1_mmu_device::read_cpu(offs_t logical, u16 mem_mask)
 {
 	return m_cpu_spc.read_word(logical, mem_mask);

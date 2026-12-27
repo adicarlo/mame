@@ -6,6 +6,7 @@
 
 #include "multibyte.h"
 
+#include <algorithm>
 #include <cmath>
 
 #define LOG_COMMAND     (1U << 1)
@@ -24,7 +25,7 @@ nscsi_harddisk_device::nscsi_harddisk_device(const machine_config &mconfig, cons
 }
 
 nscsi_harddisk_device::nscsi_harddisk_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock) :
-	nscsi_full_device(mconfig, type, tag, owner, clock), image(*this, "image"), lba(0), cur_lba(0), blocks(0), bytes_per_sector(0)
+	nscsi_full_device(mconfig, type, tag, owner, clock), image(*this, "image"), lba(0), cur_lba(0), blocks(0), bytes_per_sector(0), m_format_header{}, m_primary_format(DEFECT_BFI)
 {
 	m_default_model_name =
 		" SEAGATE"
@@ -45,6 +46,9 @@ void nscsi_harddisk_device::device_start()
 	save_item(NAME(cur_lba));
 	save_item(NAME(blocks));
 	save_item(NAME(bytes_per_sector));
+	save_item(NAME(m_format_header));
+	m_defect_buf.resize(0xffff);
+	save_item(NAME(m_defect_buf));
 }
 
 void nscsi_harddisk_device::device_reset()
@@ -57,6 +61,7 @@ void nscsi_harddisk_device::device_reset()
 		const auto &hdinfo = image->get_info();
 		bytes_per_sector = hdinfo.sectorbytes;
 		image->get_inquiry_data(m_inquiry_data);
+		load_defect_data();
 	}
 	cur_lba = -1;
 	m_last_cylinder = -1;
@@ -113,29 +118,30 @@ attotime nscsi_harddisk_device::seek_time(uint32_t lba)
 	return attotime::from_usec(us);
 }
 
-// Command execution delay.  Inert (returns the base zero delay) until a driver
-// calls set_seek_timing(); then the generic SCSI READ/WRITE/SEEK opcodes (6- and
-// 10-byte) are billed a cylinder-aware seek.  Subclasses with their own command
+// Command execution delay: the controller's command decode time, plus, once a
+// driver calls set_seek_timing(), a cylinder-aware seek for the generic SCSI
+// READ/WRITE/SEEK opcodes (6- and 10-byte).  Subclasses with their own command
 // set override this and call seek_time() for the relevant opcodes.
 attotime nscsi_harddisk_device::scsi_data_command_delay()
 {
+	attotime const decode = scsi_command_decode_time();
 	if (!m_seek_model)
-		return attotime::zero;
+		return decode;
 
 	switch (m_scsi_cmdbuf[0])
 	{
 	case 0x08: // READ (6)
 	case 0x0a: // WRITE (6)
 	case 0x0b: // SEEK (6)
-		return seek_time(get_u24be(&m_scsi_cmdbuf[1]) & 0x1fffff);
+		return decode + seek_time(get_u24be(&m_scsi_cmdbuf[1]) & 0x1fffff);
 
 	case 0x28: // READ (10)
 	case 0x2a: // WRITE (10)
 	case 0x2b: // SEEK (10)
-		return seek_time(get_u32be(&m_scsi_cmdbuf[2]));
+		return decode + seek_time(get_u32be(&m_scsi_cmdbuf[2]));
 
 	default:
-		return attotime::zero;
+		return decode;
 	}
 }
 
@@ -147,7 +153,11 @@ void nscsi_harddisk_device::device_add_mconfig(machine_config &config)
 uint8_t nscsi_harddisk_device::scsi_get_data(int id, int pos)
 {
 	uint8_t data = 0;
-	if(id != 2)
+	if(id == BUF_DEFECT_LIST)
+	{
+		data = m_defect_buf[pos];
+	}
+	else if(id != 2)
 	{
 		data = nscsi_full_device::scsi_get_data(id, pos);
 	} else {
@@ -168,6 +178,23 @@ uint8_t nscsi_harddisk_device::scsi_get_data(int id, int pos)
 void nscsi_harddisk_device::scsi_put_data(int id, int pos, uint8_t data)
 {
 	LOGMASKED(LOG_DATA, "nscsi_hd: scsi_put_data, id:%d pos:%d data:%02x %c\n", id, pos, data, data >= 0x20 && data < 0x7f ? (char)data : ' ');
+	if(id == BUF_DEFECT_HEADER) {
+		m_format_header[pos] = data;
+		if(pos == sizeof(m_format_header) - 1) {
+			const uint16_t length = get_u16be(&m_format_header[2]);
+			if(length)
+				scsi_data_out(BUF_DEFECT_LIST, length);
+			else
+				defect_list_received();
+		}
+		return;
+	}
+	if(id == BUF_DEFECT_LIST) {
+		m_defect_buf[pos] = data;
+		if(pos == get_u16be(&m_format_header[2]) - 1)
+			defect_list_received();
+		return;
+	}
 	if(id != 2) {
 		nscsi_full_device::scsi_put_data(id, pos, data);
 		return;
@@ -179,6 +206,152 @@ void nscsi_harddisk_device::scsi_put_data(int id, int pos, uint8_t data)
 	if(offset == bytes_per_sector-1) {
 		if(!image->write(cur_lba, block))
 			LOG("HD WRITE ERROR !\n");
+	}
+}
+
+// The image keeps a defect list as the drive's reply to READ DEFECT DATA (10):
+// a header, then eight bytes for each defect.
+bool nscsi_harddisk_device::parse_defect_data(const std::vector<uint8_t> &data, defect_list &list, uint8_t &format) const
+{
+	const size_t size = data.size();
+	if(size < 4 || (size - 4) % 8 || get_u16be(&data[2]) != size - 4)
+		return false;
+	const uint8_t f = data[1] & 0x07;
+	if(f != DEFECT_BFI && f != DEFECT_SECTOR)
+		return false;
+
+	format = f;
+	for(size_t i = 4; i < size; i += 8)
+		list.push_back(get_u64be(&data[i]));
+	std::sort(list.begin(), list.end());
+	return true;
+}
+
+void nscsi_harddisk_device::load_defect_data()
+{
+	std::vector<uint8_t> data;
+	m_primary_defects.clear();
+	if(!image->get_defect_data(data) && !parse_defect_data(data, m_primary_defects, m_primary_format))
+		logerror("the image's factory defect list is malformed, ignored\n");
+
+	uint8_t format = DEFECT_BFI;
+	m_grown_defects.clear();
+	if(!image->get_grown_defect_data(data) && !parse_defect_data(data, m_grown_defects, format))
+		logerror("the image's grown defect list is malformed, ignored\n");
+	for(uint64_t &defect : m_grown_defects)
+		defect = convert_defect(defect, format, DEFECT_BFI);
+}
+
+// The image doesn't say where the sectors lie on a track.  This takes them as
+// following each other from the index without gaps, which a real drive's don't.
+uint64_t nscsi_harddisk_device::convert_defect(uint64_t defect, uint8_t from, uint8_t to) const
+{
+	const uint64_t position = defect & 0xffffffff;
+	if(from == to || position == 0xffffffff) // all ones is the whole track
+		return defect;
+
+	const auto &info = image->get_info();
+	const uint64_t converted = (to == DEFECT_SECTOR)
+			? std::min<uint64_t>(position / info.sectorbytes, info.sectors - 1)
+			: std::min<uint64_t>(position * info.sectorbytes, 0xfffffffe);
+	return (defect & ~uint64_t(0xffffffff)) | converted;
+}
+
+// Add the defects the initiator sent to a grown list.  False if they can't be
+// taken; the initiator has been told why.
+bool nscsi_harddisk_device::add_defects(defect_list &grown, uint8_t format, uint32_t length)
+{
+	const uint32_t size = (format == DEFECT_BLOCK) ? 4 : 8;
+	if(length && ((format != DEFECT_BLOCK && format != DEFECT_BFI && format != DEFECT_SECTOR) || length % size)) {
+		report_bad_pl_field();
+		return false;
+	}
+
+	const auto &info = image->get_info();
+	const uint32_t total = info.cylinders * info.heads * info.sectors;
+	for(uint32_t i = 0; i < length; i += size) {
+		uint64_t defect;
+		if(format == DEFECT_BLOCK) {
+			const uint32_t address = get_u32be(&m_defect_buf[i]);
+			if(address >= total) {
+				report_condition(SK_ILLEGAL_REQUEST, SKC_LOGICAL_BLOCK_ADDRESS_OUT_OF_RANGE);
+				return false;
+			}
+			const uint32_t track = address / info.sectors;
+			defect = (uint64_t(track / info.heads) << 40) | (uint64_t(track % info.heads) << 32) | (address % info.sectors);
+			defect = convert_defect(defect, DEFECT_SECTOR, DEFECT_BFI);
+		} else {
+			// an initiator may send back what it read from the factory
+			// list; that isn't part of the grown one
+			defect = get_u64be(&m_defect_buf[i]);
+			if(std::binary_search(m_primary_defects.begin(), m_primary_defects.end(), convert_defect(defect, format, m_primary_format)))
+				continue;
+			defect = convert_defect(defect, format, DEFECT_BFI);
+		}
+		grown.push_back(defect);
+	}
+	std::sort(grown.begin(), grown.end());
+	grown.erase(std::unique(grown.begin(), grown.end()), grown.end());
+
+	// both lists together must fit READ DEFECT DATA's 16-bit length
+	if(m_primary_defects.size() + grown.size() > 0xffff / 8) {
+		report_condition(SK_MEDIUM_ERROR, SKC_NO_DEFECT_SPARE_LOCATION_AVAILABLE);
+		return false;
+	}
+	return true;
+}
+
+void nscsi_harddisk_device::save_grown_defects(defect_list &&grown)
+{
+	if(grown == m_grown_defects)
+		return;
+	m_grown_defects = std::move(grown);
+
+	std::vector<uint8_t> data(4 + m_grown_defects.size() * 8);
+	data[1] = 0x08 | DEFECT_BFI;
+	put_u16be(&data[2], m_grown_defects.size() * 8);
+	for(size_t i = 0; i < m_grown_defects.size(); i++)
+		put_u64be(&data[4 + i * 8], m_grown_defects[i]);
+	if(image->set_grown_defect_data(data))
+		logerror("the image can't keep the grown defect list, it lasts until the next reset\n");
+}
+
+// The parameter list of FORMAT UNIT or REASSIGN BLOCKS is in, or there is none
+void nscsi_harddisk_device::defect_list_received()
+{
+	if(m_scsi_cmdbuf[0] == SC_REASSIGN_BLOCKS) {
+		// The blocks stay where they are in the image and keep their data
+		defect_list grown = m_grown_defects;
+		if(add_defects(grown, DEFECT_BLOCK, get_u16be(&m_format_header[2]))) {
+			save_grown_defects(std::move(grown));
+			scsi_status_complete(SS_GOOD);
+		}
+		return;
+	}
+
+	// The grown list is kept only with FmtData set and CmpLst clear
+	const uint8_t options = m_scsi_cmdbuf[1];
+	defect_list grown;
+	if((options & 0x18) == 0x10)
+		grown = m_grown_defects;
+	if((options & 0x10) && !add_defects(grown, options & 0x07, get_u16be(&m_format_header[2])))
+		return;
+	save_grown_defects(std::move(grown));
+	format_unit();
+	scsi_status_complete(SS_GOOD);
+}
+
+// What the blocks hold after a format is up to the drive; here it is zeros.
+void nscsi_harddisk_device::format_unit()
+{
+	const auto &info = image->get_info();
+	const std::vector<uint8_t> zeros(info.sectorbytes, 0);
+	const uint32_t total = info.cylinders * info.heads * info.sectors;
+	for(uint32_t i = 0; i < total; i++) {
+		if(!image->write(i, zeros.data())) {
+			LOG("HD WRITE ERROR !\n");
+			break;
+		}
 	}
 }
 
@@ -577,6 +750,60 @@ void nscsi_harddisk_device::scsi_command()
 		break;
 	}
 
+	case SC_READ_DEFECT_DATA_10: {
+		LOG("command READ DEFECT DATA:%s%s format %d\n",
+				(m_scsi_cmdbuf[2] & 0x10) ? " P-LIST" : "",
+				(m_scsi_cmdbuf[2] & 0x08) ? " G-LIST" : "",
+				m_scsi_cmdbuf[2] & 0x07);
+		if(get_lun(m_scsi_cmdbuf[1] >> 5)) {
+			bad_lun();
+			break;
+		}
+
+		// P is the factory's list and G the grown one; both come merged.
+		// Without entries the header announces an empty list.  With neither
+		// asked for, the header comes alone with the full length.
+		const uint16_t length = get_u16be(&m_scsi_cmdbuf[7]);
+		const uint8_t lists = m_scsi_cmdbuf[2] & 0x18;
+		uint8_t format = m_scsi_cmdbuf[2] & 0x07;
+
+		defect_list list;
+		if(lists != 0x08)
+			list = m_primary_defects;
+
+		// the factory list is sent in the format the image has it in, with
+		// a warning if that isn't the one asked for
+		bool as_asked = format == DEFECT_BFI || format == DEFECT_SECTOR;
+		if(!list.empty() && format != m_primary_format) {
+			format = m_primary_format;
+			as_asked = false;
+		} else if(!as_asked)
+			format = DEFECT_SECTOR;
+
+		if(lists != 0x10)
+			for(uint64_t defect : m_grown_defects)
+				list.push_back(convert_defect(defect, DEFECT_BFI, format));
+		std::sort(list.begin(), list.end());
+		list.erase(std::unique(list.begin(), list.end()), list.end());
+		for(size_t i = 0; i < list.size(); i++)
+			put_u64be(&m_defect_buf[i * 8], list[i]);
+
+		const int total = list.size() * 8;
+		m_scsi_cmdbuf[0] = 0;
+		m_scsi_cmdbuf[1] = lists | format;
+		put_u16be(&m_scsi_cmdbuf[2], total);
+		if(length)
+			scsi_data_in(SBUF_MAIN, std::min<int>(length, 4));
+		if(length > 4 && lists && total)
+			scsi_data_in(BUF_DEFECT_LIST, std::min<int>(length - 4, total));
+
+		if(as_asked)
+			scsi_status_complete(SS_GOOD);
+		else
+			report_condition(SK_RECOVERED_ERROR, SKC_DEFECT_LIST_NOT_FOUND);
+		break;
+	}
+
 	case SC_READ_10:
 		lba = get_u32be(&m_scsi_cmdbuf[2]);
 		blocks = get_u16be(&m_scsi_cmdbuf[7]);
@@ -618,18 +845,24 @@ void nscsi_harddisk_device::scsi_command()
 				(m_scsi_cmdbuf[1] & 0x20) ? " LONG-LIST" : "",
 				(m_scsi_cmdbuf[1] & 0x10) ? " FMTDATA" : "",
 				(m_scsi_cmdbuf[1] & 0x08) ? " CMPLIST" : "");
-		{
-			const auto &info = image->get_info();
-			auto block = std::make_unique<uint8_t[]>(info.sectorbytes);
-			for(int cyl = 0; cyl < info.cylinders; cyl++) {
-				for(int head = 0; head < info.heads; head++) {
-					for(int sector = 0; sector < info.sectors; sector++) {
-						image->write(cyl * head * sector, block.get());
-					}
-				}
-			}
+		if(get_lun(m_scsi_cmdbuf[1] >> 5)) {
+			bad_lun();
+			break;
 		}
-		scsi_status_complete(SS_GOOD);
+		if(m_scsi_cmdbuf[1] & 0x10) {
+			// FmtData: the initiator sends a defect list header, then the
+			// list it announces; scsi_put_data() continues from there
+			scsi_data_out(BUF_DEFECT_HEADER, sizeof(m_format_header));
+		} else
+			defect_list_received();
+		break;
+
+	case SC_REASSIGN_BLOCKS:
+		LOG("command REASSIGN BLOCKS\n");
+		if(get_lun(m_scsi_cmdbuf[1] >> 5))
+			bad_lun();
+		else
+			scsi_data_out(BUF_DEFECT_HEADER, sizeof(m_format_header));
 		break;
 
 	case SC_MODE_SELECT_6:

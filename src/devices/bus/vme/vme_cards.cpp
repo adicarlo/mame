@@ -19,6 +19,12 @@
 #include "mzr8105.h"
 #include "mzr8300.h"
 #include "smvme2000.h"
+#include "sun_alm2.h"
+#include "sun_cg.h"
+#include "sun_mbadapt.h"
+#include "sun_se.h"
+#include "sun_sc.h"
+#include "sun_si.h"
 #include "sys68k_cpu1.h"
 #include "sys68k_cpu20.h"
 #include "sys68k_cpu30.h"
@@ -27,9 +33,21 @@
 #include "tp880v.h"
 #include "tp881v.h"
 #include "tsvme104.h"
+#include "xylogics7053.h"
+
+void sun_vme_cards(device_slot_interface &device)
+{
+	device.option_add("sun_cg",           VME_SUN3_COLOR);
+	device.option_add("sun_mbadapt",      VME_SUN_MBADAPT);
+	vme_sun_mbadapt_device::kit_xt472(device.option_add("sun_mbxt472", VME_SUN_MBADAPT));
+	vme_sun_mbadapt_device::kit_xy451(device.option_add("sun_mbxy451", VME_SUN_MBADAPT));
+	device.option_add("sun_sc",           VME_SUN_SC);
+}
 
 void vme_cards(device_slot_interface &device)
 {
+	sun_vme_cards(device);
+
 	device.option_add("cp31",             VME_CP31);
 	device.option_add("enp10",            VME_ENP10);
 	device.option_add("hcpu30",           VME_HCPU30);
@@ -48,6 +66,9 @@ void vme_cards(device_slot_interface &device)
 	device.option_add("mzr8105",          VME_MZR8105);
 	device.option_add("mzr8300",          VME_MZR8300);
 	device.option_add("smvme2000",        VME_SMVME2000);
+	device.option_add("sun_alm2",         VME_SUN_ALM2);
+	device.option_add("sun_se",           VME_SUN_SE);
+	device.option_add("sun_si",           VME_SUN_SI);
 	device.option_add("sys68k_cpu1",      VME_SYS68K_CPU1);
 	device.option_add("sys68k_cpu20",     VME_SYS68K_CPU20);
 	device.option_add("sys68k_cpu21",     VME_SYS68K_CPU21);
@@ -68,4 +89,5 @@ void vme_cards(device_slot_interface &device)
 	device.option_add("tp880v",           VME_TP880V);
 	device.option_add("tp881v",           VME_TP881V);
 	device.option_add("tsvme104",         VME_TSVME104);
+	device.option_add("xd7053",           VME_XYLOGICS7053);
 }

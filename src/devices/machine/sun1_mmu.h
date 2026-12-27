@@ -14,6 +14,7 @@ class sun1_mmu_device
 {
 public:
 	template <unsigned N, typename T> void set_space(T &&tag, int spacenum) { m_space[N].set_tag(std::forward<T>(tag), spacenum); }
+	template <unsigned N> void set_space(device_t &base, char const *tag, int spacenum) { m_space[N].set_tag(base, tag, spacenum); }
 
 	enum error_type : unsigned
 	{
@@ -30,6 +31,11 @@ public:
 	void segment_w(offs_t offset, u16 data, u16 mem_mask);
 	u16 page_r(offs_t offset);
 	void page_w(offs_t offset, u16 data, u16 mem_mask);
+
+	// translated access for a processor without the m68000_device::mmu
+	// hooks (the 68010); fc is the function code of the access
+	u16 cpu_read(unsigned fc, offs_t logical, u16 mem_mask);
+	void cpu_write(unsigned fc, offs_t logical, u16 data, u16 mem_mask);
 
 protected:
 	// device_t implementation

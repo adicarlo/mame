@@ -21,9 +21,16 @@ public:
 	void ctrl_w(int refid, uint32_t lines, uint32_t mask);
 	void data_w(int refid, uint32_t lines);
 	void ctrl_wait(int refid, uint32_t lines, uint32_t mask);
+	void data_wait(int refid, uint32_t lines);
 
 	uint32_t ctrl_r() const;
 	uint32_t data_r() const;
+
+	// The lines as every device but refid drives them, for passive
+	// devices that tie lines together (loopback plugs): reading the
+	// whole bus back would latch their own outputs on.
+	uint32_t ctrl_others_r(int refid) const;
+	uint32_t data_others_r(int refid) const;
 
 protected:
 	virtual void device_start() override ATTR_COLD;
@@ -34,7 +41,7 @@ private:
 	struct dev_t {
 		nscsi_device_interface *m_dev;
 		uint32_t m_ctrl, m_wait_ctrl;
-		uint32_t m_data;
+		uint32_t m_data, m_wait_data;
 	};
 
 	optional_device_array<nscsi_device_interface, 16> m_external_devices;
@@ -46,7 +53,7 @@ private:
 
 	uint32_t m_data, m_ctrl;
 
-	void regen_data();
+	void regen_data(int refid);
 	void regen_ctrl(int refid);
 };
 
@@ -134,6 +141,7 @@ public:
 
 	void connect_to_bus(nscsi_bus_device *bus, int refid, int default_scsi_id);
 	virtual void scsi_ctrl_changed();
+	virtual void scsi_data_changed();
 
 protected:
 	nscsi_device_interface(const machine_config &mconfig, device_t &device);
