@@ -62,6 +62,7 @@ protected:
 	virtual void device_post_load() override;
 	virtual int recv_start_cb(u8 *buf, int len) override;
 	virtual void recv_complete_cb(int result) override;
+	virtual bool full_duplex() const override;
 	virtual void send_complete_cb(int result) override;
 
 	// bookkeeping

@@ -41,6 +41,8 @@ protected:
 
 	// device_network_interface overrides
 	virtual int recv_start_cb(u8 *buf, int length) override;
+	// TODO: sends frames without waiting for the previous one to finish
+	virtual bool full_duplex() const override { return true; }
 
 private:
 

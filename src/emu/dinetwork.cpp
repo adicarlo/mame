@@ -15,11 +15,15 @@ device_network_interface::device_network_interface(const machine_config &mconfig
 	, m_send_timer(nullptr)
 	, m_recv_timer(nullptr)
 {
-	// Convert to Mibps to Bps
-	m_bandwidth = bandwidth << (20 - 3);
+	// Convert Mbit/s (10 for 10BASE-T: 10,000,000 bit/s) to bytes per second
+	m_bandwidth = bandwidth * (1'000'000 / 8);
 	m_mtu = mtu;
+	// 64-bit preamble and at least 9.6 us between frames, in byte times
+	m_preamble = 8;
+	m_frame_gap = 12;
 	m_intf = -1;
 	m_loopback_control = false;
+	m_polling = false;
 }
 
 device_network_interface::~device_network_interface()
@@ -32,7 +36,12 @@ void device_network_interface::interface_post_start()
 	m_send_timer = device().machine().scheduler().timer_alloc(timer_expired_delegate(FUNC(device_network_interface::send_complete), this));
 	m_recv_timer = device().machine().scheduler().timer_alloc(timer_expired_delegate(FUNC(device_network_interface::recv_complete), this));
 
+	m_wire_free = attotime::zero;
+	m_sent_last = false;
+
 	device().save_item(NAME(m_loopback_control));
+	device().save_item(NAME(m_wire_free));
+	device().save_item(NAME(m_sent_last));
 }
 
 void device_network_interface::interface_post_load()
@@ -43,8 +52,7 @@ void device_network_interface::interface_post_load()
 		stop_net_device();
 	else if (m_poll_timer->remaining().is_never())
 		start_net_device(); // saved without a network device
-	else
-		m_dev->start(); // the poll timer carries on from where it was saved
+	// otherwise the poll timer carries on from where it was saved
 }
 
 int device_network_interface::send(u8 *buf, int len, int fcs)
@@ -54,6 +62,13 @@ int device_network_interface::send(u8 *buf, int len, int fcs)
 		//throw emu_fatalerror("%s(%s): attempted to transmit while transmit already in progress", device().shortname(), device().tag());
 
 	int result = 0;
+
+	// The frame starts once the wire is free: after the frame being sent or
+	// received, if there is one, and the gap that follows it.
+	attotime const now = device().machine().time();
+	bool const wait = m_wire_free > now;
+	attotime const duration = (wait ? (m_wire_free - now) : attotime::zero) + wire_time(m_preamble + len);
+	m_wire_free = now + duration + wire_time(m_frame_gap);
 
 	if (m_loopback_control)
 	{
@@ -67,11 +82,23 @@ int device_network_interface::send(u8 *buf, int len, int fcs)
 				stop_net_device();
 
 			// schedule receive complete callback
-			m_recv_timer->adjust(attotime::from_ticks(len, m_bandwidth), result);
+			m_recv_timer->adjust(duration, result);
 		}
+		m_sent_last = false;
 	}
 	else if (m_dev)
 	{
+		// Nothing arrives during the frame.  The poll due when a frame that
+		// directly follows another one sent is to start stays, so that the
+		// network gets its turn on the wire; recv_cb() puts this frame off if
+		// it takes it.
+		if (!full_duplex() && !m_recv_timer->enabled() && !(wait && m_sent_last))
+		{
+			stop_net_device();
+			start_net_device(wire_delay());
+		}
+		m_sent_last = true;
+
 		// send the data (excluding fcs)
 		result = m_dev->send(buf, len - fcs);
 		if (result)
@@ -79,22 +106,46 @@ int device_network_interface::send(u8 *buf, int len, int fcs)
 	}
 
 	// schedule transmit complete callback
-	m_send_timer->adjust(attotime::from_ticks(len, m_bandwidth), result);
+	m_send_timer->adjust(duration, result);
 
 	return result;
 }
 
 TIMER_CALLBACK_MEMBER(device_network_interface::poll_device)
 {
+	m_polling = true;
+	m_dev->start();
 	m_dev->poll();
+	m_polling = false;
+
+	// the network had nothing to send, so the waiting frame has started
+	if (!full_duplex() && !m_loopback_control && m_send_timer->enabled() && !m_recv_timer->enabled())
+	{
+		stop_net_device();
+		start_net_device(wire_delay());
+	}
 }
 
-void device_network_interface::start_net_device()
+attotime device_network_interface::wire_time(int bytes) const
+{
+	return attotime::from_ticks(bytes, m_bandwidth);
+}
+
+// Time until the network can send its next frame
+attotime device_network_interface::wire_delay() const
+{
+	if (full_duplex())
+		return wire_time(m_frame_gap);
+
+	attotime const now = device().machine().time();
+	return (m_wire_free > now) ? (m_wire_free - now) : attotime::zero;
+}
+
+void device_network_interface::start_net_device(attotime const &delay)
 {
 	// Set device polling time to transfer time for one MTU
-	m_dev->start();
 	const attotime interval = attotime::from_hz(m_bandwidth / m_mtu);
-	m_poll_timer->adjust(attotime::zero, 0, interval);
+	m_poll_timer->adjust(delay, 0, interval);
 }
 
 void device_network_interface::stop_net_device()
@@ -111,7 +162,21 @@ TIMER_CALLBACK_MEMBER(device_network_interface::send_complete)
 // Cancel send without delivering a stale completion to a subsequently submitted packet
 void device_network_interface::cancel_send()
 {
+	if (!m_send_timer->enabled())
+		return;
+
 	m_send_timer->enable(false);
+
+	// the wire is free again, unless a frame is being received
+	bool const receiving = m_recv_timer->enabled();
+	m_wire_free = device().machine().time() + wire_time(m_frame_gap);
+	if (receiving && !full_duplex())
+		m_wire_free += m_recv_timer->remaining();
+	if (m_dev && !receiving)
+	{
+		stop_net_device();
+		start_net_device(wire_delay());
+	}
 }
 
 // Cancel receive and resume polling
@@ -119,7 +184,7 @@ void device_network_interface::cancel_receive()
 {
 	m_recv_timer->enable(false);
 	if (m_dev)
-		start_net_device();
+		start_net_device(wire_delay());
 }
 
 void device_network_interface::recv_cb(u8 *buf, int len)
@@ -127,12 +192,35 @@ void device_network_interface::recv_cb(u8 *buf, int len)
 	if (m_recv_timer->enabled())
 		throw emu_fatalerror("%s(%s): attempted to receive while receive already in progress", device().shortname(), device().tag());
 
-	int result = 0;
+	// in loopback the device is off the network, and what arrives is lost
+	if (m_loopback_control)
+		return;
 
-	// process the received data; in loopback the device is off the network,
-	// and what arrives meanwhile is lost
-	if (!m_loopback_control)
-		result = recv_start_cb(buf, len);
+	// process the received data
+	int const result = recv_start_cb(buf, len);
+	attotime duration = wire_time(m_preamble + len);
+
+	if (!m_polling)
+	{
+		// the device hears the frame it is sending
+		if (m_send_timer->enabled())
+			duration = m_send_timer->remaining();
+	}
+	else if (!full_duplex())
+	{
+		attotime const busy = duration + wire_time(m_frame_gap);
+		if (m_send_timer->enabled())
+		{
+			// a frame was to be sent now: it goes after this one
+			m_send_timer->adjust(m_send_timer->remaining() + busy, m_send_timer->param());
+			m_wire_free += busy;
+		}
+		else
+		{
+			m_wire_free = device().machine().time() + busy;
+		}
+		m_sent_last = false;
+	}
 
 	if (result)
 	{
@@ -141,7 +229,13 @@ void device_network_interface::recv_cb(u8 *buf, int len)
 			stop_net_device();
 
 		// schedule receive complete callback
-		m_recv_timer->adjust(attotime::from_ticks(len, m_bandwidth), result);
+		m_recv_timer->adjust(duration, result);
+	}
+	else if (m_dev && m_polling)
+	{
+		// a frame the device doesn't take still occupies the wire
+		stop_net_device();
+		start_net_device(full_duplex() ? (duration + wire_time(m_frame_gap)) : wire_delay());
 	}
 }
 
@@ -152,7 +246,7 @@ TIMER_CALLBACK_MEMBER(device_network_interface::recv_complete)
 	// The device callback may have started another receive (e.g. the echo of
 	// a queued external-loopback transmission). Keep polling stopped for it.
 	if (m_dev && !m_recv_timer->enabled())
-		start_net_device();
+		start_net_device(wire_delay());
 }
 
 void device_network_interface::set_mac(const u8 *mac)

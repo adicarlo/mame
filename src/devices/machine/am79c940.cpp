@@ -402,6 +402,12 @@ void am79c940_device::pump_transmit()
 	}
 }
 
+// FD_TEST with external loopback selected
+bool am79c940_device::full_duplex() const
+{
+	return (m_reg[UTR] & 0x07) == 0x03;
+}
+
 void am79c940_device::send_complete_cb(int result)
 {
 	if (!m_tx_sending)
