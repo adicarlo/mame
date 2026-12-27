@@ -62,6 +62,7 @@ public:
 	void map(address_map &map) ATTR_COLD;
 
 	void enet_rxrdy_w(int state);
+	void enet_txrdy_w(int state);
 	void enet_intr_in_w(int state);
 
 	void scsi0_drq(int state);
@@ -118,6 +119,7 @@ protected:
 	//void scsi_dma(int channel);
 
 	void enet_transmit(int32_t param = 0);
+	void enet_transmit_start();
 	void enet_misc_w(u32 data);
 	bool enet_rx_bc_dec(unsigned const count = 1);
 
@@ -224,6 +226,7 @@ protected:
 
 private:
 	emu_timer *m_enet_tx_timer = nullptr;
+	bool m_enet_txrdy = false;
 
 	enum enet_dma_rx_ctrl : u32
 	{

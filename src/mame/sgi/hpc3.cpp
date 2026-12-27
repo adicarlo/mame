@@ -124,6 +124,7 @@ void hpc3_device::device_start()
 	save_item(NAME(m_enet_rx_cbdp));
 	save_item(NAME(m_enet_tx_cpfbdp));
 	save_item(NAME(m_enet_tx_ppfbdp));
+	save_item(NAME(m_enet_txrdy));
 
 	for (uint32_t i = 0; i < 8; i++)
 	{
@@ -510,8 +511,7 @@ void hpc3_device::hd_enet_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		else
 			m_enet_tx_ctrl = (m_enet_tx_ctrl & (TXC_LC | TXC_ST)) | (data & ~((TXC_LC | TXC_ST)));
 
-		if ((m_enet_tx_ctrl & TXC_CA) && !m_enet_tx_timer->enabled())
-			m_enet_tx_timer->adjust(attotime::zero);
+		enet_transmit_start();
 		break;
 	case 0x7008/4:
 		LOGMASKED(LOG_ETHERNET, "%s: HPC3 Ethernet Transmitter GIO FIFO Pointer Write (ignored): %08x\n", machine().describe_context(), data);
@@ -592,14 +592,13 @@ void hpc3_device::enet_intr_in_w(int state)
 			{
 				// stop dma
 				// FIXME: do we always stop dma, or only on errors?
-				m_enet_tx_ctrl &= ~TXC_CA;
+				// The last frame of a chain has stopped it already: if it's
+				// active then, the host has started another chain since.
+				if (!(m_enet_tx_bc & BC_EOX))
+					m_enet_tx_ctrl &= ~TXC_CA;
 
 				interrupt = true;
 			}
-
-			// transmit next packet
-			if (m_enet_tx_ctrl & TXC_CA)
-				m_enet_tx_timer->adjust(attotime::zero);
 		}
 
 		// rx interrupt
@@ -1075,6 +1074,20 @@ void hpc3_device::eeprom_w(uint32_t data)
 	m_eeprom_clk_cb(BIT(data, 2));
 }
 
+void hpc3_device::enet_txrdy_w(int state)
+{
+	m_enet_txrdy = state;
+
+	// transmit next packet
+	enet_transmit_start();
+}
+
+void hpc3_device::enet_transmit_start()
+{
+	if ((m_enet_tx_ctrl & TXC_CA) && m_enet_txrdy && !m_enet_tx_timer->enabled())
+		m_enet_tx_timer->adjust(attotime::zero);
+}
+
 void hpc3_device::enet_transmit(int32_t param)
 {
 	// save the first transmit buffer descriptor pointer
@@ -1120,7 +1133,12 @@ void hpc3_device::enet_transmit(int32_t param)
 
 void hpc3_device::enet_misc_w(u32 data)
 {
-	// channel reset
+	// channel reset stops the transmitter dma, or it would go on when txrdy returns
+	if (data & MISC_RESET)
+	{
+		m_enet_tx_ctrl &= ~TXC_CA;
+		m_enet_tx_timer->enable(false);
+	}
 	m_enet->reset_w(!(data & MISC_RESET));
 	// TODO: reset ethernet dma state
 

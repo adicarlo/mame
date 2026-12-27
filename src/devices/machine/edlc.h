@@ -44,8 +44,8 @@ protected:
 
 	// device_network_interface implementation
 	virtual int recv_start_cb(u8 *buf, int length) override;
-	// TODO: sends frames without waiting for the previous one to finish
-	virtual bool full_duplex() const override { return true; }
+	virtual void recv_complete_cb(int result) override;
+	virtual void send_complete_cb(int result) override;
 
 	// register read handlers
 	u8 unused_r() { return 0xff; }
@@ -59,7 +59,8 @@ protected:
 
 	// helpers
 	void transmit(s32 param);
-	int receive(u8 *buf, int length);
+	void transmit_done(u8 status);
+	void receive(u8 *buf, int length);
 	void interrupt(s32 param = 0);
 	virtual bool address_filter(u8 *address);
 
@@ -137,6 +138,9 @@ protected:
 	u8 m_rx_command;
 	u8 m_tx_command;
 
+	u16 m_rx_length; // frame arriving from the network
+	u8 m_rx_frame[MAX_FRAME_SIZE];
+
 	util::fifo<u8, MAX_FRAME_SIZE> m_rx_fifo;
 	util::fifo<u8, MAX_FRAME_SIZE> m_tx_fifo;
 };
@@ -159,6 +163,7 @@ protected:
 
 	// device_network_interface overrides
 	virtual void send_complete_cb(int result) override;
+	virtual bool full_duplex() const override { return bool(m_config & CFG_FDX); }
 
 	// banked register map
 	void map_reg(address_map &map) ATTR_COLD;

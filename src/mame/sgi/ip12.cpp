@@ -273,6 +273,7 @@ void ip12_state::ip12(machine_config &config)
 	SEEQ8003(config, m_eth);
 	m_eth->out_int_cb().set(m_hpc, FUNC(hpc1_device::write_int));
 	m_eth->out_rxrdy_cb().set(m_hpc, FUNC(hpc1_device::write_drq<1>));
+	m_eth->out_txrdy_cb().set(m_hpc, FUNC(hpc1_device::write_drq<2>));
 	m_hpc->dma_r_cb<1>().set(m_eth, FUNC(seeq8003_device::fifo_r));
 	m_hpc->dma_w_cb<1>().set(m_eth, FUNC(seeq8003_device::fifo_w));
 
