@@ -505,7 +505,7 @@ u16 cs8900a_device::cs8900_receive()
 {
 	u16 ret_val = 0x0004;
 
-	u8 buffer[MAX_RXLENGTH];
+	std::vector<u8> frame;
 
 	int len;
 	bool hashed = false;
@@ -524,16 +524,14 @@ u16 cs8900a_device::cs8900_receive()
 		len = MAX_RXLENGTH;
 
 		ready = true; /* assume we will find a good frame */
-		std::vector<u8> frame;
 
 		if (!m_frame_queue.empty())
 		{
-			std::vector<u8> frame = m_frame_queue.front();
+			frame = std::move(m_frame_queue.front());
 			m_frame_queue.pop();
 			len = frame.size();
-			std::memcpy(buffer, frame.data(), len);
 			newframe = true;
-			rx_ok = true;
+			rx_ok = len <= MAX_RXLENGTH;
 		}
 		else
 		{
@@ -551,7 +549,7 @@ u16 cs8900a_device::cs8900_receive()
 			else
 			{
 				/* determine ourself the type of frame */
-				if (!cs8900_should_accept(buffer,
+				if (!cs8900_should_accept(frame.data(),
 						len, &hashed, &hash_index, &correct_mac, &broadcast, &multicast))
 				{
 					/* if we should not accept this frame, just do nothing
@@ -563,11 +561,11 @@ u16 cs8900a_device::cs8900_receive()
 
 			/* we did receive a frame, return that status */
 			ret_val |= rx_ok ? 0x0100 : 0;
-			ret_val |= multicast ? 0x0200 : 0;
+			ret_val |= (multicast && rx_ok) ? 0x0200 : 0;
 
 			if (!multicast)
 			{
-				ret_val |= hashed ? 0x0040 : 0;
+				ret_val |= (hashed && rx_ok) ? 0x0040 : 0;
 			}
 
 			if (hashed && rx_ok)
@@ -579,17 +577,11 @@ u16 cs8900a_device::cs8900_receive()
 			else
 			{
 				/* we have the regular format */
-				ret_val |= correct_mac ? 0x0400 : 0;
-				ret_val |= broadcast ? 0x0800 : 0;
+				ret_val |= (correct_mac && rx_ok) ? 0x0400 : 0;
+				ret_val |= (broadcast && rx_ok) ? 0x0800 : 0;
 				ret_val |= crc_error ? 0x1000 : 0;
 				ret_val |= (len < MIN_RXLENGTH) ? 0x2000 : 0;
 				ret_val |= (len > MAX_RXLENGTH) ? 0x4000 : 0;
-			}
-
-			/* discard any octets that are beyond the MAX_RXLEN */
-			if (len > MAX_RXLENGTH)
-			{
-				len = MAX_RXLENGTH;
 			}
 
 			/* the host gets the CRC, and RxLength counts it, only if BufferCRC is set */
@@ -598,7 +590,11 @@ u16 cs8900a_device::cs8900_receive()
 				len = std::max(len - 4, 0);
 			}
 
-			if (rx_ok)
+			/* discard any octets that are beyond the MAX_RXLEN */
+			len = std::min<int>(len, MAX_RXLENGTH);
+
+			/* a frame that is too long only gets to the host if ExtradataA is set */
+			if (rx_ok || (cs8900_recv_control & 0x4000))
 			{
 				int i;
 
@@ -607,7 +603,7 @@ u16 cs8900a_device::cs8900_receive()
 
 				for (i = 0; i < len; i++)
 				{
-					SET_PP_8(CS8900_PP_ADDR_RX_FRAMELOC + i, buffer[i]);
+					SET_PP_8(CS8900_PP_ADDR_RX_FRAMELOC + i, frame[i]);
 				}
 
 				/* set rx_buffer to where start reading *
