@@ -89,6 +89,7 @@
 #include "cpu/m68000/m68030.h"
 #include "cpu/m68000/m68040.h"
 #include "machine/ds2401.h"
+#include "machine/input_merger.h"
 #include "machine/ram.h"
 #include "machine/timer.h"
 #include "machine/z80scc.h"
@@ -869,7 +870,9 @@ void macpbmsc_state::macpd210(machine_config &config)
 	// RTxC/TRxC at 3.6864 MHz as on the other Macs; the Mac OS and Linux
 	// serial drivers both take their baud rate generator from it
 	m_scc->configure_channels(3'686'400, 3'686'400, 3'686'400, 3'686'400);
-	m_scc->out_int_callback().set(m_msc, FUNC(msc_device::scc_irq_w));
+	// /SCC IRQ is shared with the Duo Dock's SCC through the expansion connector
+	INPUT_MERGER_ANY_HIGH(config, "sccirq").output_handler().set(m_msc, FUNC(msc_device::scc_irq_w));
+	m_scc->out_int_callback().set("sccirq", FUNC(input_merger_device::in_w<0>));
 	// undocked, only port A reaches a connector (Duo System Developer Note, ch. 2)
 	m_scc->out_txda_callback().set("modem", FUNC(rs232_port_device::write_txd));
 	m_scc->out_dtra_callback().set("modem", FUNC(rs232_port_device::write_dtr));
@@ -886,6 +889,7 @@ void macpbmsc_state::macpd210(machine_config &config)
 	m_dockslot->set_maincpu_tag("maincpu");
 	m_dockslot->set_screen_tag(":gsc:screen");
 	m_dockslot->irq_callback().set(m_msc, FUNC(msc_device::slot2_irq_w));
+	m_dockslot->scc_irq_callback().set("sccirq", FUNC(input_merger_device::in_w<1>));
 	m_dockslot->read_bus_error_callback().set(FUNC(macpbmsc_state::dock_berr_r));
 	PWRBKDUO_SLOT(config, "dock", "duobus", pwrbkduo_cards, nullptr);
 
