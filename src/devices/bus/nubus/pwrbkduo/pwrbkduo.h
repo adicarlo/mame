@@ -82,7 +82,8 @@ public:
 		: nubus_device(mconfig, PWRBKDUO, tag, owner, clock),
 		  m_maincpu(*this, finder_base::DUMMY_TAG),
 		  m_internal_screen(*this, finder_base::DUMMY_TAG),
-		  m_write_irq(*this)
+		  m_write_irq(*this),
+		  m_write_scc_irq(*this)
 	{
 		m_bus_mode = NORMAL;
 	}
@@ -91,9 +92,12 @@ public:
 	template <typename... T> void set_screen_tag(T &&...args) { m_internal_screen.set_tag(std::forward<T>(args)...); }
 
 	auto irq_callback() { return m_write_irq.bind(); }
+	// the dock's SCC interrupt, /SCC IRQ on pin 62 of the expansion connector
+	auto scc_irq_callback() { return m_write_scc_irq.bind(); }
 
 	bool is_slot_empty() const { return m_device_list.empty(); }
 	void dock_irq_w(int state) { m_write_irq(state); }
+	void dock_scc_irq_w(int state) { m_write_scc_irq(state); }
 
 	m68000_musashi_device &maincpu() { return *m_maincpu; }
 	screen_device &screen() { return *m_internal_screen; }
@@ -107,6 +111,7 @@ private:
 	required_device<screen_device> m_internal_screen;
 
 	devcb_write_line m_write_irq;
+	devcb_write_line m_write_scc_irq;
 };
 
 #endif  // MAME_BUS_NUBUS_PWRBKDUO_PWRBKDUO_H

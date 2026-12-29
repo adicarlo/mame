@@ -140,6 +140,7 @@ private:
 	u32 vram_r(offs_t offset, u32 mem_mask = ~0);
 	void vram_w(offs_t offset, u32 data, u32 mem_mask = ~0);
 	void dock_irq_w(int state);
+	void scc_irq_w(int state);
 	void vidhandler_w(u8 data);
 	u8 scsi_r(offs_t offset);
 	void scsi_w(offs_t offset, u8 data);
@@ -225,6 +226,7 @@ void duodock_device::device_add_mconfig(machine_config &config)
 
 	SCC8530(config, m_scc, 15.6672_MHz_XTAL / 2);
 	m_scc->configure_channels(3'686'400, 3'686'400, 3'686'400, 3'686'400);
+	m_scc->out_int_callback().set(FUNC(duodock_device::scc_irq_w));
 	// port A is the modem port, B the printer port, as on the other Macs
 	// (PowerBook Duo System Developer Note, ch. 12 "Single to Multiple Ports")
 	m_scc->out_txda_callback().set("modem", FUNC(rs232_port_device::write_txd));
@@ -347,6 +349,11 @@ void duodock_device::device_start()
 void duodock_device::dock_irq_w(int state)
 {
 	pwrbkduo().dock_irq_w(state);
+}
+
+void duodock_device::scc_irq_w(int state)
+{
+	pwrbkduo().dock_scc_irq_w(state);
 }
 
 uint16_t duodock_device::swim_r(offs_t offset, u16 mem_mask)
