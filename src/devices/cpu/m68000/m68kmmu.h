@@ -274,14 +274,24 @@ bool pmmu_atc_lookup(const u32 addr_in, const int fc, const bool rw,
 	const int ps = (m_mmu_tc >> 20) & 0xf;
 	const u32 atc_tag = M68K_MMU_ATC_VALID | ((fc & 7) << 24) | ((addr_in >> ps) << (ps - 8));
 
-	for (int i = 0; i < MMU_ATC_ENTRIES; i++)
+	// Try the entry this kind of access (program or data) hit last before
+	// searching them all.  This only saves host time: pmmu_atc_add never
+	// adds a tag that is already present, so at most one entry can match
+	// and both ways find the same one.
+	u8 &last = m_mmu_atc_last[BIT(fc, 1)];
+	int i = last;
+	if (m_mmu_atc_tag[i] != atc_tag)
 	{
-
-		if (m_mmu_atc_tag[i] != atc_tag)
+		for (i = 0; i < MMU_ATC_ENTRIES; i++)
 		{
-			continue;
+			if (m_mmu_atc_tag[i] == atc_tag)
+				break;
 		}
+	}
 
+	if (i < MMU_ATC_ENTRIES)
+	{
+		last = i;
 		const u32 atc_data = m_mmu_atc_data[i];
 
 		if (!ptest && !rw)
@@ -294,7 +304,8 @@ bool pmmu_atc_lookup(const u32 addr_in, const int fc, const bool rw,
 			if (!(atc_data & M68K_MMU_ATC_MODIFIED))
 			{
 				m_mmu_atc_tag[i] = 0;
-				continue;
+				MMULOG("%s: lookup failed, write to unmodified page\n", __func__);
+				return false;
 			}
 		}
 

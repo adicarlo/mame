@@ -2740,6 +2740,7 @@ void m68000_musashi_device::clear_all()
 		m_mmu_atc_tag[i] = m_mmu_atc_data[i] = 0;
 
 	m_mmu_atc_history = 0;
+	m_mmu_atc_last[0] = m_mmu_atc_last[1] = 0;
 	m_mmu_tt0 = m_mmu_tt1 = 0;
 	m_mmu_itt0 = m_mmu_itt1 = m_mmu_dtt0 = m_mmu_dtt1 = 0;
 	m_mmu_acr0 = m_mmu_acr1 = m_mmu_acr2 = m_mmu_acr3 = 0;
